@@ -13,7 +13,7 @@
 | `/ai/` | AIBook · 신경망에서 LLM까지 | 데이터와 AI | `geniuskey/aibook` |
 | `/ax/` | AXBook · 제조업 AI 전환 교과서 | 데이터와 AI | `geniuskey/axbook` |
 
-준비 중인 GPUBook·OSBook·DatabaseBook·StatBook은 `roadmap.json`에 적습니다(books 포털 로드맵과 같은 목록).
+준비 중인 OSBook·DatabaseBook·StatBook은 `roadmap.json`에 적습니다(books 포털 로드맵과 같은 목록).
 
 ## 구성
 

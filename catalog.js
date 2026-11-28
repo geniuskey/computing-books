@@ -104,31 +104,6 @@ window.COMPUTING_BOOKS = [
     "simulators": 62
   },
   {
-    "id": "gpubook",
-    "code": "GPU",
-    "title": "GPUBook",
-    "subtitle": "GPU 구조와 병렬 컴퓨팅",
-    "headline": "수천 개의 스레드가 한꺼번에 계산하는 법",
-    "description": "스레드와 워프, SIMT 실행, 메모리 계층과 데이터 이동. 그래픽과 AI 연산이 GPU에서 실행되는 과정을 따라가며 병렬 처리와 대역폭의 병목을 비교합니다.",
-    "stage": "system",
-    "status": "planned",
-    "color": "#2f9e44",
-    "colorDark": "#69db7c",
-    "topics": [
-      "스레드·워프",
-      "SIMT 실행",
-      "메모리 계층",
-      "대역폭 병목",
-      "그래픽·AI 연산"
-    ],
-    "motif": "matrix",
-    "slug": "gpu",
-    "url": "#",
-    "legacyUrl": null,
-    "chapters": 0,
-    "simulators": 0
-  },
-  {
     "id": "osbook",
     "code": "KRN",
     "title": "OSBook",
@@ -208,7 +183,7 @@ window.COMPUTING_MAP = {
       "id": "system",
       "name": "컴퓨터 기초",
       "en": "Systems",
-      "desc": "하드웨어·GPU·운영체제가 프로그램을 실행하는 원리"
+      "desc": "하드웨어와 운영체제가 프로그램을 실행하는 원리"
     },
     {
       "id": "connect",
@@ -278,16 +253,6 @@ window.COMPUTING_MAP = {
       "networkbook",
       "aibook",
       "데이터센터 네트워크와 분산 학습의 통신 병목"
-    ],
-    [
-      "computerbook",
-      "gpubook",
-      "컴퓨터의 GPU 기초에서 워프·SIMT·메모리 병목으로"
-    ],
-    [
-      "gpubook",
-      "aibook",
-      "GPU의 병렬 실행·메모리 대역폭과 신경망 학습·추론"
     ]
   ]
 };
@@ -300,7 +265,6 @@ window.SHELF = Object.assign({
     "networkbook": "네트워크",
     "aibook": "AI",
     "axbook": "AI 전환",
-    "gpubook": "GPU",
     "osbook": "운영체제",
     "databasebook": "데이터베이스",
     "statbook": "통계"

@@ -14,7 +14,7 @@ const books = window.COMPUTING_BOOKS;
 const live = books.filter((b) => b.status !== 'planned');
 const chapters = live.reduce((n, b) => n + (b.chapters || 0), 0);
 const simulators = Math.floor(live.reduce((n, b) => n + (b.simulators || 0), 0) / 50) * 50;
-const titles = { computerbook: '컴퓨터', networkbook: '네트워크', aibook: 'AI', axbook: 'AI 전환', gpubook: 'GPU', osbook: '운영체제', databasebook: 'DB', statbook: '통계' };
+const titles = { computerbook: '컴퓨터', networkbook: '네트워크', aibook: 'AI', axbook: 'AI 전환', osbook: '운영체제', databasebook: 'DB', statbook: '통계' };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const base = `
