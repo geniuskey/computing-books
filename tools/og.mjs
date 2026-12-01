@@ -50,7 +50,7 @@ const shelf = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><style
     <div class="brand">${read('favicon.svg')}<span>ComputingBooks</span></div>
     <div class="eyebrow">INTERACTIVE COMPUTING TEXTBOOKS</div>
     <h1>컴퓨터와 AI는 외우지 말고,<br><span class="soft">직접 돌려 보며</span><br><span class="warm">배우는 원리</span></h1>
-    <p class="lead">장난감 CPU와 패킷, 어텐션과 LLM,<br>제조업의 AI 전환까지 한 서가에서.</p>
+    <p class="lead">장난감 CPU와 패킷, 신뢰구간과 LLM,<br>제조업의 AI 전환까지 한 서가에서.</p>
     <div class="stats"><span><b>${live.length}</b>권 공개</span><span><b>${chapters}</b>개 장</span><span><b>${simulators.toLocaleString('ko-KR')}+</b>시뮬레이터</span></div>
   </div>
   <div class="url">computing.euiyun.com</div>

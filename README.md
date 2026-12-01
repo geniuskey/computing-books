@@ -1,6 +1,6 @@
 # ComputingBooks · 컴퓨터·AI 교과서 서가
 
-스위치 하나에서 CPU와 운영체제, 패킷과 TCP, 신경망과 LLM, 제조업의 AI 전환까지. 직접 돌려 보며 배우는 한국어 인터랙티브 컴퓨터·AI 교과서를 한 저장소에서 관리합니다. 홈은 MoneyBooks·SemiBooks의 책장·검색·분야 필터·실습·읽는 순서 구성을 따릅니다.
+스위치 하나에서 CPU와 운영체제, 패킷과 TCP, 신뢰구간과 A/B 테스트, 신경망과 LLM, 제조업의 AI 전환까지. 직접 돌려 보며 배우는 한국어 인터랙티브 컴퓨터·AI 교과서를 한 저장소에서 관리합니다. 홈은 MoneyBooks·SemiBooks의 책장·검색·분야 필터·실습·읽는 순서 구성을 따릅니다.
 
 서비스 주소: **https://computing.euiyun.com/** · 책 한 권의 홈은 **`/{slug}/`**, 각 장은 **`/{slug}/chapters/{chapter}.html`**입니다.
 
@@ -10,10 +10,11 @@
 |---|---|---|---|
 | `/computer/` | ComputerBook · 누구나 읽는 컴퓨터 교과서 | 컴퓨터 기초 | `geniuskey/computerbook` |
 | `/network/` | NetworkBook · 누구나 읽는 네트워크 교과서 | 네트워크·데이터 | `geniuskey/networkbook` |
+| `/stat/` | StatBook · 통계와 데이터 분석 | 데이터와 AI | 이 저장소에서 새로 씀 |
 | `/ai/` | AIBook · 신경망에서 LLM까지 | 데이터와 AI | `geniuskey/aibook` |
 | `/ax/` | AXBook · 제조업 AI 전환 교과서 | 데이터와 AI | `geniuskey/axbook` |
 
-준비 중인 OSBook·DatabaseBook·StatBook은 `roadmap.json`에 적습니다(books 포털 로드맵과 같은 목록).
+준비 중인 OSBook·DatabaseBook은 `roadmap.json`에 적습니다(books 포털 로드맵과 같은 목록).
 
 ## 구성
 
@@ -29,12 +30,12 @@ shared/js/shelf.js                    서가 홈의 책장·필터·지도·실�
 shared/js/covers.js                   SVG 책 표지(geniuskey/books 포털 코드)
 shared/js/book-shell.js               모든 책 상단 바·서랍의 ‘컴퓨터·AI 서가’ 연결
 shared/img/sims/                      홈 ‘직접 해보기’의 시뮬레이터 화면
-{slug}/                               각 책의 본문, 시뮬레이터, 용어 데이터, 책별 회귀 검사(scripts/)
+{slug}/                               각 책의 본문, 시뮬레이터, 용어 데이터, 책별 검사(scripts/)
 tools/sync-catalog.py                 catalog.js·catalog.json 생성(migration/books.json + roadmap.json, 장·시뮬레이터 수는 소스에서 셈 + book.json의 map)
 tools/sync-sitemap.py                 루트 사이트맵 생성
 tools/build.mjs                       정적 배포물(.book-dist/) 생성, 분석 태그 추가
 tools/check.py                        메타데이터·링크 정적 검사
-tools/factcheck.cjs                   각 책의 scripts/*.cjs 회귀 검사 실행
+tools/factcheck.cjs                   각 책의 scripts/*.cjs 검사 실행(StatBook은 장마다 본문 숫자를 다시 계산)
 tools/browser-check.cjs               데스크톱·모바일 브라우저 검사(Playwright)
 tools/og.mjs                          서가 공유 이미지 og.png 생성(Playwright)
 ```
@@ -51,7 +52,9 @@ node tools/browser-check.cjs            # Playwright 필요(PW_PATH 또는 ../bo
 
 배포물은 `.book-dist/`입니다. GitHub Pages의 Source를 GitHub Actions로 설정하고 커스텀 도메인 `computing.euiyun.com`과 DNS를 연결합니다. `main`에 push하거나 Deploy Book 워크플로를 실행하면 검사·빌드 후 배포합니다. 이 저장소의 CNAME 설정만으로 DNS나 GitHub 설정이 자동으로 바뀌지는 않습니다.
 
-네 권은 가져올 때의 canonical·Open Graph·구조화 데이터와 CDN 의존성을 그대로 씁니다(주소만 `computing.euiyun.com/{slug}/`로 바꿈). AIBook처럼 canonical이 없던 쪽은 빌드가 붙입니다. 책 안의 `tools/` 스크립트는 개별 저장소 시절의 도구로, 서가 빌드에는 쓰지 않습니다.
+가져온 네 권은 가져올 때의 canonical·Open Graph·구조화 데이터와 CDN 의존성을 그대로 씁니다(주소만 `computing.euiyun.com/{slug}/`로 바꿈). AIBook처럼 canonical이 없던 쪽은 빌드가 붙입니다. 책 안의 `tools/` 스크립트는 개별 저장소 시절의 도구로, 서가 빌드에는 쓰지 않습니다.
+
+StatBook처럼 이 저장소에서 새로 쓴 책은 `book.json`에 `meta`를 둡니다. 소스에는 제목과 설명만 적고, canonical·Open Graph·KaTeX는 빌드가 만듭니다(수식을 브라우저에서 그리지 않음). 책의 공유 이미지는 `node stat/tools/og.mjs`로 만들고, 집필 규칙은 [stat/CONTRIBUTING.md](stat/CONTRIBUTING.md)에 있습니다.
 
 책·장·시뮬레이터 수가 바뀌면 `npm run catalog`, `npm run sitemap`, `node tools/og.mjs`로 목록과 공유 이미지를 갱신합니다. 서가 지도(분야 버튼과 ‘읽는 순서’ 위의 지도)는 `book.json`의 `map`에서 고칩니다. 묶음 `id`는 책의 `stage`와 같고, 모든 책은 한 묶음에 들어가야 합니다. 바꾼 뒤 books 저장소에서 `python3 tools/sync-books.py`를 실행하면 books.euiyun.com 지식 지도에도 반영됩니다. `shelf.css`와 `shared/js/shelf.js`는 books 저장소 `tools/shelf-kit/`의 공통 파일을 `python3 tools/sync-shelf-kit.py`로 복사한 것입니다. 서가마다 다른 값(제목·주소·표지의 짧은 이름 `coverTitles`·지도 `map`)은 `book.json`에 둡니다.
 

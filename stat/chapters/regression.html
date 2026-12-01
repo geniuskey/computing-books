@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>선형 회귀 · StatBook</title>
+<meta name="description" content="최소제곱으로 선을 긋고 기울기와 R²를 바르게 읽는 법, 잔차 진단, 지렛대와 쿡의 거리, 신뢰구간과 예측구간의 차이, 외삽과 로그 변환의 해석을 직접 실험하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/stats.js"></script>
+<style>.sim-view.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } @media (max-width: 640px) { .sim-view.pair { grid-template-columns: minmax(0, 1fr); } }</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="stat"></script>
+</head>
+<body data-chapter="regression">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 14</div>
+    <h1>선형 회귀</h1>
+    <p class="lead">우리 서점은 400쪽짜리 새 책을 준비하면서 정가를 정하려고 한다. 비슷한 책들의 쪽수와 정가를 점으로 찍어 보니 두꺼운 책일수록 대체로 비싸다. 점들 사이로 선을 하나 그으면 “100쪽 두꺼우면 얼마나 비싼가?”와 “400쪽이면 얼마쯤인가?”에 답할 수 있을 것 같다. 그런데 점들을 모두 지나는 직선은 없다. 어떤 선을 골라야 할까? 그리고 그 선을 얼마나 믿을 수 있을까?</p>
+    <ul class="objectives">
+      <li>최소제곱이 무엇을 가장 작게 만드는지 설명하고, 기울기와 절편을 말로 풀어 쓴다.</li>
+      <li>R²가 말해 주는 것과 말해 주지 않는 것을 구분한다.</li>
+      <li>잔차 그림에서 곡선, 이분산, 시간에 따라 이어지는 오차를 찾고 알맞게 대처한다.</li>
+      <li>지렛대와 영향력을 구분하고, 튀는 점을 확인하는 절차를 세운다.</li>
+      <li>평균의 신뢰구간과 새 값의 예측구간을 구분하고, 로그 변환한 모형을 올바르게 해석한다.</li>
+    </ul>
+  </header>
+
+  <section id="fit">
+    <h2>점들 사이의 선 하나를 어떻게 고를까</h2>
+    <p>비슷한 책 다섯 권의 자료가 있다(가상의 자료). 쪽수 x의 단위는 100쪽, 정가 y의 단위는 천 원이다. 어떤 선을 그었을 때, 실제 값에서 선이 예측한 값을 뺀 것이 <span class="term">잔차</span><span class="en">(residual)</span>다. 점이 선보다 위에 있으면 양수, 아래에 있으면 음수다.</p>
+    <p>잔차가 전체적으로 작은 선이 좋은 선일 것이다. 그런데 잔차를 그냥 더하면 양수와 음수가 상쇄된다. 점들의 한가운데를 지나기만 하면 엉뚱한 방향으로 기운 선도 합이 0이 된다. 그래서 잔차를 <b>제곱해서</b> 더한다. 이 합을 가장 작게 만드는 선을 고르는 방법이 <span class="term">최소제곱법</span><span class="en">(least squares)</span>이다.</p>
+    <div class="formula">\[ \min_{a,\,b}\ \sum_{i=1}^{n}\bigl(y_i-(a+b\,x_i)\bigr)^2 \quad\Rightarrow\quad b=\frac{\sum_i (x_i-\bar{x})(y_i-\bar{y})}{\sum_i (x_i-\bar{x})^2},\qquad a=\bar{y}-b\,\bar{x} \]<div class="where">\(b\)는 기울기, \(a\)는 절편이다. 최소제곱 직선은 언제나 두 평균이 만나는 점 \((\bar{x},\bar{y})\)를 지난다.</div></div>
+    <figure class="diagram" id="fig-sq">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:620px" role="img" aria-label="책 다섯 권의 쪽수와 정가, 최소제곱 직선, 각 잔차를 한 변으로 하는 정사각형">
+        <path d="M60 10 V285 H420" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="60" y="304">1</text><text x="122" y="304">2</text><text x="184" y="304">3</text><text x="246" y="304">4</text><text x="308" y="304">5</text><text x="370" y="304">6</text></g>
+        <g class="t-mono" text-anchor="end"><text x="52" y="264">12</text><text x="52" y="214">14</text><text x="52" y="164">16</text><text x="52" y="114">18</text><text x="52" y="64">20</text><text x="52" y="14">22</text></g>
+        <g class="f-acc2-soft"><rect x="122" y="225" width="10" height="10"/><rect x="184" y="160" width="20" height="20"/><rect x="246" y="135" width="25" height="25"/><rect x="308" y="60" width="30" height="30"/><rect x="370" y="45" width="15" height="15"/></g>
+        <path d="M78.6 256.5 L413.4 13.5" class="s-acc"/>
+        <g class="f-acc"><circle cx="122" cy="235" r="6"/><circle cx="184" cy="160" r="6"/><circle cx="246" cy="160" r="6"/><circle cx="308" cy="60" r="6"/><circle cx="370" cy="60" r="6"/></g>
+        <text x="240" y="324" text-anchor="middle" class="t-dim">쪽수(100쪽)</text><text x="20" y="148" text-anchor="middle" class="t-dim" transform="rotate(-90 20 148)">정가(천 원)</text>
+        <text x="470" y="36" class="t" style="font-weight:700">편차의 곱과 제곱</text>
+        <text x="470" y="62" class="t-mono">x의 평균 4, y의 평균 17</text>
+        <text x="470" y="84" class="t-mono">편차의 곱의 합 = 18</text>
+        <text x="470" y="106" class="t-mono">x 편차 제곱의 합 = 10</text>
+        <text x="470" y="142" class="t" style="font-weight:700">기울기와 절편</text>
+        <text x="470" y="168" class="t-mono">b = 18 ÷ 10 = 1.8</text>
+        <text x="470" y="190" class="t-mono">a = 17 − 1.8 × 4 = 9.8</text>
+        <text x="470" y="226" class="t" style="font-weight:700">남은 잔차</text>
+        <text x="470" y="252" class="t-mono">−0.4, 0.8, −1.0, 1.2, −0.6</text>
+        <text x="470" y="274" class="t-mono">제곱의 합(넓이) = 3.6</text>
+      </svg></div>
+      <figcaption><b>그림 14-1.</b> 책 다섯 권(2, 13), (3, 16), (4, 16), (5, 20), (6, 20)에 맞춘 직선. 정사각형의 한 변은 잔차의 크기이고, 최소제곱은 정사각형 넓이의 합을 가장 작게 만든다. 다른 어떤 직선을 그어도 이 합은 3.6보다 커진다.</figcaption>
+    </figure>
+    <p>제곱을 쓰면 계산이 간단하고, 답도 대개 하나로 정해진다(x의 값이 모두 같을 때는 정할 수 없다). 대신 멀리 떨어진 점의 영향이 커진다. 잔차가 두 배면 넓이는 네 배이기 때문이다. 이 성질은 뒤에서 튀는 점을 다룰 때 중요하다. 잔차는 점에서 선까지의 가장 짧은 거리가 아니라 <b>세로 방향</b>의 차이다. x로 y를 예측할 때의 오차를 줄이려는 것이므로, x와 y를 맞바꾸면 다른 선이 나온다.</p>
+
+    <div class="sim" id="sim-fit">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선을 직접 맞춰 보기</h3></div>
+      <div class="sim-view"><canvas id="cv-fit"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>내가 그은 선</span><span><i style="background:var(--c2)"></i>잔차를 한 변으로 하는 정사각형</span><span><i style="background:var(--c3)"></i>최소제곱 직선(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>절편 <output id="ft-a-out"></output></span><input type="range" id="ft-a" min="0" max="25" step="0.1" value="17"></label>
+        <label class="ctrl"><span>기울기 <output id="ft-b-out"></output></span><input type="range" id="ft-b" min="-2" max="5" step="0.05" value="0"></label>
+        <label class="check"><input type="checkbox" id="ft-show"> 최소제곱 직선 보기</label>
+        <div class="btn-row"><button class="btn" id="ft-set">내 선을 정답에 맞추기</button><button class="btn primary" id="ft-go">다른 책 10권</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">내 선의 잔차 제곱합</span><span class="v" id="ft-o1">—</span></div>
+        <div class="stat"><span class="k">최소제곱의 잔차 제곱합</span><span class="v" id="ft-o2">—</span></div>
+        <div class="stat"><span class="k">정답보다 큰 정도</span><span class="v" id="ft-o3">—</span></div>
+        <div class="stat"><span class="k">내 선의 잔차 합</span><span class="v" id="ft-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 선 양쪽의 큰 손잡이를 위아래로 끌거나 슬라이더로 정사각형의 전체 넓이를 줄여 보자. 그런 다음 최소제곱 직선을 켜서 비교한다. 잔차 합이 0에 가까워도 제곱합은 클 수 있다. 슬라이더는 값이 조금씩 끊겨 움직이므로, ‘정답에 맞추기’를 눌러도 제곱합이 아주 조금 클 수 있다.</div>
+    </div>
+  </section>
+
+  <section id="meaning">
+    <h2>기울기와 절편을 말로 읽기</h2>
+    <p>책 다섯 권의 식은 <b>예측 정가 = 9.8 + 1.8 × 쪽수</b>다. 단위를 되살리면 “<b>100쪽 더 두꺼운 책은 정가가 평균 1,800원 더 높다</b>”가 된다. 여기서 ‘더 두꺼운 책은’이라는 표현이 중요하다. 이 식은 <b>쪽수가 서로 다른 책들</b>을 비교한다. 같은 책을 100쪽 늘리면 정가가 1,800원 오른다는 말이 아니다. 두꺼운 책 중에는 전문서나 양장본이 많을 수 있고, 그 차이도 기울기에 들어간다. 기울기를 조치의 효과로 읽으려면 <a href="causal.html">17장</a>에서 다루는 조건이 필요하다.</p>
+    <p>절편 9.8은 x가 0일 때의 예측값이다. 식대로라면 ‘0쪽짜리 책의 평균 정가는 9,800원’이지만, 그런 책은 없다. 게다가 자료는 200쪽에서 시작한다. 이때 절편은 선의 높이를 정하는 숫자일 뿐이다. x 대신 <b>x에서 평균을 뺀 값</b>을 넣으면 절편은 17이 되어 ‘쪽수가 평균인 책의 예측 정가’로 읽을 수 있다. 기울기와 예측값은 변하지 않는다.</p>
+    <p>이제 모형이 무엇을 주장하는지 정확히 써 보자. <span class="term">선형 회귀</span><span class="en">(linear regression)</span>는 x마다 y의 평균이 얼마인지를 직선으로 나타낸다. 개별 값은 이 평균 주위에 흩어진다.</p>
+    <div class="formula">\[ y_i = \alpha + \beta x_i + \varepsilon_i, \qquad \operatorname{E}[\,y \mid x\,] = \alpha + \beta x \]<div class="where">\(\alpha, \beta\)는 모집단의 값, \(a, b\)는 표본으로 구한 추정값이다. \(\varepsilon\)은 x로 설명되지 않는 오차이고, 잔차는 이 오차를 추정한 값이다.</div></div>
+    <figure class="diagram" id="fig-cond">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 315" style="min-width:600px" role="img" aria-label="쪽수마다 정가의 분포가 있고, 회귀 직선은 각 분포의 평균을 지난다">
+        <path d="M70 16 V250 H740" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="70" y="270">1</text><text x="180" y="270">2</text><text x="290" y="270">3</text><text x="400" y="270">4</text><text x="510" y="270">5</text><text x="620" y="270">6</text><text x="730" y="270">7</text></g>
+        <g class="t-mono" text-anchor="end"><text x="62" y="254">10</text><text x="62" y="186">14</text><text x="62" y="118">18</text><text x="62" y="50">22</text></g>
+        <path d="M180 253.4 L180.9 253.4 L181.6 249.3 L182.7 245.2 L184.5 241.2 L187.1 237.1 L190.8 233 L195.8 228.9 L202.2 224.8 L209.9 220.8 L218.8 216.7 L228.4 212.6 L237.9 208.5 L246.6 204.4 L253.7 200.4 L258.2 196.3 L259.8 192.2 L258.2 188.1 L253.7 184 L246.6 180 L237.9 175.9 L228.4 171.8 L218.8 167.7 L209.9 163.6 L202.2 159.6 L195.8 155.5 L190.8 151.4 L187.1 147.3 L184.5 143.2 L182.7 139.2 L181.6 135.1 L180.9 131 L180 131 Z" class="f-acc2-soft"/><circle cx="180" cy="192.2" r="5" class="f-acc"/>
+        <path d="M400 192.2 L400.9 192.2 L401.6 188.1 L402.7 184 L404.5 180 L407.1 175.9 L410.8 171.8 L415.8 167.7 L422.2 163.6 L429.9 159.6 L438.8 155.5 L448.4 151.4 L457.9 147.3 L466.6 143.2 L473.7 139.2 L478.2 135.1 L479.8 131 L478.2 126.9 L473.7 122.8 L466.6 118.8 L457.9 114.7 L448.4 110.6 L438.8 106.5 L429.9 102.4 L422.2 98.4 L415.8 94.3 L410.8 90.2 L407.1 86.1 L404.5 82 L402.7 78 L401.6 73.9 L400.9 69.8 L400 69.8 Z" class="f-acc2-soft"/><circle cx="400" cy="131" r="5" class="f-acc"/>
+        <path d="M620 131 L620.9 131 L621.6 126.9 L622.7 122.8 L624.5 118.8 L627.1 114.7 L630.8 110.6 L635.8 106.5 L642.2 102.4 L649.9 98.4 L658.8 94.3 L668.4 90.2 L677.9 86.1 L686.6 82 L693.7 78 L698.2 73.9 L699.8 69.8 L698.2 65.7 L693.7 61.6 L686.6 57.6 L677.9 53.5 L668.4 49.4 L658.8 45.3 L649.9 41.2 L642.2 37.2 L635.8 33.1 L630.8 29 L627.1 24.9 L624.5 20.8 L622.7 16.8 L621.6 12.7 L620.9 8.6 L620 8.6 Z" class="f-acc2-soft"/><circle cx="620" cy="69.8" r="5" class="f-acc"/>
+        <path d="M114 210.6 L719 42.3" class="s-acc"/>
+        <text x="405" y="300" text-anchor="middle" class="t-dim">쪽수(100쪽)</text><text x="22" y="134" text-anchor="middle" class="t-dim" transform="rotate(-90 22 134)">정가(천 원)</text>
+        <text x="290" y="60" text-anchor="middle" class="t" style="font-weight:700">점(●): 그 쪽수인 책들의 평균 정가</text>
+        <text x="530" y="232" text-anchor="middle" class="t-dim">옆으로 누운 곡선: 같은 쪽수 안에서의 정가 분포</text>
+      </svg></div>
+      <figcaption><b>그림 14-2.</b> 회귀 직선은 모든 책이 지나야 하는 선이 아니라, <b>쪽수마다 달라지는 평균</b>을 이은 선이다. 그림에서는 어느 쪽수에서나 오차가 같은 폭의 정규분포를 이룬다고 가정했다(표준편차 1.2).</figcaption>
+    </figure>
+    <h3>상관과 기울기는 이렇게 이어진다</h3>
+    <p><a href="correlation.html">13장</a>의 상관계수는 기울기가 아니었지만, 둘은 다음 식으로 이어진다.</p>
+    <div class="formula">\[ b = r\,\frac{s_y}{s_x} \]<div class="where">책 자료에서는 \(r = 0.949\), \(s_x = 1.58\), \(s_y = 3\)이므로 \(b = 0.949 \times 3 / 1.58 = 1.8\)이다.</div></div>
+    <p>두 변수를 표준편차 단위로 바꾸면 기울기는 바로 \(r\)이 된다. x가 평균보다 표준편차 하나만큼 크면, y는 평균보다 표준편차 \(r\)개만큼 클 것으로 예측한다. \(|r| \lt 1\)이면 예측값은 언제나 x보다 평균에 가깝다(표준편차 단위로 비교했을 때). 평균으로의 회귀가 최소제곱 직선의 기울기에 그대로 들어 있는 것이다. x를 y로 예측하는 선을 따로 구해도 마찬가지여서, 두 선은 서로 다르다.</p>
+    <h3>R²: 직선으로 설명된 변동의 비율</h3>
+    <p>쪽수를 전혀 모르면 모든 책의 정가를 평균 17천 원으로 예측할 수밖에 없다. 이때 오차의 제곱합은 36이다. 직선을 쓰면 3.6으로 줄어든다. 줄어든 비율을 <span class="term">결정계수</span><span class="en">(coefficient of determination, R²)</span>라고 한다.</p>
+    <div class="formula">\[ R^2 = 1 - \frac{\sum_i (y_i-\hat{y}_i)^2}{\sum_i (y_i-\bar{y})^2} = 1-\frac{3.6}{36} = 0.90 \]<div class="where">\(\hat{y}_i\)는 직선이 예측한 값이다. 절편이 있는 단순회귀에서는 \(R^2=r^2\)이다(\(0.949^2 = 0.90\)).</div></div>
+    <p>“쪽수로 정가 변동의 90%가 설명된다”고 할 때의 ‘설명’은 <b>표본에서 제곱합이 줄었다</b>는 뜻이지, 원인을 밝혔다는 뜻이 아니다. R²를 모형의 성적표처럼 쓰면 다음과 같은 실수를 하기 쉽다.</p>
+    <ul>
+      <li><b>R²가 높아도 모형이 틀릴 수 있다.</b> 휘어진 관계에 직선을 맞춰도 R²가 0.8을 넘기도 한다. 아래의 잔차 시뮬레이터에서 확인할 수 있다.</li>
+      <li><b>R²가 낮아도 기울기는 쓸모 있을 수 있다.</b> 개인의 구매 금액은 예측하기 어려워도, 평균 차이는 사업에 중요할 만큼 크고 정확히 추정될 수 있다.</li>
+      <li><b>x의 범위에 따라 달라진다.</b> 기울기와 오차의 크기가 같아도 x가 넓게 퍼져 있으면 R²가 커진다. 13장에서 본 범위 제한과 같은 원리다. 그래서 서로 다른 자료에서 나온 R²로 모형의 우열을 가릴 수 없다.</li>
+    </ul>
+    <p>예측이 얼마나 빗나가는지 알고 싶다면 <span class="term">잔차 표준오차</span><span class="en">(residual standard error)</span>도 본다. \(\hat\sigma = \sqrt{3.6/(5-2)} = 1.10\)이므로, 실제 정가는 직선에서 대략 1,100원쯤 벗어난다. R²와 달리 y와 단위가 같아서 실무에서 허용할 수 있는 오차인지 판단하기 쉽다. 5 대신 3으로 나누는 것은 자료로 절편과 기울기, 두 값을 추정했기 때문이다.</p>
+  </section>
+
+  <section id="slope">
+    <h2>기울기도 표본마다 흔들린다</h2>
+    <p>다른 책 다섯 권을 골랐다면 기울기 1.8도 달라졌을 것이다. 오차가 서로 독립이고 흩어진 정도가 일정하면 기울기의 표준오차는 다음과 같다.</p>
+    <div class="formula">\[ \operatorname{SE}(b) = \frac{\hat\sigma}{\sqrt{\sum_i (x_i-\bar{x})^2}} = \frac{\hat\sigma}{s_x\sqrt{n-1}} \]<div class="where">책 자료에서는 \(1.095/\sqrt{10} = 0.346\)이다.</div></div>
+    <p>식에서 표준오차를 줄이는 방법 세 가지를 바로 읽을 수 있다. <b>오차를 줄이고, 표본을 늘리고, x를 넓게 퍼뜨린다.</b> 특히 x를 직접 정할 수 있는 실험이라면 세 번째 방법이 매우 유용하다. 온도를 100도와 101도에서만 시험하면 선의 기울기를 알기 어렵지만, 관계가 직선인 범위 안에서 90도와 110도를 시험하면 훨씬 정확해진다. 다만 양 끝에서만 재면 중간에서 휘는지 알 수 없으므로 가운데 값도 넣는다.</p>
+    <p>95% 신뢰구간은 \(b \pm t^{*}\,\operatorname{SE}(b)\)다. 관측이 다섯 개이고 추정한 값이 두 개이므로 자유도는 3이고 \(t^{*}=3.18\)이다. 구간은 1.8 ± 3.18 × 0.346 = <b>0.70~2.90</b>이다. 이 모형의 가정이 맞을 때, 100쪽에 해당하는 정가 차이를 700원에서 2,900원 사이로 추정한다는 뜻이다. R²가 0.90이어도 다섯 권으로 구한 기울기는 이렇게 불확실하다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">표본 크기와 오차의 크기는 그대로 두고, x의 표준편차만 두 배로 늘리면 기울기의 표준오차는 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘x의 표준편차’를 1에서 2로 바꿔 확인하자.</p><div class="opts">
+      <button class="opt">두 배가 된다</button><button class="opt" data-correct>절반이 된다</button><button class="opt">변하지 않는다</button>
+    </div><div class="quiz-exp">공식의 분모에 x의 표준편차가 있으므로 표준오차는 절반이 된다. 표본을 늘려 같은 효과를 얻으려면 대략 네 배가 필요하다. x가 넓을수록 선을 붙잡는 두 손 사이가 멀어져 덜 흔들린다고 생각하면 된다.</div></div>
+
+    <div class="sim" id="sim-slope">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>표본을 다시 뽑을 때마다 흔들리는 선</h3></div>
+      <div class="sim-view"><canvas id="cv-slope"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>표본에서 구한 직선과 기울기</span><span><i style="background:var(--c3)"></i>참 직선과 이론의 정규분포</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>표본 크기 n <output id="sl-n-out"></output></span><input type="range" id="sl-n" min="5" max="200" value="20"></label>
+        <label class="ctrl"><span>오차의 표준편차 σ <output id="sl-s-out"></output></span><input type="range" id="sl-s" min="0.5" max="5" step="0.5" value="2"></label>
+        <label class="ctrl"><span>x의 표준편차 <output id="sl-x-out"></output></span><input type="range" id="sl-x" min="0.5" max="2" step="0.1" value="1"></label>
+        <div class="btn-row"><button class="btn primary" id="sl-go">표본 2,000개 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">기울기의 평균(참값 1.8)</span><span class="v" id="sl-o1">—</span></div>
+        <div class="stat"><span class="k">기울기의 표준편차(모의실험)</span><span class="v" id="sl-o2">—</span></div>
+        <div class="stat"><span class="k">공식 σ ÷ (s_x √(n − 1))</span><span class="v" id="sl-o3">—</span></div>
+        <div class="stat"><span class="k">95% 구간이 참값을 포함</span><span class="v" id="sl-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위쪽은 표본 60개에서 구한 직선이고, 아래쪽은 표본 2,000개에서 구한 기울기의 분포다. σ를 두 배로 올리면 분포의 폭도 두 배가 되고, x의 표준편차를 두 배로 올리면 폭은 절반이 된다. 어떤 설정에서도 95% 구간은 참값을 약 95% 포함한다. 가정이 모두 맞도록 자료를 만들었기 때문이다. x의 값은 일정한 간격으로 고정하고, y만 정규분포 오차로 다시 만든다.</div>
+    </div>
+    <p>기울기가 0이라는 귀무가설의 t값은 1.8 ÷ 0.346 = 5.20, p값은 0.014다. p값은 <b>직선 모형과 가정이 맞고 참 기울기가 0일 때</b> 이만큼 또는 이보다 큰 t값이 나올 확률이다. 관계가 직선이라는 것이나 가정이 맞다는 것을 증명하지는 않는다. 가정은 다음 절의 방법으로 따로 확인해야 한다.</p>
+  </section>
+
+  <section id="diagnose">
+    <h2>잔차는 모형이 놓친 것을 보여 준다</h2>
+    <p>모형이 관계를 제대로 담았다면 잔차에는 뚜렷한 무늬가 없어야 한다. 가로축에 예측값, 세로축에 잔차를 놓고 그려 보자. 0을 중심으로 고르게 흩어져 있으면 좋은 신호다. 무늬가 보이면 직선이 무언가를 놓쳤거나, 표준오차를 구할 때 쓴 가정이 틀렸을 수 있다. 다음 가정들은 중요한 정도가 서로 다르다. 대체로 위쪽이 더 중요하다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>가정</th><th>어긋났을 때의 신호</th><th>무엇이 잘못되나</th><th>대처</th></tr></thead>
+      <tbody>
+        <tr><td><b>질문에 맞는 자료</b></td><td>그림만으로는 알 수 없다</td><td>결론 자체</td><td>누구에게서, 무엇을, 어떻게 쟀는지 확인한다.</td></tr>
+        <tr><td><b>평균의 직선성</b></td><td>잔차가 U자나 물결 모양</td><td>기울기의 해석과 예측</td><td>곡선 항이나 변환을 쓰고, 빠진 변수를 찾는다.</td></tr>
+        <tr><td><b>오차의 독립</b></td><td>관측 순서로 그리면 비슷한 잔차가 이어진다. 같은 고객의 자료가 여러 번 나온다.</td><td>표준오차(대개 너무 작다)</td><td>시간이나 묶음 구조를 모형에 넣는다. 고객별로 묶인 자료에는 군집 로버스트 표준오차도 쓴다.</td></tr>
+        <tr><td><b>등분산</b></td><td>잔차의 폭이 나팔처럼 벌어진다</td><td>표준오차와 예측구간</td><td>로버스트 표준오차를 쓰거나 변환·가중을 검토한다.</td></tr>
+        <tr><td><b>오차의 정규성</b></td><td>QQ 그림의 끝이 휜다</td><td>작은 표본의 추론과 예측구간</td><td>표본이 충분하고 극단값이 심하지 않으면 기울기의 추론에는 영향이 작다.</td></tr>
+      </tbody>
+    </table></div>
+    <p>많은 사람이 가장 먼저 정규성부터 확인하지만, 가장 덜 중요한 경우가 많다. 게다가 정규분포라고 가정하는 것은 y나 x가 아니라 <b>오차</b>다. 오차의 폭이 x에 따라 달라지는 현상을 <span class="term">이분산</span><span class="en">(heteroscedasticity)</span>이라고 한다. 이때도 평균의 직선성이 맞으면 기울기 추정은 치우치지 않지만, 보통의 표준오차는 틀릴 수 있다. 잔차의 크기를 관측마다 그대로 반영하는 <span class="term">로버스트 표준오차</span><span class="en">(robust standard error)</span>를 쓰면 이 문제를 줄일 수 있다. 표본이 작을 때는 여러 방식 중 HC3이 흔히 쓰인다. 다만 이분산용 로버스트 표준오차는 오차가 시간에 따라 이어지는 문제나 평균의 곡선을 고쳐 주지 않는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아래 네 상황 중 하나만 고른다면, 기울기의 95% 신뢰구간에 가장 <b>작은</b> 영향을 주는 것은?(관측은 120개)</p><p class="wi-hint">아래 시뮬레이터에서 상황별 ‘보통 구간의 포함 비율’을 비교하자.</p><div class="opts">
+      <button class="opt">x가 클수록 오차의 폭이 크게 벌어진다</button><button class="opt">x와 오차가 모두 시간에 따라 천천히 변한다</button><button class="opt" data-correct>오차의 꼬리가 정규분포보다 두껍다</button>
+    </div><div class="quiz-exp">이 시뮬레이터에서 꼬리가 두꺼운 오차(자유도 3인 t분포)를 써도 포함 비율은 95%와 비슷하다. 나머지 두 경우에는 65% 안팎으로 떨어진다. 로버스트 표준오차를 쓰면 이분산에서는 크게 나아지지만, 시간에 따라 이어지는 오차에서는 나아지지 않는다.</div></div>
+
+    <div class="sim" id="sim-diag">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>잔차 진단 갤러리</h3></div>
+      <div class="sim-view pair"><div><canvas id="cv-diag"></canvas></div><div><canvas id="cv-diag2"></canvas></div></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>자료와 잔차</span><span><i style="background:var(--c3)"></i>최소제곱 직선 또는 기준선</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>상황</span><div class="seg" id="dg-kind"><button data-value="ok" class="on">가정이 맞음</button><button data-value="curve">곡선</button><button data-value="hetero">이분산</button><button data-value="time">시간 의존</button><button data-value="tail">두꺼운 꼬리</button></div></div>
+        <div class="ctrl"><span>잔차 그림</span><div class="seg" id="dg-plot"><button data-value="fit" class="on">예측값</button><button data-value="order">관측 순서</button><button data-value="qq">QQ 그림</button></div></div>
+        <label class="ctrl"><span>표본 크기 n <output id="dg-n-out"></output></span><input type="range" id="dg-n" min="20" max="300" step="10" value="120"></label>
+        <div class="btn-row"><button class="btn primary" id="dg-go">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">R²</span><span class="v" id="dg-o1">—</span></div>
+        <div class="stat"><span class="k">추정한 기울기</span><span class="v" id="dg-o2">—</span></div>
+        <div class="stat"><span class="k">보통 95% 구간의 포함 비율</span><span class="v" id="dg-o3">—</span></div>
+        <div class="stat"><span class="k">로버스트(HC3) 구간의 포함 비율</span><span class="v" id="dg-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 포함 비율은 같은 상황의 자료를 1,000번 새로 만들어, 95% 구간이 참 기울기를 포함한 비율이다. ① ‘곡선’은 ‘가정이 맞음’보다 R²가 높지만 잔차는 U자를 그린다. 참 관계에 기울기가 하나로 정해져 있지 않아 포함 비율은 계산하지 않는다. ② ‘이분산’에서는 보통 구간이 크게 빗나가고 로버스트 구간은 95%에 가까워진다. ③ ‘시간 의존’에서는 예측값 그림보다 <b>관측 순서</b> 그림에서 문제가 잘 보이고, 로버스트 구간도 도움이 되지 않는다. ④ ‘두꺼운 꼬리’는 QQ 그림에서 눈에 띄지만 포함 비율은 거의 그대로다. 이 비율은 여기서 쓴 설정의 결과다. 실제 영향은 문제의 정도와 x의 분포에 따라 달라진다.</div>
+    </div>
+  </section>
+
+  <section id="leverage">
+    <h2>점 하나가 선을 바꿀 때</h2>
+    <p>우리 서점 자료에 900쪽짜리 전집이 한 권 섞였다고 하자. 다른 책은 모두 200~600쪽이다. 이 책의 정가에 따라 선 전체가 크게 달라질 수 있다. 이렇게 x의 값이 다른 관측과 멀리 떨어져 선을 움직일 <b>가능성</b>이 큰 정도를 <span class="term">지렛대</span><span class="en">(leverage)</span>라고 한다. 시소의 끝에 앉은 사람처럼, 중심에서 멀수록 작은 힘으로도 선을 크게 움직일 수 있다.</p>
+    <div class="formula">\[ h_i = \frac{1}{n} + \frac{(x_i-\bar{x})^2}{\sum_j (x_j-\bar{x})^2} \]<div class="where">지렛대는 y와 관계없이 x의 위치만으로 정해진다. 모두 더하면 추정한 계수의 수(단순회귀에서는 2)와 같다.</div></div>
+    <p>지렛대가 크다고 선이 꼭 바뀌는 것은 아니다. 전집의 정가가 다른 책에서 본 흐름과 맞으면 선은 거의 움직이지 않는다. 흐름에서도 크게 벗어나야 선이 실제로 움직인다. 관측 하나를 뺐을 때 <b>모든 예측값이 얼마나 달라지는지</b>를 하나의 숫자로 나타낸 것이 <span class="term">쿡의 거리</span><span class="en">(Cook’s distance)</span>다.</p>
+    <div class="formula">\[ D_i = \frac{e_i^2}{p\,\hat\sigma^2}\cdot\frac{h_i}{(1-h_i)^2} \]<div class="where">\(e_i\)는 잔차, \(p\)는 추정한 계수의 수다. 잔차와 지렛대가 모두 커야 크게 나온다. \(e_i\)만 보면 놓칠 수 있는데, 지렛대가 큰 점은 선을 자기 쪽으로 당겨 자신의 잔차를 줄이기 때문이다.</div></div>
+    <figure class="diagram" id="fig-lev">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:680px" role="img" aria-label="세로로만 튄 점, 지렛대만 큰 점, 지렛대와 잔차가 모두 커 선을 바꾸는 점의 비교">
+        <g><text x="134" y="26" text-anchor="middle" class="t" style="font-weight:700">세로로만 튄 점</text><path d="M24 40 V220 H244" class="s-axis" fill="none"/><path d="M46 186.4 L235.2 72.5" stroke="var(--text-dim)" stroke-width="1.6" stroke-dasharray="5 4" fill="none"/><path d="M46 178.7 L235.2 64.7" stroke="var(--c1)" stroke-width="2.4" fill="none"/><g fill="var(--c1)"><circle cx="68" cy="169.3" r="4.5"/><circle cx="79" cy="174.5" r="4.5"/><circle cx="90" cy="151.8" r="4.5"/><circle cx="101" cy="157" r="4.5"/><circle cx="112" cy="155.3" r="4.5"/><circle cx="123" cy="132.5" r="4.5"/><circle cx="134" cy="129" r="4.5"/><circle cx="145" cy="130.8" r="4.5"/></g><circle cx="106.5" cy="80" r="7" fill="var(--c3)"/><text x="134" y="246" text-anchor="middle" class="t-mono">지렛대 0.11 · 쿡의 거리 0.41</text></g>
+        <g><text x="396" y="26" text-anchor="middle" class="t" style="font-weight:700">지렛대만 큰 점</text><path d="M286 40 V220 H506" class="s-axis" fill="none"/><path d="M308 186.4 L497.2 72.5" stroke="var(--text-dim)" stroke-width="1.6" stroke-dasharray="5 4" fill="none"/><path d="M308 187.7 L497.2 69.3" stroke="var(--c1)" stroke-width="2.4" fill="none"/><g fill="var(--c1)"><circle cx="330" cy="169.3" r="4.5"/><circle cx="341" cy="174.5" r="4.5"/><circle cx="352" cy="151.8" r="4.5"/><circle cx="363" cy="157" r="4.5"/><circle cx="374" cy="155.3" r="4.5"/><circle cx="385" cy="132.5" r="4.5"/><circle cx="396" cy="129" r="4.5"/><circle cx="407" cy="130.8" r="4.5"/></g><circle cx="484" cy="76.5" r="7" fill="var(--c3)"/><text x="396" y="246" text-anchor="middle" class="t-mono">지렛대 0.73 · 쿡의 거리 0.12</text></g>
+        <g><text x="658" y="26" text-anchor="middle" class="t" style="font-weight:700">영향력이 큰 점</text><path d="M548 40 V220 H768" class="s-axis" fill="none"/><path d="M570 186.4 L759.2 72.5" stroke="var(--text-dim)" stroke-width="1.6" stroke-dasharray="5 4" fill="none"/><path d="M570 151.6 L759.2 157.5" stroke="var(--c1)" stroke-width="2.4" fill="none"/><g fill="var(--c1)"><circle cx="592" cy="169.3" r="4.5"/><circle cx="603" cy="174.5" r="4.5"/><circle cx="614" cy="151.8" r="4.5"/><circle cx="625" cy="157" r="4.5"/><circle cx="636" cy="155.3" r="4.5"/><circle cx="647" cy="132.5" r="4.5"/><circle cx="658" cy="129" r="4.5"/><circle cx="669" cy="130.8" r="4.5"/></g><circle cx="746" cy="185" r="7" fill="var(--c3)"/><text x="658" y="246" text-anchor="middle" class="t-mono">지렛대 0.73 · 쿡의 거리 8.66</text></g>
+      </svg></div>
+      <figcaption><b>그림 14-3.</b> 주황색 점만 다르고 나머지 점 여덟 개는 같다. 회색 점선은 주황색 점을 빼고 구한 직선, 실선은 넣고 구한 직선이다. 왼쪽은 선의 높이만 조금 올라간다. 가운데는 지렛대가 커도 선이 거의 그대로다. 오른쪽에서는 점 하나 때문에 오르는 관계가 사라진다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-lever">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>점을 끌어 선을 흔들기</h3></div>
+      <div class="sim-view"><canvas id="cv-lever"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>모든 점으로 구한 직선</span><span><i style="background:var(--c3)"></i>고른 점과, 그 점을 뺀 직선(점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>처음 배치</span><div class="seg" id="lv-pre"><button data-value="both" class="on">영향력이 큰 점</button><button data-value="vert">세로로만 튄 점</button><button data-value="lev">지렛대만 큰 점</button></div></div>
+        <div class="btn-row"><button class="btn" id="lv-max">쿡의 거리가 가장 큰 점 고르기</button><button class="btn" id="lv-reset">되돌리기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">고른 점의 지렛대</span><span class="v" id="lv-o1">—</span></div>
+        <div class="stat"><span class="k">고른 점의 잔차</span><span class="v" id="lv-o2">—</span></div>
+        <div class="stat"><span class="k">고른 점의 쿡의 거리</span><span class="v" id="lv-o3">—</span></div>
+        <div class="stat"><span class="k">기울기(전체 → 점을 뺐을 때)</span><span class="v" id="lv-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 주황색 점을 위아래로 움직이면 지렛대는 그대로고, 잔차와 쿡의 거리는 바뀐다. 좌우로 움직이면 지렛대도 바뀐다. 점을 멀리 끌고 간 뒤 <b>점선 위에</b> 올려 놓으면 지렛대가 커도 쿡의 거리는 0에 가까워진다. 누르거나 끈 점이 ‘고른 점’이 된다. 각 점의 값을 보려면 점 위에 커서를 올리거나 누른다.</div>
+    </div>
+    <p>\(D_i \gt 4/n\)이나 \(D_i \gt 1\)을 기준으로 쓰기도 하지만, 이것은 먼저 살펴볼 점을 고르는 기준이다. 삭제해도 된다는 규칙이 아니다. 여러 점이 함께 선을 당기면 서로를 가려서, 하나씩 빼는 방법으로는 찾지 못할 수도 있다. 튀는 점을 찾으면 다음 순서로 확인하자.</p>
+    <ol class="steps-box">
+      <li><b>기록을 확인한다.</b> 단위나 입력이 틀렸다면 원본을 찾아 고치고 기록을 남긴다.</li>
+      <li><b>분석하려는 대상인지 묻는다.</b> 낱권의 정가를 알아보려는데 전집이 섞였다면, 질문의 범위를 근거로 제외할 수 있다. 결과가 마음에 들지 않는다는 것은 이유가 되지 않는다.</li>
+      <li><b>관계가 휘었는지 확인한다.</b> 하나의 극단값으로 보인 점이 직선이 더는 맞지 않는다는 신호일 수 있다.</li>
+      <li><b>넣은 결과와 뺀 결과를 함께 보고한다.</b> 결론이 달라지면, 이 자료만으로는 결론이 불안정하다는 것이 중요한 결과다.</li>
+    </ol>
+  </section>
+
+  <section id="predict">
+    <h2>평균을 맞히는 일과 한 권을 맞히는 일</h2>
+    <p>다시 처음의 질문으로 돌아가자. 400쪽짜리 책의 예측 정가는 9.8 + 1.8 × 4 = 17, 즉 17,000원이다. 그런데 이 숫자는 두 가지 질문의 답이 될 수 있다. “400쪽짜리 책들의 <b>평균</b> 정가는?”과 “곧 나올 400쪽짜리 책 <b>한 권</b>의 정가는?”이다. 예측값은 같아도 불확실한 정도는 다르다.</p>
+    <ul>
+      <li><b>평균의 신뢰구간</b><span class="en">(confidence interval for the mean)</span>은 직선의 위치가 얼마나 불확실한지를 나타낸다.</li>
+      <li><span class="term">예측구간</span><span class="en">(prediction interval)</span>은 여기에 책마다 다른 정가의 변동까지 더한다.</li>
+    </ul>
+    <div class="formula">\[ \hat{y}_0 \pm t^{*}\hat\sigma\sqrt{h_0}\quad(\text{평균}),\qquad \hat{y}_0 \pm t^{*}\hat\sigma\sqrt{1+h_0}\quad(\text{새 값}),\qquad h_0=\frac{1}{n}+\frac{(x_0-\bar{x})^2}{\sum_i (x_i-\bar{x})^2} \]<div class="where">\(x_0\)이 자료의 중심에서 멀수록 \(h_0\)이 커져 두 구간 모두 넓어진다. 근호 안의 1이 새 값 하나의 변동이다.</div></div>
+    <p>400쪽은 평균 쪽수라서 \(h_0 = 1/5\)이다. 평균의 95% 신뢰구간은 17 ± 1.56, 즉 15,400~18,600원이다. 새 책 한 권의 95% 예측구간은 17 ± 3.82, 즉 13,200~20,800원이다. 새 책의 가격대를 정할 때 앞의 구간을 쓰면 실제로는 훨씬 큰 불확실성을 숨기게 된다.</p>
+    <figure class="diagram" id="fig-band">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 325" style="min-width:600px" role="img" aria-label="책 다섯 권으로 구한 회귀 직선과 평균의 신뢰띠, 더 넓은 예측띠">
+        <rect x="164" y="20" width="376" height="250" class="f-elev" style="stroke:none"/>
+        <path d="M70 20 V270 H740" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="70" y="290">1</text><text x="164" y="290">2</text><text x="258" y="290">3</text><text x="352" y="290">4</text><text x="446" y="290">5</text><text x="540" y="290">6</text><text x="634" y="290">7</text><text x="728" y="290">8</text></g>
+        <g class="t-mono" text-anchor="end"><text x="62" y="274">0</text><text x="62" y="208">10</text><text x="62" y="142">20</text><text x="62" y="76">30</text></g>
+        <path d="M70 160.1 L93.5 158.3 L117 156.4 L140.5 154.5 L164 152.5 L187.5 150.4 L211 148.2 L234.5 145.9 L258 143.4 L281.5 140.9 L305 138.3 L328.5 135.5 L352 132.6 L375.5 129.6 L399 126.4 L422.5 123.1 L446 119.7 L469.5 116.2 L493 112.5 L516.5 108.8 L540 104.9 L563.5 101 L587 97 L610.5 92.9 L634 88.8 L657.5 84.6 L681 80.4 L704.5 76.1 L728 71.8 L728 148.8 L704.5 150.4 L681 152.1 L657.5 153.8 L634 155.5 L610.5 157.3 L587 159.2 L563.5 161.1 L540 163.1 L516.5 165.2 L493 167.4 L469.5 169.7 L446 172.2 L422.5 174.7 L399 177.3 L375.5 180.1 L352 183 L328.5 186 L305 189.2 L281.5 192.5 L258 195.9 L234.5 199.4 L211 203.1 L187.5 206.8 L164 210.7 L140.5 214.6 L117 218.6 L93.5 222.7 L70 226.8 Z" class="f-acc2-soft" style="stroke:none"/>
+        <path d="M70 169.3 L93.5 168 L117 166.6 L140.5 165.2 L164 163.7 L187.5 162.2 L211 160.6 L234.5 158.9 L258 157.1 L281.5 155.1 L305 152.8 L328.5 150.3 L352 147.5 L375.5 144.4 L399 140.9 L422.5 137.2 L446 133.3 L469.5 129.2 L493 125 L516.5 120.6 L540 116.2 L563.5 111.7 L587 107.2 L610.5 102.6 L634 98 L657.5 93.4 L681 88.8 L704.5 84.1 L728 79.4 L728 141.1 L704.5 142.4 L681 143.7 L657.5 145 L634 146.3 L610.5 147.6 L587 149 L563.5 150.4 L540 151.9 L516.5 153.4 L493 155 L469.5 156.7 L446 158.5 L422.5 160.5 L399 162.8 L375.5 165.3 L352 168.1 L328.5 171.2 L305 174.7 L281.5 178.4 L258 182.3 L234.5 186.4 L211 190.6 L187.5 195 L164 199.4 L140.5 203.9 L117 208.4 L93.5 213 L70 217.6 Z" class="f-acc-soft" style="stroke:none"/>
+        <path d="M70 193.4 L728 110.3" class="s-acc"/>
+        <g class="f-acc"><circle cx="164" cy="184.2" r="5"/><circle cx="258" cy="164.4" r="5"/><circle cx="352" cy="164.4" r="5"/><circle cx="446" cy="138" r="5"/><circle cx="540" cy="138" r="5"/></g>
+        <text x="405" y="316" text-anchor="middle" class="t-dim">쪽수(100쪽)</text><text x="22" y="145" text-anchor="middle" class="t-dim" transform="rotate(-90 22 145)">정가(천 원)</text>
+        <path d="M164 20 V270 M540 20 V270" class="s-axis" stroke-dasharray="4 5"/><text x="352" y="40" text-anchor="middle" class="t-dim">자료가 있는 범위</text><text x="640" y="250" text-anchor="middle" class="t-dim">이 바깥은 외삽</text>
+        <text x="170" y="250" class="t" style="font-weight:700">안쪽 띠: 평균의 95% 신뢰구간</text><text x="170" y="230" class="t" style="font-weight:700">바깥 띠: 새 책의 95% 예측구간</text>
+      </svg></div>
+      <figcaption><b>그림 14-4.</b> 책 다섯 권으로 구한 두 띠. x가 평균(400쪽)에서 멀어질수록 넓어진다. 각 띠는 <b>쪽수 하나</b>에 대한 95% 구간을 이은 것이다. 직선 전체가 안쪽 띠에 들어올 확률이 95%라는 뜻은 아니다.</figcaption>
+    </figure>
+    <p>표본을 아주 많이 모으면 \(h_0\)은 0에 가까워진다. 그래서 평균의 신뢰구간은 계속 좁아진다. 하지만 예측구간의 반폭은 근호 안에 남은 1 때문에 <b>약 1.96σ 아래로 줄어들지 않는다</b>(오차가 정규분포이고 폭이 일정할 때). 자료를 많이 모아도 책마다 다른 정가의 변동은 사라지지 않는다. 이 변동을 줄이려면 판형이나 분야처럼 정가와 관련된 변수를 더 찾아야 한다. 그리고 예측구간은 오차 한 개의 모양에 직접 의존한다. 기울기의 구간과 달리, 표본이 커져도 이분산이나 정규분포가 아닌 오차의 영향이 남는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">표본 크기를 20에서 500으로 늘리면 400쪽에서의 두 구간은 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 예측할 쪽수를 4로 두고 n을 바꿔 확인하자.</p><div class="opts">
+      <button class="opt">두 구간 모두 폭이 0에 가까워진다</button><button class="opt" data-correct>평균의 신뢰구간만 크게 좁아진다</button><button class="opt">두 구간 모두 거의 그대로다</button>
+    </div><div class="quiz-exp">표본이 많아지면 직선의 위치는 정확히 알 수 있지만 책 한 권 한 권의 변동은 그대로 남는다. 시뮬레이터의 σ가 2라면 예측구간의 반폭은 약 3.9 근처에 머문다.</div></div>
+
+    <div class="sim" id="sim-band">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>신뢰띠와 예측띠, 그리고 외삽</h3></div>
+      <div class="sim-view"><canvas id="cv-band"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>추정한 직선과 평균의 신뢰띠</span><span><i style="background:var(--c2)"></i>예측띠</span><span><i style="background:var(--c3)"></i>실제 평균(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>표본 크기 n <output id="bd-n-out"></output></span><input type="range" id="bd-n" min="5" max="500" step="5" value="50"></label>
+        <label class="ctrl"><span>예측할 쪽수 <output id="bd-x-out"></output></span><input type="range" id="bd-x" min="0.5" max="12" step="0.5" value="4"></label>
+        <label class="ctrl"><span>오차의 표준편차 σ <output id="bd-s-out"></output></span><input type="range" id="bd-s" min="0.5" max="4" step="0.5" value="2"></label>
+        <div class="ctrl"><span>600쪽이 넘는 책의 실제 관계</span><div class="seg" id="bd-kind"><button data-value="line" class="on">직선이 이어짐</button><button data-value="bent">더는 비싸지지 않음</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="bd-go">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균의 95% 신뢰구간</span><span class="v" id="bd-o1">—</span></div>
+        <div class="stat"><span class="k">새 값의 95% 예측구간</span><span class="v" id="bd-o2">—</span></div>
+        <div class="stat"><span class="k">예측구간의 반폭(한계 1.96σ)</span><span class="v" id="bd-o3">—</span></div>
+        <div class="stat"><span class="k">새 책 2,000권 중 예측구간 안</span><span class="v" id="bd-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 자료는 200~600쪽에서만 모았다. ① n을 500까지 늘리면 신뢰띠는 얇아지지만 예측띠의 폭은 남는다. ② 쪽수를 10으로 옮기고 ‘더는 비싸지지 않음’을 고른다. 자료가 있는 범위에서는 두 경우가 완전히 같아서 자료만 보고는 구별할 수 없다. 그런데 n이 50 이상이면 새 책의 대부분이 예측구간을 벗어난다. <b>n을 늘리면 틀린 예측을 더 자신 있게 하게 된다.</b> ③ 직선이 맞는 경우에도 ‘구간 안’의 비율은 표본마다 95% 안팎에서 달라진다. 95%는 표본과 새 값을 함께 여러 번 뽑았을 때의 비율이기 때문이다.</div>
+    </div>
+    <p>이처럼 자료가 있는 범위를 벗어나 예측하는 것을 <span class="term">외삽</span><span class="en">(extrapolation)</span>이라고 한다. 범위 바깥에서 구간이 넓어지기는 하지만, 그 계산도 <b>직선 관계가 계속된다</b>고 가정한다. 관계 자체가 달라질 위험은 구간에 들어 있지 않다. 외삽해야 한다면 물리 법칙이나 업무 지식처럼 자료 밖의 근거를 밝히고, 여러 시나리오를 비교하고, 가능한 한 빨리 실제 값을 모아 확인한다.</p>
+  </section>
+
+  <section id="log">
+    <h2>로그를 씌운 회귀의 해석</h2>
+    <p>가격이 10% 오르면 판매량은 얼마나 줄어들까? 10,000원짜리 책이 1,000원 오르는 것과 40,000원짜리 책이 1,000원 오르는 것은 느낌이 다르다. 이렇게 차이보다 <b>비율</b>로 생각하는 편이 자연스럽거나, 값이 클수록 흩어진 정도도 커지면 로그 변환이 도움이 되곤 한다. 로그를 씌우면 배수의 차이가 덧셈의 차이로 바뀐다. 그 대신 계수를 다르게 읽어야 한다. 아래에서 \(\ln\)은 자연로그이고, 여기서 말하는 차이도 인과 효과가 아니라 x가 다른 관측끼리의 비교다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>모형</th><th>기울기 b의 뜻</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td>수준–수준: \(y = a + bx\)</td><td>x가 1 크면 y의 평균이 b만큼 다르다</td><td>b = 1.8 → 1.8천 원 높다</td></tr>
+        <tr><td>로그–수준: \(\ln y = a + bx\)</td><td>x가 1 크면 y가 \(e^{b}\)배다. b가 작으면 약 100b% 차이</td><td>b = 0.05 → 5.1% 크다. b = 0.5 → <b>64.9%</b> 크다(50%가 아니다)</td></tr>
+        <tr><td>수준–로그: \(y = a + b\ln x\)</td><td>x가 1% 크면 y의 평균이 약 b/100만큼 다르다</td><td>b = 20 → 약 0.2 크다</td></tr>
+        <tr><td>로그–로그: \(\ln y = a + b\ln x\)</td><td>x가 1% 크면 y가 약 b% 다르다. 이때 b를 <span class="term">탄력성</span><span class="en">(elasticity)</span>이라고 한다</td><td>b = −1.2이고 x가 10% 크면 1.1<sup>−1.2</sup> = 0.892 → 10.8% 작다</td></tr>
+      </tbody>
+    </table></div>
+    <p>로그 모형에서 ‘y가 몇 배’라는 해석은 정확히는 <b>기하평균</b>의 비교다(<a href="summary.html">3장</a>). 오차의 분포가 x와 관계없이 같다면 산술평균의 비율도 같다. x에 따라 로그 척도의 흩어짐이 달라지면 두 비율이 달라질 수 있다.</p>
+    <div class="callout warn"><strong>되돌린 예측은 평균이 아니다</strong><p>로그 척도의 예측값을 \(e^{\hat y}\)로 되돌리면 원래 척도의 평균이 나올 것 같지만 그렇지 않다. 로그 척도의 오차가 대칭이면, 되돌린 값은 원래 척도의 <b>중앙값</b>을 추정한다. 볼록한 지수함수로 되돌리면 같은 크기의 오차라도 위쪽 오차가 더 크게 늘어나므로, 오차가 있으면 평균은 이보다 크다. 로그 척도의 오차가 정규분포라면 \(e^{\sigma^2/2}\)을 곱해야 한다. 우리 서점의 주문 금액 모형에서 변수 없이 구한 중앙값은 22,000원이고, 여기에 1.27을 곱하면 평균 28,000원이 된다. 총매출을 예측하면서 이 보정을 빼면 예산이 크게 모자란다.</p></div>
+    <p>정규분포라고 가정하고 싶지 않다면 로그 척도의 잔차를 지수로 되돌려 평균 낸 값을 곱하는 방법도 있다. 듀안<span class="en">(Naihua Duan)</span>이 1983년에 제안한 <span class="term">스미어링 추정</span><span class="en">(smearing estimate)</span>이다. 이 방법에서도 로그 척도의 오차 분포가 x에 따라 달라지지 않아야 한다. y에 0이 있으면 로그를 구할 수 없다. 임의의 작은 수를 더하면 결과가 그 수에 따라 달라지므로, 건수라면 포아송 회귀처럼 평균을 직접 모형으로 만드는 방법을 검토한다.</p>
+
+    <div class="sim" id="sim-log">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>가격과 판매량: 로그 변환과 되돌린 예측</h3></div>
+      <div class="sim-view"><canvas id="cv-log"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>책 300종</span><span><i style="background:var(--c2)"></i>그대로 되돌린 예측</span><span><i style="background:var(--c3)"></i>스미어링으로 보정한 예측(점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>모형</span><div class="seg" id="lg-m"><button data-value="none">변환 없음</button><button data-value="y">로그 y</button><button data-value="xy" class="on">로그 x, 로그 y</button></div></div>
+        <div class="ctrl"><span>그래프의 축</span><div class="seg" id="lg-ax"><button data-value="lin" class="on">원래 눈금</button><button data-value="log">로그 눈금</button></div></div>
+        <label class="ctrl"><span>로그 척도의 흩어짐 σ <output id="lg-s-out"></output></span><input type="range" id="lg-s" min="0.1" max="1" step="0.05" value="0.7"></label>
+        <div class="btn-row"><button class="btn primary" id="lg-go">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추정한 기울기 b</span><span class="v" id="lg-o1">—</span></div>
+        <div class="stat"><span class="k">15천 원일 때 예측(그대로)</span><span class="v" id="lg-o2">—</span></div>
+        <div class="stat"><span class="k">15천 원일 때 예측(보정)</span><span class="v" id="lg-o3">—</span></div>
+        <div class="stat"><span class="k">15천 원의 참 중앙값 / 참 평균</span><span class="v" id="lg-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 가상의 책 300종이다. 탄력성은 −1.2이고, 판매량에 로그정규 오차를 곱해서 만들었다. ‘로그 x, 로그 y’에서 σ를 올려 보자. 그대로 되돌린 예측은 참 중앙값(100권) 근처에 머무는데 참 평균은 점점 커진다. 보정한 예측은 참 평균을 따라간다. ‘로그 눈금’으로 바꾸면 휘어 있던 관계가 직선으로 보인다. ‘변환 없음’에서는 비싼 책의 예측 판매량이 실제보다 너무 낮거나 음수가 되기도 한다. 이때는 되돌릴 것이 없어 두 예측이 같다. 원래 눈금의 그래프에서는 판매량이 가장 많은 2%가 화면 밖에 있을 수 있지만, 계산에는 모두 쓴다.</div>
+    </div>
+  </section>
+
+  <section id="practice">
+    <h2>코드와 출력 읽기</h2>
+    <p>Python의 statsmodels로 책 다섯 권을 분석해 보자. 식에는 <code>y ~ x</code>만 쓰면 되고, 절편은 자동으로 들어간다.</p>
+<pre class="codebox"><span class="k">import</span> pandas <span class="k">as</span> pd
+<span class="k">import</span> statsmodels.formula.api <span class="k">as</span> smf
+
+books = pd.DataFrame({<span class="s">"pages"</span>: [<span class="n">2</span>, <span class="n">3</span>, <span class="n">4</span>, <span class="n">5</span>, <span class="n">6</span>], <span class="s">"price"</span>: [<span class="n">13</span>, <span class="n">16</span>, <span class="n">16</span>, <span class="n">20</span>, <span class="n">20</span>]})
+fit = smf.ols(<span class="s">"price ~ pages"</span>, data=books).fit()
+<span class="k">print</span>(fit.summary())
+
+new = pd.DataFrame({<span class="s">"pages"</span>: [<span class="n">4</span>]})
+<span class="k">print</span>(fit.get_prediction(new).summary_frame(alpha=<span class="n">0.05</span>))   <span class="c"># mean_ci_*: 평균, obs_ci_*: 새 값</span>
+
+infl = fit.get_influence()
+<span class="k">print</span>(infl.hat_matrix_diag, infl.cooks_distance[<span class="n">0</span>])        <span class="c"># 지렛대, 쿡의 거리</span>
+
+<span class="c"># books_all: 같은 방법으로 모은 책 수백 권. 이분산에 대비한 로버스트 표준오차를 쓴다</span>
+robust = smf.ols(<span class="s">"price ~ pages"</span>, data=books_all).fit(cov_type=<span class="s">"HC3"</span>)</pre>
+    <p><code>summary()</code>의 가운데에 나오는 계수 표는 이렇게 읽는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th class="num">coef</th><th class="num">std err</th><th class="num">t</th><th class="num">P&gt;|t|</th><th class="num">[0.025</th><th class="num">0.975]</th></tr></thead>
+      <tbody>
+        <tr><td>Intercept(절편)</td><td class="num">9.80</td><td class="num">1.47</td><td class="num">6.67</td><td class="num">0.007</td><td class="num">5.12</td><td class="num">14.48</td></tr>
+        <tr class="hl"><td>pages(기울기)</td><td class="num">1.80</td><td class="num">0.35</td><td class="num">5.20</td><td class="num">0.014</td><td class="num">0.70</td><td class="num">2.90</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><code>coef</code>와 구간을 단위까지 붙여 문장으로 쓴다. “100쪽에 1.8천 원(95% 신뢰구간 0.7천~2.9천 원)”</li>
+      <li><code>std err</code>는 계수의 표준오차다. 잔차 표준오차(1.10)와 다르다. 잔차 표준오차는 <code>fit.mse_resid ** 0.5</code>로 구한다.</li>
+      <li><code>R-squared</code>는 0.900, 변수의 수를 반영한 <code>Adj. R-squared</code>는 0.867이다. 변수를 늘릴 때의 차이는 <a href="multireg.html">15장</a>에서 다룬다.</li>
+      <li>아래쪽의 정규성 검정은 표본이 작으면 문제를 놓치고, 크면 중요하지 않은 차이도 유의하다고 판정한다. p값보다 잔차 그림을 먼저 본다. 책 다섯 권으로는 어떤 진단도 믿기 어렵다.</li>
+    </ul>
+    <ol class="steps-box">
+      <li><b>질문을 먼저 정한다.</b> 관계를 설명하려는지, 평균을 추정하려는지, 새 값을 예측하려는지에 따라 보고할 숫자가 다르다.</li>
+      <li><b>산점도를 그리고</b> 단위와 자료의 범위를 확인한다.</li>
+      <li><b>직선을 맞춘 뒤 잔차를 예측값, x, 관측 순서별로 그린다.</b> 무늬가 보이면 해석하기 전에 모형을 고친다.</li>
+      <li><b>지렛대와 쿡의 거리로 영향이 큰 점을 찾아</b> 원본을 확인하고, 넣은 결과와 뺀 결과를 비교한다.</li>
+      <li><b>기울기와 신뢰구간, 잔차 표준오차를 단위와 함께 보고한다.</b> 예측할 때는 예측구간을 쓰고, 외삽이면 그렇다고 밝힌다.</li>
+      <li><b>인과처럼 읽히는 문장이 없는지 확인한다.</b> ‘x를 늘리면’을 ‘x가 더 큰 집단은’으로 바꿔 읽어 보자.</li>
+    </ol>
+    <p>정가는 쪽수뿐 아니라 분야와 제본 방식에 따라서도 달라진다. 여러 변수를 한꺼번에 넣으면 기울기의 뜻은 어떻게 바뀔까? <a href="multireg.html">15장</a>에서 이어진다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li><b>최소제곱법</b>은 세로 방향 잔차의 제곱합을 가장 작게 만드는 선을 고른다. 이 선은 두 평균이 만나는 점을 지난다.</li>
+    <li>기울기는 x가 1 다른 집단끼리 y의 <b>평균</b>이 얼마나 다른지를 나타낸다. x를 바꿨을 때의 효과라고 하려면 별도의 근거가 필요하다.</li>
+    <li><b>R²</b>는 표본에서 설명된 제곱합의 비율이다. 높다고 모형이 옳은 것은 아니며, x의 범위에 따라서도 달라진다.</li>
+    <li>기울기의 표준오차는 오차가 작을수록, 표본이 클수록, x가 넓게 퍼질수록 작아진다.</li>
+    <li>잔차의 무늬를 확인한다. 로버스트 표준오차는 이분산에 도움이 되지만, 곡선이나 시간에 따라 이어지는 오차를 해결하지는 못한다.</li>
+    <li><b>지렛대</b>는 선을 움직일 가능성이고, <b>쿡의 거리</b>는 실제로 예측값을 바꾼 정도다. 큰 점을 찾으면 지우기 전에 원인을 확인한다.</li>
+    <li>예측구간은 새 값의 변동까지 포함하므로, 표본이 아무리 많아도 오차의 퍼짐 때문에 어느 정도의 폭이 남는다. 외삽의 위험은 구간에 모두 들어 있지 않다.</li>
+    <li>로그 모형의 계수는 비율로 읽는다. 로그 척도의 오차가 대칭일 때 그대로 되돌린 예측은 평균이 아니라 <b>중앙값</b>이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>‘일 매출(만 원) = 120 + 8 × 직원 수’라는 식이 매장 60곳의 자료에서 나왔다. 8의 가장 알맞은 해석은?</p><div class="opts">
+      <button class="opt">어느 매장이든 직원을 한 명 더 뽑으면 매출이 8만 원 오른다</button><button class="opt">직원이 한 명인 매장의 평균 매출은 8만 원이다</button><button class="opt">매출 변동의 8%가 직원 수로 설명된다</button><button class="opt" data-correct>직원이 한 명 더 많은 매장은 평균 매출이 8만 원 높다</button>
+    </div><div class="quiz-exp">회귀 기울기는 직원 수가 다른 매장들의 평균을 비교한 값이다. 매출이 큰 매장이 직원을 더 뽑았을 수도 있으므로 직원을 늘린 효과라고 말할 수 없다. 식에 따르면 직원이 한 명인 매장의 예측 매출은 128만 원이고, 8은 R²와 다른 값이다.</div></div>
+    <div class="quiz-q"><p>단순회귀의 R²가 0.92인데 잔차 그림이 뚜렷한 U자 모양이다. 무엇을 해야 할까?</p><div class="opts">
+      <button class="opt" data-correct>직선이 놓친 곡선 관계가 있는지 보고 모형을 고친다</button><button class="opt">R²가 높으므로 그대로 쓴다</button><button class="opt">로버스트 표준오차로 바꾸면 곡선이 사라진다</button><button class="opt">잔차가 큰 양 끝의 점을 모두 지운다</button>
+    </div><div class="quiz-exp">U자 모양의 잔차는 평균이 직선이 아니라는 신호다. R²가 높아도 예측이 구간마다 체계적으로 빗나간다. 로버스트 표준오차는 표준오차만 바꾸므로 평균의 곡선은 그대로 남는다. 잔차가 크다는 이유만으로 점을 지워도 안 된다.</div></div>
+    <div class="quiz-q"><p>새 고객 한 명의 첫해 구매 금액을 예측하려고 한다. 무엇을 보고해야 할까?</p><div class="opts">
+      <button class="opt">예측값과 기울기의 신뢰구간</button><button class="opt">예측값과 평균의 신뢰구간</button><button class="opt" data-correct>예측값과 예측구간</button><button class="opt">예측값과 R²</button>
+    </div><div class="quiz-exp">고객 한 명의 값에는 직선의 위치에 대한 불확실성과 고객마다 다른 변동이 모두 들어간다. 평균의 신뢰구간에는 개인의 변동이 없어 너무 좁다. 기울기의 구간과 R²도 고객 한 명의 금액이 어느 범위에 들지 알려 주지 않는다.</div></div>
+    <div class="quiz-q"><p>한 관측의 지렛대는 매우 크지만 쿡의 거리는 0에 가깝다. 어떤 상황일까?</p><div class="opts">
+      <button class="opt">y가 멀리 있지만 x는 평균과 같다</button><button class="opt" data-correct>x가 멀리 있지만 나머지 점들의 흐름과 잘 맞는다</button><button class="opt">이 점 하나가 기울기를 크게 바꾸고 있다</button><button class="opt">계산이 틀렸다. 두 값은 항상 함께 커진다</button>
+    </div><div class="quiz-exp">지렛대는 x의 위치만으로 정해진다. x가 멀리 떨어져 있어도 y가 다른 점들의 흐름과 맞으면 빼도 예측값이 거의 바뀌지 않아 쿡의 거리가 작다. x가 평균과 같다면 지렛대는 가장 작은 1/n이다.</div></div>
+    <div class="quiz-q"><p>‘ln(주문 금액) = 9.9 + 0.30 × 회원 여부’라는 모형을 얻었다. 회원의 주문 금액에 대한 알맞은 설명은?(기하평균 기준)</p><div class="opts">
+      <button class="opt">비회원보다 정확히 0.30% 크다</button><button class="opt">비회원보다 0.30원 많다</button><button class="opt">비회원보다 정확히 30% 크다</button><button class="opt" data-correct>비회원보다 약 35% 크다</button>
+    </div><div class="quiz-exp">회원의 값은 비회원의 e<sup>0.30</sup> ≈ 1.35배이므로 약 35% 크다. ‘계수 × 100%’는 계수가 작을 때만 쓰는 근삿값이며, 0.30에서는 이미 5%p쯤 차이가 난다.</div></div>
+    <div class="quiz-q"><p>날마다 측정한 온도와 불량률로 회귀분석을 했다. 관측 순서대로 그린 잔차에서 비슷한 값이 며칠씩 이어진다. 보통의 표준오차를 그대로 쓰면 어떤 문제가 생길 수 있을까?</p><div class="opts">
+      <button class="opt">잔차의 합이 0이면 아무 문제가 없다</button><button class="opt" data-correct>표준오차가 너무 작아 구간이 지나치게 좁을 수 있다</button><button class="opt">오차가 정규분포가 되면 이 문제는 저절로 해결된다</button><button class="opt">이분산용 HC3 표준오차를 쓰면 항상 해결된다</button>
+    </div><div class="quiz-exp">비슷한 오차가 이어지면 서로 독립인 정보가 관측 수보다 적다. 온도 역시 천천히 변하면 보통의 표준오차는 흔히 너무 작다. 절편이 있는 최소제곱에서는 잔차의 합이 늘 0이고, 오차가 정규분포라고 해서 독립인 것은 아니다. HC3은 시간에 따른 의존을 고치지 않는다.</div></div>
+    <div class="quiz-q"><p>광고비가 100만~500만 원일 때 모은 자료로 직선을 맞췄다. 광고비가 3,000만 원일 때의 매출을 예측하려고 한다. 가장 알맞은 판단은?</p><div class="opts">
+      <button class="opt">예측구간이 자동으로 넓어지므로 그 구간만 믿으면 된다</button><button class="opt" data-correct>구간에는 직선 관계가 깨질 위험이 빠져 있으므로 다른 근거가 필요하다</button><button class="opt">표본을 늘리면 외삽의 위험이 모두 사라진다</button><button class="opt">R²가 0.9를 넘으면 범위 밖에서도 안전하다</button>
+    </div><div class="quiz-exp">예측구간은 멀어질수록 넓어지지만 직선 관계가 이어진다고 가정한다. 광고 효과가 점점 줄어드는 것 같은 변화는 100만~500만 원의 자료만으로는 알 수 없다. 같은 범위에서 표본을 늘리거나 R²가 높아도 마찬가지다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const S = Stats, neg = (t) => t.replace("-", "−"), f2 = (v) => (v == null || !isFinite(v) ? "—" : neg((Math.abs(v) < 0.005 ? 0 : v).toFixed(2)));
+  const dots = (ctx, ch, x, y, color, r, alpha) => { ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip(); ctx.fillStyle = color; ctx.globalAlpha = alpha; ctx.beginPath(); x.forEach((v, i) => { const px = ch.X(v), py = ch.Y(y[i]); ctx.moveTo(px + r, py); ctx.arc(px, py, r, 0, 7); }); ctx.fill(); ctx.restore(); };
+  const pathBand = (ctx, ch, pts, lo, hi, color, alpha) => { ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip(); ctx.fillStyle = color; ctx.globalAlpha = alpha; ctx.beginPath(); pts.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](ch.X(p.x), ch.Y(p[hi]))); for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(ch.X(pts[i].x), ch.Y(pts[i][lo])); ctx.closePath(); ctx.fill(); ctx.restore(); };
+
+  /* 선을 직접 맞추기 */
+  {
+    let seed = 3, x = [], y = [], ls = null, ch = null, view = null;
+    const show = document.getElementById("ft-show"), draw = () => view && view.redraw();
+    const a = ST.range("ft-a", (v) => neg(v.toFixed(1)), draw), b = ST.range("ft-b", (v) => neg(v.toFixed(2)), draw);
+    const gen = () => { const r = S.rng(seed); x = S.range(10, (i) => 1.3 + 0.6 * i + r.n(0, 0.1)); y = x.map((v) => ST.clamp(9 + 1.9 * v + r.n(0, 2.2), 2, 29)); ls = S.line(x, y); };
+    const HX = [0.6, 7.6];
+    gen(); show.addEventListener("change", draw);
+    view = ST.canvas("#cv-fit", (ctx, w, h) => {
+      const P = ST.palette(), at = (v) => a() + b() * v, res = x.map((v, i) => y[i] - at(v)), sse = S.sum(res.map((v) => v * v)), best = S.sum(ls.resid.map((v) => v * v));
+      const series = [{ data: [[0, at(0)], [8.2, at(8.2)]], color: P.c1, width: 2.5 }];
+      if (show.checked) series.push({ data: [[0, ls.a], [8.2, ls.a + 8.2 * ls.b]], color: P.c3, width: 2.5, dash: [7, 5] });
+      ch = ST.chart(ctx, null, { x: [0, 8.2], y: [0, 32], xLabel: "쪽수(100쪽)", yLabel: "정가(천 원)", xTicks: [0, 2, 4, 6, 8] });
+      ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip();
+      x.forEach((v, i) => { const p0 = ch.Y(y[i]), p1 = ch.Y(at(v)), s = Math.abs(p1 - p0), right = ch.X(v) + s < ch.box.x + ch.box.w; ctx.fillStyle = ctx.strokeStyle = P.c2; ctx.globalAlpha = 0.16; ctx.fillRect(ch.X(v) - (right ? 0 : s), Math.min(p0, p1), s, s); ctx.globalAlpha = 0.7; ctx.lineWidth = 1; ctx.strokeRect(ch.X(v) - (right ? 0 : s), Math.min(p0, p1), s, s); });
+      ctx.globalAlpha = 1;
+      series.forEach((q) => { ctx.strokeStyle = q.color; ctx.lineWidth = q.width; ctx.setLineDash(q.dash || []); ctx.beginPath(); q.data.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](ch.X(p[0]), ch.Y(p[1]))); ctx.stroke(); });
+      ctx.setLineDash([]); ctx.restore();
+      dots(ctx, ch, x, y, P.text, 4.5, 1);
+      HX.forEach((v) => { ctx.beginPath(); ctx.arc(ch.X(v), ch.Y(ST.clamp(at(v), 0, 32)), 9, 0, 7); ctx.fillStyle = P.bg; ctx.fill(); ctx.strokeStyle = P.c1; ctx.lineWidth = 3; ctx.stroke(); });
+      ST.stat("ft-o1", sse.toFixed(1)); ST.stat("ft-o2", best.toFixed(1)); ST.stat("ft-o3", "+" + ST.pct(Math.max(0, sse / best - 1), 1)); ST.stat("ft-o4", neg(S.sum(res).toFixed(1)));
+    }, { aspect: 0.5, minHeight: 310, maxHeight: 420 });
+    ST.drag("#cv-fit", {
+      hit: (px, py) => { const k = HX.findIndex((v) => Math.hypot(ch.X(v) - px, ch.Y(ST.clamp(a() + b() * v, 0, 32)) - py) < 20); return k < 0 ? null : k; },
+      move: (k, px, py) => { const v = ST.clamp(32 * (1 - (py - ch.box.y) / ch.box.h), 0, 32), o = a() + b() * HX[1 - k], s = ((v - o) / (HX[k] - HX[1 - k])); b.set(s); a.set(o - b() * HX[1 - k]); },
+    });
+    document.getElementById("ft-set").onclick = () => { b.set(ls.b); a.set(S.mean(y) - b() * S.mean(x)); };
+    document.getElementById("ft-go").onclick = () => { seed++; gen(); draw(); };
+  }
+
+  /* 기울기의 표본분포 */
+  {
+    let seed = 1, res = null, view = null;
+    const n = ST.range("sl-n", (v) => String(v), () => run()), s = ST.range("sl-s", (v) => v.toFixed(1), () => run()), sx = ST.range("sl-x", (v) => v.toFixed(1), () => run());
+    function run() { res = slopeSim(S.rng(seed), n(), s(), sx(), 2000); if (view) view.redraw(); }
+    run();
+    view = ST.canvas("#cv-slope", (ctx, w, h) => {
+      const P = ST.palette(), top = Math.round((h - 112) * 0.52), bot = h - 112 - top, X0 = 0, X1 = 8;
+      const c1 = ST.chart(ctx, { x: 58, y: 12, w: w - 76, h: top }, { x: [X0, X1], y: [0, 34], xLabel: "x", yLabel: "y" });
+      ctx.save(); ctx.beginPath(); ctx.rect(c1.box.x, c1.box.y, c1.box.w, c1.box.h); ctx.clip();
+      ctx.strokeStyle = P.c1; ctx.globalAlpha = 0.25; ctx.lineWidth = 1.2;
+      for (let i = 0; i < 60; i++) { ctx.beginPath(); ctx.moveTo(c1.X(X0), c1.Y(res.mid[i] + res.b[i] * (X0 - 4))); ctx.lineTo(c1.X(X1), c1.Y(res.mid[i] + res.b[i] * (X1 - 4))); ctx.stroke(); }
+      ctx.globalAlpha = 1; ctx.strokeStyle = P.c3; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(c1.X(X0), c1.Y(9.8)); ctx.lineTo(c1.X(X1), c1.Y(9.8 + 1.8 * X1)); ctx.stroke(); ctx.restore();
+      const hist = S.histogram(res.b, { min: -3, max: 6.6, bins: 96 }), peak = Math.max(S.norm.pdf(0) / res.se, ...hist.map((q) => q.density)) * 1.1;
+      const c2 = ST.chart(ctx, { x: 58, y: top + 64, w: w - 76, h: bot }, { x: [-3, 6.6], y: [0, peak], xLabel: "추정한 기울기(표본 2,000개)", yLabel: w < 480 ? "" : "밀도" });
+      ST.bars(ctx, c2, hist.map((q) => [q.x0, q.x1, q.density]), { color: P.c1, alpha: 0.55, gap: w < 480 ? 0 : 1 });
+      ctx.save(); ctx.beginPath(); ctx.rect(c2.box.x, c2.box.y, c2.box.w, c2.box.h); ctx.clip(); ctx.strokeStyle = P.c3; ctx.lineWidth = 2; ctx.beginPath();
+      S.linspace(-3, 6.6, 400).forEach((v, i) => ctx[i ? "lineTo" : "moveTo"](c2.X(v), c2.Y(S.norm.pdf(v, 1.8, res.se)))); ctx.stroke(); ctx.restore();
+      ST.stat("sl-o1", f2(S.mean(res.b))); ST.stat("sl-o2", S.sd(res.b).toFixed(3)); ST.stat("sl-o3", res.se.toFixed(3)); ST.stat("sl-o4", ST.pct(res.cover));
+    }, { aspect: 0.62, minHeight: 420, maxHeight: 500 });
+    document.getElementById("sl-go").onclick = () => { seed++; run(); };
+  }
+  function slopeSim(r, n, sigma, sx, reps) {
+    const raw = S.range(n, (i) => i - (n - 1) / 2), k = sx / S.sd(raw), d = raw.map((v) => v * k), sxx = S.sum(d.map((v) => v * v)), tc = S.t.inv(0.975, n - 2);
+    const b = [], mid = []; let hit = 0;
+    for (let q = 0; q < reps; q++) {
+      let sy = 0, sxy = 0, syy = 0;
+      for (let i = 0; i < n; i++) { const e = sigma * r.n(); sy += e; sxy += d[i] * e; syy += e * e; }
+      const db = sxy / sxx, sse = Math.max(0, syy - (sy * sy) / n - (sxy * sxy) / sxx), se = Math.sqrt(sse / (n - 2) / sxx);
+      b.push(1.8 + db); mid.push(17 + sy / n);
+      if (Math.abs(db) <= tc * se) hit++;
+    }
+    return { b, mid, cover: hit / reps, se: sigma / Math.sqrt(sxx) };
+  }
+
+  /* 잔차 진단 */
+  {
+    let seed = 2, d = null, m = null, left = null, right = null;
+    const kind = ST.seg("dg-kind", () => run()), plot = ST.seg("dg-plot", () => right && right.redraw()), n = ST.range("dg-n", (v) => String(v), () => run());
+    function run() {
+      d = diagData(S.rng(seed), n(), kind()); m = S.line(d.x, d.y);
+      if (left) { left.redraw(); right.redraw(); }
+      ST.stat("dg-o1", m.r2.toFixed(2)); ST.stat("dg-o2", f2(m.b));
+      if (kind() === "curve") { ST.stat("dg-o3", "—"); ST.stat("dg-o4", "—"); return; }
+      const c = slopeCoverage(S.rng(9000 + seed), n(), kind(), 1000);
+      ST.stat("dg-o3", ST.pct(c.usual)); ST.stat("dg-o4", ST.pct(c.robust));
+    }
+    run();
+    left = ST.canvas("#cv-diag", (ctx, w, h) => {
+      const P = ST.palette(), lo = Math.min(...d.x), hi = Math.max(...d.x), px = (hi - lo) * 0.05 || 1, yl = Math.min(...d.y), yh = Math.max(...d.y), py = (yh - yl) * 0.08 || 1;
+      const ch = ST.chart(ctx, null, { x: [lo - px, hi + px], y: [yl - py, yh + py], xLabel: "x", yLabel: "y" });
+      dots(ctx, ch, d.x, d.y, P.c1, 3.2, 0.6);
+      ctx.strokeStyle = P.c3; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(ch.X(lo), ch.Y(m.a + m.b * lo)); ctx.lineTo(ch.X(hi), ch.Y(m.a + m.b * hi)); ctx.stroke();
+    }, { aspect: 0.8, minHeight: 250, maxHeight: 330 });
+    right = ST.canvas("#cv-diag2", (ctx, w, h) => {
+      const P = ST.palette(), N = d.x.length, k = plot(), e = m.resid, big = Math.max(...e.map(Math.abs)) * 1.12 || 1;
+      if (k === "qq") {
+        const q = S.sorted(e).map((v) => v / m.sigma), t = q.map((_, i) => S.norm.inv((i + 0.5) / N)), lim = Math.max(3, ...q.map(Math.abs)) * 1.08;
+        const ch = ST.chart(ctx, null, { x: [-3.2, 3.2], y: [-lim, lim], xLabel: "정규분포의 분위수", yLabel: "잔차 ÷ 잔차 표준오차", series: [{ data: [[-3.2, -3.2], [3.2, 3.2]], color: P.c3, width: 2 }] });
+        dots(ctx, ch, t, q, P.c1, 3.2, 0.7); return;
+      }
+      const xs = k === "fit" ? m.fitted : e.map((_, i) => i + 1), lo = Math.min(...xs), hi = Math.max(...xs), p = (hi - lo) * 0.05 || 1;
+      const ch = ST.chart(ctx, null, { x: [lo - p, hi + p], y: [-big, big], xLabel: k === "fit" ? "예측값" : "관측 순서", yLabel: "잔차", hlines: [{ y: 0, color: P.c3, dash: [], width: 2 }], series: k === "order" ? [{ data: e.map((v, i) => [i + 1, v]), color: P.faint, width: 1 }] : [] });
+      dots(ctx, ch, xs, e, P.c1, 3.2, 0.6);
+    }, { aspect: 0.8, minHeight: 250, maxHeight: 330 });
+    document.getElementById("dg-go").onclick = () => { seed++; run(); };
+  }
+  function diagData(r, n, kind) {
+    const x = [], y = []; let u = r.n(), v = r.n();
+    for (let i = 0; i < n; i++) {
+      let a = 10 * r(), e = 2 * r.n();
+      if (kind === "time") { if (i) { u = 0.8 * u + 0.6 * r.n(); v = 0.8 * v + 0.6 * r.n(); } a = 5 + 1.8 * u; e = 2 * v; }
+      else if (kind === "hetero") { a = Math.min(10, 0.5 + r.exp(2.2)); e = 0.8 * a * r.n(); }
+      else if (kind === "tail") e = (2 * r.t(3)) / Math.sqrt(3);
+      x.push(a); y.push(kind === "curve" ? 4 + 0.25 * a * a + e : 10 + a + e);
+    }
+    return { x, y };
+  }
+  function slopeFit(x, y) {
+    const n = x.length, mx = S.mean(x), my = S.mean(y); let sxx = 0, sxy = 0;
+    for (let i = 0; i < n; i++) { const d = x[i] - mx; sxx += d * d; sxy += d * (y[i] - my); }
+    const b = sxy / sxx; let sse = 0, meat = 0;
+    for (let i = 0; i < n; i++) { const d = x[i] - mx, e = y[i] - my - b * d, h = 1 / n + (d * d) / sxx; sse += e * e; meat += (d * d * e * e) / Math.max(1e-12, (1 - h) ** 2); }
+    return { b, se: Math.sqrt(sse / (n - 2) / sxx), hc3: Math.sqrt(meat) / sxx };
+  }
+  function slopeCoverage(r, n, kind, reps) {
+    const tc = S.t.inv(0.975, n - 2); let a = 0, b = 0;
+    for (let q = 0; q < reps; q++) { const d = diagData(r, n, kind), f = slopeFit(d.x, d.y), e = Math.abs(f.b - 1); if (e <= tc * f.se) a++; if (e <= tc * f.hc3) b++; }
+    return { usual: a / reps, robust: b / reps };
+  }
+
+  /* 지렛대와 쿡의 거리 */
+  {
+    const bx = [2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5], by = [0.3, -0.4, 0.5, -0.2, -0.5, 0.4, 0.2, -0.3].map((e, i) => 1 + 0.8 * bx[i] + e);
+    const SP = { both: [9, 2], vert: [3.75, 8], lev: [9, 8.2] }, make = (k) => bx.map((v, i) => [v, by[i]]).concat([SP[k].slice()]);
+    let pts = make("both"), sel = 8, ch = null, inf = null;
+    const view = ST.canvas("#cv-lever", (ctx, w, h) => {
+      const P = ST.palette(), x = pts.map((p) => p[0]), y = pts.map((p) => p[1]), rest = pts.filter((_, i) => i !== sel);
+      inf = influence(x, y); const m0 = influence(rest.map((p) => p[0]), rest.map((p) => p[1])), series = [];
+      if (inf) series.push({ data: [[0, inf.a], [10, inf.a + 10 * inf.b]], color: P.c1, width: 2.5 });
+      if (m0) series.push({ data: [[0, m0.a], [10, m0.a + 10 * m0.b]], color: P.c3, width: 2, dash: [6, 5] });
+      ch = ST.chart(ctx, null, { x: [0, 10], y: [0, 10], xLabel: "x", yLabel: "y", series });
+      pts.forEach((p, i) => { ctx.beginPath(); ctx.arc(ch.X(p[0]), ch.Y(p[1]), i === sel ? 10 : 7, 0, 7); ctx.fillStyle = i === sel ? P.c3 : P.c1; ctx.fill(); ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.stroke(); });
+      ST.stat("lv-o1", f2(inf && inf.h[sel])); ST.stat("lv-o2", f2(inf && inf.e[sel])); ST.stat("lv-o3", f2(inf && inf.D[sel])); ST.stat("lv-o4", f2(inf && inf.b) + " → " + f2(m0 && m0.b));
+    }, { aspect: 0.5, minHeight: 310, maxHeight: 420 });
+    const find = (x, y) => { let best = null, bd = 20; pts.forEach((p, i) => { const q = Math.hypot(ch.X(p[0]) - x, ch.Y(p[1]) - y); if (q < bd) { bd = q; best = i; } }); return best; };
+    ST.drag("#cv-lever", { hit: find, move: (i, x, y) => { sel = i; pts[i] = [ST.clamp(((x - ch.box.x) / ch.box.w) * 10, 0, 10), ST.clamp((1 - (y - ch.box.y) / ch.box.h) * 10, 0, 10)]; view.redraw(); }, end: (i) => { sel = i; view.redraw(); } });
+    ST.tip("#cv-lever", (x, y) => { const i = find(x, y); return i == null || !inf ? null : `지렛대 ${f2(inf.h[i])}<br>잔차 ${f2(inf.e[i])}<br>쿡의 거리 ${f2(inf.D[i])}`; });
+    const pre = ST.seg("lv-pre", (v) => { pts = make(v); sel = 8; view.redraw(); });
+    document.getElementById("lv-reset").onclick = () => { pts = make(pre()); sel = 8; view.redraw(); };
+    document.getElementById("lv-max").onclick = () => { if (!inf) return; let k = -1; inf.D.forEach((v, i) => { if (isFinite(v) && (k < 0 || v > inf.D[k])) k = i; }); if (k >= 0) { sel = k; view.redraw(); } };
+  }
+  function influence(x, y) {
+    const n = x.length, mx = S.mean(x), my = S.mean(y), sxx = S.sum(x.map((v) => (v - mx) ** 2));
+    if (!(sxx > 1e-9) || n < 4) return null;
+    const b = S.sum(x.map((v, i) => (v - mx) * (y[i] - my))) / sxx, a = my - b * mx, e = y.map((v, i) => v - a - b * x[i]), h = x.map((v) => 1 / n + (v - mx) ** 2 / sxx), s2 = S.sum(e.map((v) => v * v)) / (n - 2);
+    return { a, b, e, h, D: e.map((v, i) => (1 - h[i] < 1e-9 ? NaN : s2 < 1e-12 ? 0 : ((v * v) / (2 * s2)) * (h[i] / (1 - h[i]) ** 2))) };
+  }
+
+  /* 신뢰띠와 예측띠 */
+  {
+    let seed = 5, x = [], z = [], view = null;
+    const draw = () => view && view.redraw();
+    const gen = () => { const r = S.rng(seed); x = S.range(500, () => 2 + 4 * r()); z = S.range(500, () => r.n()); };
+    const n = ST.range("bd-n", (v) => String(v), draw), x0 = ST.range("bd-x", (v) => v.toFixed(1), draw), s = ST.range("bd-s", (v) => v.toFixed(1), draw), kind = ST.seg("bd-kind", draw);
+    gen();
+    view = ST.canvas("#cv-band", (ctx, w, h) => {
+      const P = ST.palette(), xs = x.slice(0, n()), ys = xs.map((v, i) => trueMean(v, kind()) + s() * z[i]), m = S.line(xs, ys), at = m.predict([x0()]);
+      const grid = S.linspace(0, 12, 61).map((v) => Object.assign({ x: v }, m.predict([v])));
+      const ch = ST.chart(ctx, null, { x: [0, 12], y: [0, 45], xLabel: "쪽수(100쪽)", yLabel: "정가(천 원)", xTicks: [0, 2, 4, 6, 8, 10, 12], vlines: [{ x: 2, color: P.faint, dash: [2, 4] }, { x: 6, color: P.faint, dash: [2, 4] }] });
+      pathBand(ctx, ch, grid, "plo", "phi", P.c2, 0.18); pathBand(ctx, ch, grid, "lo", "hi", P.c1, 0.35);
+      dots(ctx, ch, xs, ys, P.dim, 2.6, 0.55);
+      ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = P.c1; ctx.beginPath(); grid.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](ch.X(p.x), ch.Y(p.fit))); ctx.stroke();
+      ctx.strokeStyle = P.c3; ctx.setLineDash([6, 5]); ctx.beginPath(); grid.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](ch.X(p.x), ch.Y(trueMean(p.x, kind())))); ctx.stroke(); ctx.setLineDash([]);
+      const px = ch.X(x0());
+      ctx.strokeStyle = P.c2; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(px, ch.Y(at.plo)); ctx.lineTo(px, ch.Y(at.phi)); ctx.stroke();
+      ctx.strokeStyle = P.c1; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(px, ch.Y(at.lo)); ctx.lineTo(px, ch.Y(at.hi)); ctx.stroke(); ctx.restore();
+      ST.text(ctx, "자료 범위", (ch.X(2) + ch.X(6)) / 2, ch.box.y + 12, { align: "center", size: 12, color: P.dim });
+      const r = S.rng(7000 + seed), mu = trueMean(x0(), kind()); let k = 0;
+      for (let i = 0; i < 2000; i++) { const v = mu + s() * r.n(); if (v >= at.plo && v <= at.phi) k++; }
+      const iv = (lo, hi) => neg(lo.toFixed(1)) + "~" + neg(hi.toFixed(1)) + "<small>천 원</small>";
+      ST.stat("bd-o1", iv(at.lo, at.hi)); ST.stat("bd-o2", iv(at.plo, at.phi)); ST.stat("bd-o3", `±${((at.phi - at.plo) / 2).toFixed(2)}<small>(${(1.96 * s()).toFixed(2)})</small>`); ST.stat("bd-o4", ST.pct(k / 2000));
+    }, { aspect: 0.52, minHeight: 320, maxHeight: 430 });
+    document.getElementById("bd-go").onclick = () => { seed++; gen(); draw(); };
+  }
+  function trueMean(x, kind) {
+    return 8 + 2.2 * (kind === "bent" ? Math.min(x, 6) : x);
+  }
+
+  /* 로그 변환 */
+  {
+    let seed = 1, base = null, view = null;
+    const draw = () => view && view.redraw(), gen = () => { const r = S.rng(seed); base = S.range(300, () => [5 + 35 * r(), r.n()]); };
+    const kind = ST.seg("lg-m", draw), ax = ST.seg("lg-ax", draw), s = ST.range("lg-s", (v) => v.toFixed(2), draw);
+    gen();
+    view = ST.canvas("#cv-log", (ctx, w, h) => {
+      const P = ST.palette(), x = base.map((v) => v[0]), y = base.map((v) => 100 * Math.pow(v[0] / 15, -1.2) * Math.exp(s() * v[1])), f = logFit(x, y, kind()), lg = ax() === "log";
+      const top = lg ? Math.max(...y) * 1.3 : Math.max(S.quantile(y, 0.98), f.mean(5)) * 1.05, low = lg ? Math.max(0.1, Math.min(...y) * 0.7) : 0;
+      const grid = S.linspace(5, 40, 71), ch = ST.chart(ctx, null, { x: [5, 40], y: [low, top], logX: lg, logY: lg, xLabel: "정가(천 원)", yLabel: "월 판매량(권)", xTicks: [5, 10, 20, 30, 40], yFmt: (v) => (v < 1 ? String(Number(v.toPrecision(1))) : ST.num(v)) });
+      dots(ctx, ch, x, y, P.c1, 3, 0.45);
+      [[f.back, P.c2, []], [f.mean, P.c3, [7, 5]]].forEach(([g, c, dash]) => {
+        ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip(); ctx.strokeStyle = c; ctx.lineWidth = 2.8; ctx.setLineDash(dash); ctx.beginPath(); let on = false;
+        grid.forEach((v) => { const q = g(v); if (lg && q <= 0) { on = false; return; } ctx[on ? "lineTo" : "moveTo"](ch.X(v), ch.Y(q)); on = true; }); ctx.stroke(); ctx.restore();
+      });
+      const u = (v) => ST.num(v) + "<small>권</small>";
+      ST.stat("lg-o1", f2(f.b)); ST.stat("lg-o2", u(f.back(15))); ST.stat("lg-o3", u(f.mean(15))); ST.stat("lg-o4", "100 / " + u(100 * Math.exp((s() * s()) / 2)));
+    }, { aspect: 0.5, minHeight: 310, maxHeight: 420 });
+    document.getElementById("lg-go").onclick = () => { seed++; gen(); draw(); };
+  }
+  function logFit(x, y, kind) {
+    const gx = kind === "xy" ? Math.log : (v) => v, m = S.line(x.map(gx), kind === "none" ? y : y.map(Math.log));
+    if (kind === "none") { const g = (v) => m.a + m.b * v; return { b: m.b, back: g, mean: g, smear: 1 }; }
+    const smear = S.mean(m.resid.map(Math.exp)), back = (v) => Math.exp(m.a + m.b * gx(v));
+    return { b: m.b, back, mean: (v) => back(v) * smear, smear };
+  }
+})();
+</script>
+</body>
+</html>

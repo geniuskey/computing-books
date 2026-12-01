@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>베이즈로 생각하기 · StatBook</title>
+<meta name="description" content="사전분포와 가능도로 사후분포를 구하는 법, 신용구간과 예측분포, 작은 집단을 위한 축소 추정, 기대 손실로 결정하는 A/B 테스트를 직접 계산하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/stats.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="stat"></script>
+</head>
+<body data-chapter="bayes">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 20</div>
+    <h1>베이즈로 생각하기</h1>
+    <p class="lead">같은 가격의 이어폰 두 개가 있다. 하나는 별점 5.0에 리뷰가 3개고, 다른 하나는 별점 4.8에 리뷰가 500개다. 많은 사람이 두 번째를 고른다. 리뷰 3개로 매긴 만점은 믿기 어렵고, 상품의 별점은 보통 4점대 초반이라는 것을 알기 때문이다. 자료를 보기 전에 알던 것과 새로 본 자료를, 정보의 양에 따라 합친 셈이다. 이 장에서는 이런 판단을 확률로 계산한다.</p>
+    <ul class="objectives">
+      <li>사전분포, 가능도, 사후분포의 관계를 설명하고 작은 예를 직접 계산한다.</li>
+      <li>베타–이항 모형에서 자료를 추가해 비율의 추정값을 업데이트한다.</li>
+      <li>사전분포가 결과에 주는 영향을 확인하고 민감도 분석을 한다.</li>
+      <li>신용구간과 신뢰구간의 해석을 구분하고, 앞으로 볼 자료의 예측분포를 만든다.</li>
+      <li>축소 추정으로 자료가 적은 집단의 순위 문제를 줄이고, 그 한계를 안다.</li>
+      <li>이길 확률과 기대 손실로 A/B 테스트의 결정을 내린다.</li>
+      <li>‘베이즈면 중간에 봐도 괜찮다’는 말이 어디까지 맞는지 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="update">
+    <h2>모르는 값에 확률을 매기기</h2>
+    <p><a href="probability.html">5장</a>에서는 양성 판정을 받은 사람이 실제로 병에 걸렸을 확률을 베이즈 정리로 구했다. ‘병에 걸렸다’와 ‘걸리지 않았다’라는 두 가설에 먼저 확률을 매기고, 검사 결과를 본 뒤 확률을 고쳤다. 이 방법은 <b>전환율 같은 모수</b>에도 쓸 수 있다. 빈도주의 통계에서는 모수를 모르지만 정해진 값으로 보고, 자료에 확률을 매긴다. 베이즈 통계에서는 <b>모수에 대한 불확실성</b>도 확률분포로 나타낸다. 전환율이 실제로 계속 변한다는 뜻이 아니라, 우리가 그 값을 얼마나 알고 있는지를 나타내는 것이다.</p>
+    <p>우리 서점이 새 상세페이지를 만들었다. 문제를 간단히 해서 전환율이 2%, 4%, 6% 중 하나라고 하자. 비슷한 페이지를 만들었던 경험에 비춰 세 값에 각각 25%, 50%, 25%의 확률을 매겼다. 그 뒤 방문자 100명 중 7명이 구매했다. 각 전환율이 참일 때 정확히 7명이 구매할 확률은 이항분포로 구할 수 있다(<a href="distributions.html">6장</a>).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>전환율 θ</th><th>① 사전확률</th><th>② 7명이 구매할 확률</th><th>① × ②</th><th>사후확률</th></tr></thead>
+      <tbody>
+        <tr><td>2%</td><td class="num">0.25</td><td class="num">0.0031</td><td class="num">0.0008</td><td class="num">1.2%</td></tr>
+        <tr><td>4%</td><td class="num">0.50</td><td class="num">0.0589</td><td class="num">0.0294</td><td class="num">44.8%</td></tr>
+        <tr><td>6%</td><td class="num">0.25</td><td class="num">0.1420</td><td class="num">0.0355</td><td class="num">54.0%</td></tr>
+        <tr class="hl"><td>합계</td><td class="num">1.00</td><td class="num">—</td><td class="num">0.0657</td><td class="num">100%</td></tr>
+      </tbody>
+    </table></div>
+    <p>가설마다 사전확률과 자료가 나올 확률을 곱한 뒤, 모두 더해 1이 되도록 합계 0.0657로 나눴다. 7명이 구매할 확률만 보면 6%일 때가 4%일 때의 약 2.4배지만, 처음에 4%에 더 큰 확률을 매겼기 때문에 결과는 54.0% 대 44.8%로 크게 차이 나지 않는다. 이 계산에 쓰는 세 가지에 이름을 붙이자.</p>
+    <ul>
+      <li><span class="term">사전분포</span><span class="en">(prior distribution)</span>: 이번 자료를 보기 전에 모수에 매긴 확률분포.</li>
+      <li><span class="term">가능도</span><span class="en">(likelihood)</span>: 모수의 값이 정해졌을 때 관측한 자료가 나올 확률(연속형 자료에서는 밀도). 자료를 고정하고 <b>모수의 함수로</b> 본다.</li>
+      <li><span class="term">사후분포</span><span class="en">(posterior distribution)</span>: 자료를 본 뒤 고쳐진 모수의 확률분포.</li>
+    </ul>
+    <div class="formula">\[ \underbrace{p(\theta \mid \text{자료})}_{\text{사후분포}} = \frac{p(\text{자료} \mid \theta)\, p(\theta)}{p(\text{자료})} \;\propto\; \underbrace{p(\text{자료} \mid \theta)}_{\text{가능도}} \times \underbrace{p(\theta)}_{\text{사전분포}} \]<div class="where">\(\theta\)(세타)는 알고 싶은 모수, \(\propto\)는 ‘비례한다’는 뜻이다. 분모 \(p(\text{자료})\)는 사후분포의 전체 확률이 1이 되도록 나누는 값이다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:640px" role="img" aria-label="세 전환율 가설의 사전확률과 가능도를 곱해 사후확률을 구하는 과정">
+        <text x="130" y="26" text-anchor="middle" class="t" style="font-weight:700">사전확률</text><path d="M30 220 H230" class="s-axis"/><g fill="var(--c4)" opacity="0.8"><rect x="44" y="151.3" width="48" height="68.8"/><rect x="106" y="82.5" width="48" height="137.5"/><rect x="168" y="151.3" width="48" height="68.8"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="68" y="143.3">25%</text><text x="68" y="238">2%</text><text x="130" y="74.5">50%</text><text x="130" y="238">4%</text><text x="192" y="143.3">25%</text><text x="192" y="238">6%</text></g>
+        <text x="400" y="26" text-anchor="middle" class="t" style="font-weight:700">가능도</text><path d="M300 220 H500" class="s-axis"/><g fill="var(--c3)" opacity="0.8"><rect x="314" y="217.1" width="48" height="2.9"/><rect x="376" y="166" width="48" height="54"/><rect x="438" y="89.8" width="48" height="130.2"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="338" y="209.1">0.003</text><text x="338" y="238">2%</text><text x="400" y="158">0.059</text><text x="400" y="238">4%</text><text x="462" y="81.8">0.142</text><text x="462" y="238">6%</text></g>
+        <text x="670" y="26" text-anchor="middle" class="t" style="font-weight:700">사후확률</text><path d="M570 220 H770" class="s-axis"/><g fill="var(--c1)" opacity="0.8"><rect x="584" y="216.7" width="48" height="3.3"/><rect x="646" y="96.8" width="48" height="123.2"/><rect x="708" y="71.5" width="48" height="148.5"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="608" y="208.7">1.2%</text><text x="608" y="238">2%</text><text x="670" y="88.8">44.8%</text><text x="670" y="238">4%</text><text x="732" y="63.5">54.0%</text><text x="732" y="238">6%</text></g>
+        <g class="t" text-anchor="middle" style="font-weight:700;font-size:22px"><text x="265" y="140">×</text><text x="535" y="140">→</text></g><text x="535" y="162" text-anchor="middle" class="t-dim">합을 1로</text><text x="400" y="264" text-anchor="middle" class="t-dim">전환율 가설 θ</text>
+      </svg></div>
+      <figcaption><b>그림 20-1.</b> 사전확률과 가능도를 가설별로 곱한 뒤 합이 1이 되게 나누면 사후확률이 된다. 사전확률과 사후확률은 각각 합이 1이지만, <b>가능도는 합이 1일 필요가 없다.</b> 가능도는 모수의 확률분포가 아니기 때문이다(가운데 그래프만 세로축 눈금이 다르다).</figcaption>
+    </figure>
+  </section>
+
+  <section id="beta">
+    <h2>베타–이항 모형: 가상의 관측을 더하기</h2>
+    <p>전환율은 실제로 0과 1 사이의 어떤 값이든 될 수 있다. 이런 비율의 불확실성을 나타낼 때 편리한 분포가 <span class="term">베타분포</span><span class="en">(beta distribution)</span> \(\mathrm{Beta}(a, b)\)다. 평균은 \(a/(a+b)\)이고, \(a+b\)가 클수록 평균 주위에 좁게 모인다. 사전분포가 베타분포이고 자료가 이항분포를 따르면 계산이 아주 간단하다.</p>
+    <div class="formula">\[ \theta \sim \mathrm{Beta}(a, b),\quad k \mid \theta \sim \mathrm{Binomial}(n, \theta) \;\;\Rightarrow\;\; \theta \mid k \sim \mathrm{Beta}(a + k,\; b + n - k) \]<div class="where">\(n\)은 시도 횟수, \(k\)는 성공 횟수, \(n-k\)는 실패 횟수다.</div></div>
+    <p>성공 횟수를 \(a\)에, 실패 횟수를 \(b\)에 더하기만 하면 된다. 사전분포의 \(a\)와 \(b\)는 이미 본 <b>가상의 성공과 실패</b>처럼 작용한다. 비슷한 페이지들의 전환율이 4% 안팎이었고, 이 정보를 방문자 100명의 기록만큼 믿겠다면 \(\mathrm{Beta}(4, 96)\)을 쓴다. 여기에 실제 방문자 100명 중 7명이 구매한 자료를 더하면 \(\mathrm{Beta}(11, 189)\)가 된다. 사후평균은 11/200 = 5.5%다. 사전분포와 사후분포가 같은 종류의 분포가 되는 사전분포를 그 가능도의 <span class="term">켤레 사전분포</span><span class="en">(conjugate prior)</span>라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:640px" role="img" aria-label="가상의 성공 4와 실패 96에 실제 성공 7과 실패 93을 더하는 과정">
+        <g class="t" style="font-weight:700"><text x="20" y="56">사전분포</text><text x="20" y="126">실제 자료</text><text x="20" y="196">사후분포</text></g>
+        <g class="t-dim"><text x="20" y="76">Beta(4, 96)</text><text x="20" y="146">100명 중 7명</text><text x="20" y="216">Beta(11, 189)</text></g>
+        <g fill="var(--c4)"><rect x="150" y="40" width="12" height="44"/><rect x="150" y="180" width="12" height="44"/></g>
+        <g fill="var(--c3)"><rect x="150" y="110" width="21" height="44"/><rect x="162" y="180" width="21" height="44"/></g>
+        <g class="f-surface s-line" style="stroke-width:1"><rect x="162" y="40" width="288" height="44"/><rect x="171" y="110" width="279" height="44"/><rect x="183" y="180" width="567" height="44"/></g>
+        <path d="M471 180 V224" class="s-line" stroke-dasharray="4 4"/>
+        <g class="t" text-anchor="middle"><text x="306" y="67">가상의 실패 96</text><text x="310" y="137">실제 실패 93</text><text x="327" y="207">가상의 실패 96</text><text x="610" y="207">실제 실패 93</text></g>
+        <g class="t" style="font-weight:700"><text x="470" y="67">평균 4/100 = 4.0%</text><text x="470" y="137">표본비율 7/100 = 7.0%</text></g>
+        <g class="t-dim"><text x="150" y="30">가상의 성공 4</text><text x="150" y="102">실제 성공 7</text><text x="150" y="172">성공 4 + 7 = 11</text></g>
+        <text x="750" y="172" text-anchor="end" class="t" style="font-weight:700">평균 11/200 = 5.5%</text>
+      </svg></div>
+      <figcaption><b>그림 20-2.</b> 막대의 길이는 관측의 개수다. 가상의 관측(파란색)과 실제 관측(주황색)을 더한다. 양쪽의 관측 수가 100개로 같으므로 사후평균은 4%와 7%의 정확히 가운데인 5.5%다.</figcaption>
+    </figure>
+    <p>사후평균은 사전평균과 표본비율의 가중평균이다. 어느 쪽에 가까운지는 정보의 양에 따라 정해진다.</p>
+    <div class="formula">\[ E[\theta \mid k] = \frac{a+b}{a+b+n}\cdot\frac{a}{a+b} \;+\; \frac{n}{a+b+n}\cdot\frac{k}{n} \]<div class="where">\(n \gt 0\)일 때의 식이다. \(a+b\)는 사후평균에 주는 영향의 크기를 ‘가상의 관측 수’로 나타낸 값이다. 사후분포의 최빈값 같은 다른 값을 기준으로 하면 가상의 관측 수를 다르게 셀 수 있다.</div></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">방문자 100명의 결과로 한꺼번에 업데이트할 때와, 같은 100명의 결과로 한 명씩 100번 업데이트할 때의 사후분포를 비교하면?</p><p class="wi-hint">전환율이 일정하고 방문자가 서로 독립이라고 하자. 아래 시뮬레이터에서 같은 자료가 어떻게 더해지는지 확인하자.</p><div class="opts">
+      <button class="opt">한꺼번에 업데이트한 쪽이 더 정확하다</button><button class="opt" data-correct>두 사후분포는 똑같다</button><button class="opt">나중에 업데이트한 방문자의 영향이 더 크다</button>
+    </div><div class="quiz-exp">어제의 사후분포를 오늘의 사전분포로 쓰면 된다. 성공과 실패를 더하는 순서가 달라도 합은 같으므로 결과도 같다. 이 모형에서는 방문자의 순서를 바꿔도 결과가 달라지지 않는다. 전환율이 시간에 따라 변한다면 이 모형을 그대로 쓸 수 없다.</div></div>
+
+    <div class="sim" id="sim-update">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>방문자를 추가하며 사후분포 업데이트하기</h3></div>
+      <div class="sim-view"><canvas id="cv-up"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c4)"></i>사전분포</span><span><i style="background:var(--c3)"></i>가능도(점선, 높이만 맞춤)</span><span><i style="background:var(--c1)"></i>사후분포와 95% 신용구간</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>사전분포</span><div class="seg" id="up-prior"><button data-value="flat">Beta(1, 1)</button><button data-value="mid" class="on">Beta(4, 96)</button><button data-value="hard">Beta(40, 960)</button></div></div>
+        <label class="ctrl"><span>실제 전환율 <output id="up-p-out"></output></span><input type="range" id="up-p" min="1" max="15" step="0.5" value="8"></label>
+        <div class="btn-row"><button class="btn" id="up-1">1명</button><button class="btn" id="up-10">10명</button><button class="btn primary" id="up-100">100명 더</button><button class="btn" id="up-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">구매자 / 방문자</span><span class="v" id="up-o1">—</span></div>
+        <div class="stat"><span class="k">표본비율</span><span class="v" id="up-o2">—</span></div>
+        <div class="stat"><span class="k">사후평균</span><span class="v" id="up-o3">—</span></div>
+        <div class="stat"><span class="k">95% 신용구간</span><span class="v" id="up-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘처음부터’를 누르고 ‘1명’을 여러 번 눌러 보자. 구매자가 나오면 사후분포가 오른쪽으로, 나오지 않으면 왼쪽으로 조금 움직인다. ② 같은 자료에서 사전분포를 바꿔 보자. Beta(1, 1)의 사후분포는 가능도와 모양이 같고, Beta(40, 960)의 사후분포는 4% 가까이에 머문다. ③ 방문자를 1,000명 넘게 추가하면 Beta(4, 96)의 사후분포는 실제 전환율(세로 점선) 근처로 모인다. Beta(40, 960)은 자료가 더 많이 필요하다. 사전분포를 바꿔도 자료는 그대로 유지된다. 그래프는 0~20%만 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="prior">
+    <h2>사전분포는 결과를 얼마나 바꾸는가</h2>
+    <p>베이즈 통계에는 “주관을 끼워 넣은 것 아닌가?”라는 질문이 늘 따라온다. 사전분포가 판단을 담은 가정이라는 것은 맞다. 다만 이항분포를 고르는 일, 방문자가 독립이라고 보는 일, 분석할 기간을 정하는 일에도 판단이 들어간다. 베이즈 분석에서는 사전분포를 <b>드러내 놓고</b> 바꿔 보며 결론이 달라지는지 확인할 수 있다. 방문자의 정확히 8%가 구매했을 때 세 가지 사전분포의 결과를 비교해 보자.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>사전분포(평균, 가상의 관측 수)</th><th>100명 중 8명</th><th>1,000명 중 80명</th><th>10,000명 중 800명</th></tr></thead>
+      <tbody>
+        <tr><td>Beta(1, 1): 평평함(50%, 2명)</td><td class="num">8.8%</td><td class="num">8.1%</td><td class="num">8.0%</td></tr>
+        <tr><td>Beta(2, 48): 약함(4%, 50명)</td><td class="num">6.7%</td><td class="num">7.8%</td><td class="num">8.0%</td></tr>
+        <tr><td>Beta(40, 960): 강함(4%, 1,000명)</td><td class="num">4.4%</td><td class="num">6.0%</td><td class="num">7.6%</td></tr>
+      </tbody>
+    </table></div>
+    <p>방문자가 100명이면 사전분포에 따라 사후평균이 4.4%에서 8.8%까지 달라진다. 10,000명이면 차이가 훨씬 작아진다. 자료가 쌓이면서 사전분포의 영향이 줄어들려면 조건이 필요하다.</p>
+    <ul>
+      <li><b>참값 근처에 확률이 있어야 한다.</b> 사전분포가 “전환율은 절대로 5%를 넘을 수 없다”고 정해 놓으면, 실제 값이 8%여도 사후분포는 자료가 아무리 많아도 5%를 넘지 못한다. 확률이 0인 값은 어떤 자료로도 되살릴 수 없다.</li>
+      <li><b>자료가 그 모수를 알려 주어야 한다.</b> 자료를 늘려도 두 모수를 서로 구분할 수 없다면 사전분포의 영향이 남는다. 응답하지 않은 사람의 만족도처럼 자료가 없는 값도 마찬가지다.</li>
+      <li><b>모형이 맞아야 한다.</b> 모형이 틀렸거나 표본이 편향되었다면, 자료가 쌓일수록 실제 값이 아니라 틀린 값으로 모일 수 있다(<a href="sampling.html">7장</a>).</li>
+    </ul>
+    <div class="callout warn"><strong>평평한 사전분포가 늘 중립은 아니다</strong><p>전환율의 Beta(1, 1)은 0%부터 100%까지 모든 값을 똑같이 가능하다고 본다. 온라인 쇼핑몰의 전환율이 4%일 때와 80%일 때를 똑같이 그럴듯하게 여기는 셈이다. 전환율 대신 오즈나 로그오즈로 바꿔 보면 평평하지도 않다. 이미 아는 범위를 넓게 담은 <b>약한 정보 사전분포</b><span class="en">(weakly informative prior)</span>를 출발점으로 쓰고, 사전분포에서 자료를 만들어 보아 상식에 맞는지 확인하자. 이 확인을 <span class="term">사전예측 점검</span><span class="en">(prior predictive check)</span>이라고 한다.</p></div>
+
+    <div class="sim" id="sim-prior">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>같은 자료, 네 가지 사전분포</h3></div>
+      <div class="sim-view"><canvas id="cv-ps"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>평평함 Beta(1, 1)</span><span><i style="background:var(--c2)"></i>약함(4%)</span><span><i style="background:var(--c4)"></i>강함(4%)</span><span><i style="background:var(--c3)"></i>0~5%만 허용</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>실제 전환율 <output id="ps-p-out"></output></span><input type="range" id="ps-p" min="1" max="12" step="0.5" value="8"></label>
+        <label class="ctrl"><span>강한 사전분포의 가상의 관측 수 <output id="ps-m-out"></output></span><input type="range" id="ps-m" min="100" max="5000" step="100" value="1000"></label>
+        <div class="btn-row"><button class="btn primary" id="ps-go">방문자 다시 뽑기</button></div>
+      </div>
+      <div class="sim-panel"><table><thead><tr><th style="text-align:right">방문자 수</th><th style="text-align:right">표본비율</th><th style="text-align:right">평평함</th><th style="text-align:right">약함</th><th style="text-align:right">강함</th><th style="text-align:right">0~5%만</th></tr></thead><tbody id="ps-tab"></tbody></table></div>
+      <div class="sim-note"><b>해볼 것:</b> 선은 방문자가 늘 때마다 구한 사후평균이고, 가로축은 로그 눈금이다. ① 실제 전환율이 8%이면 세 선은 8% 근처에서 만나지만, 주황색 선은 5%를 넘지 못한다. ② 실제 전환율을 4%로 옮기면 강한 사전분포의 추정값이 초반에 가장 덜 흔들린다. 사전분포가 잘 맞으면 큰 도움이 된다. ③ 강한 사전분포의 가상의 관측 수를 5,000명으로 올리면 실제 방문자 10,000명으로도 영향이 많이 남는다. 약한 사전분포는 Beta(2, 48), 주황색은 0~5% 안에서만 평평한 사전분포다.</div>
+    </div>
+    <p>사전분포를 여러 개 써 보고 결론이 얼마나 달라지는지 살피는 일을 <b>사전분포 민감도 분석</b><span class="en">(prior sensitivity analysis)</span>이라고 한다. 사전분포는 이번 결과를 보기 전에 정하고 근거를 적는다. 그리고 합리적인 범위에서 더 약한 것, 더 강한 것, 회의적인 것을 함께 시험한다. 사전분포에 따라 결정이 달라진다면, <b>지금의 자료만으로는 결정할 수 없다</b>는 것이 중요한 결과다.</p>
+  </section>
+
+  <section id="credible">
+    <h2>신용구간과 예측분포</h2>
+    <p>사후분포가 있으면 “전환율이 4%보다 클 확률은 얼마인가?” 같은 질문에 바로 답할 수 있다. Beta(11, 189)에서는 약 82%다. 사후분포에서 확률이 95%인 구간을 <span class="term">신용구간</span><span class="en">(credible interval)</span>이라고 한다. 양쪽 꼬리를 2.5%씩 잘라 낸 구간은 2.8~9.0%다. “모형과 사전분포가 맞다면, 이 자료를 보고 났을 때 전환율이 2.8~9.0%에 있을 확률은 95%다”라고 말할 수 있다. 신뢰구간에는 할 수 없던 해석이다. 그 대신 ‘모형과 사전분포가 맞다면’이라는 조건이 붙는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>95% 신뢰구간</th><th>95% 신용구간</th></tr></thead>
+      <tbody>
+        <tr><td>확률을 매기는 대상</td><td>반복해서 뽑을 표본과 그 표본으로 만들 구간</td><td>이 자료를 본 뒤의 모수</td></tr>
+        <tr><td>95%의 뜻</td><td>가정이 맞을 때, 같은 방법으로 만든 구간의 95%가 참값을 포함한다</td><td>모형과 사전분포가 주어졌을 때, 모수가 이 구간에 있을 사후확률이 95%다</td></tr>
+        <tr><td>필요한 것</td><td>자료를 만든 과정에 대한 모형과 표본추출 설계</td><td>자료를 만든 과정에 대한 모형과 사전분포</td></tr>
+        <tr><td>보장하지 않는 것</td><td>이번 구간에 참값이 있을 확률 95%</td><td>고정된 모든 참값에서의 포함확률 95%</td></tr>
+      </tbody>
+    </table></div>
+    <p>마지막 줄을 숫자로 확인해 보자. 사전분포가 Beta(4, 96)이고 방문자 100명을 본 뒤 95% 신용구간을 만든다고 하자. 이항분포로 정확히 계산하면, 실제 전환율이 4%일 때는 이 구간이 참값을 포함할 확률이 99.8%지만 12%일 때는 54.6%밖에 되지 않는다. 그렇지만 실제 전환율이 정말로 Beta(4, 96)에서 나온다면, 여러 전환율에 걸쳐 평균 낸 포함확률은 정확히 95%다. 신용구간의 95%는 <b>사전분포로 평균 냈을 때</b> 성립한다. 자료가 많고 모형이 규칙적이며 사전분포가 참값 근처에서 매끄러우면, 두 구간은 흔히 비슷해진다. 숫자가 비슷해도 해석은 여전히 다르다.</p>
+
+    <h3>예측분포: 다음 100명 중 몇 명이 살까</h3>
+    <p>다음 방문자 100명 중 12명 이상이 구매할 확률은 얼마일까? 전환율을 사후평균 5.5%로 정해 놓고 이항분포로 계산하면 0.9%다. 하지만 전환율이 정확히 5.5%라는 보장은 없다. 사후분포에서 전환율을 하나씩 뽑고, 그 전환율로 다음 100명의 결과를 만드는 과정을 생각해 보자. 이렇게 만든 분포가 <span class="term">사후예측분포</span><span class="en">(posterior predictive distribution)</span>다. 이 분포에서 12명 이상이 구매할 확률은 2.8%로 약 세 배가 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:640px" role="img" aria-label="전환율을 5.5%로 고정한 이항분포와 전환율의 불확실성까지 넣은 사후예측분포 비교">
+        <rect x="583" y="60" width="186" height="160" fill="var(--c3)" opacity="0.1"/><path d="M50 220 H770" class="s-axis"/>
+        <g fill="var(--text-faint)"><rect x="60" y="216.5" width="17" height="3.5"/><rect x="104" y="199.7" width="17" height="20.3"/><rect x="148" y="161.4" width="17" height="58.6"/><rect x="192" y="108.7" width="17" height="111.3"/><rect x="236" y="62.8" width="17" height="157.2"/><rect x="280" y="44.4" width="17" height="175.6"/><rect x="324" y="58.2" width="17" height="161.8"/><rect x="368" y="93.5" width="17" height="126.5"/><rect x="412" y="134.4" width="17" height="85.6"/><rect x="456" y="169.1" width="17" height="50.9"/><rect x="500" y="193" width="17" height="27"/><rect x="544" y="207.2" width="17" height="12.8"/><rect x="588" y="214.5" width="17" height="5.5"/><rect x="632" y="217.8" width="17" height="2.2"/><rect x="676" y="219.2" width="17" height="0.8"/><rect x="720" y="219.7" width="17" height="0.3"/></g>
+        <g fill="var(--c1)"><rect x="78" y="209.7" width="17" height="10.3"/><rect x="122" y="180.6" width="17" height="39.4"/><rect x="166" y="138.4" width="17" height="81.6"/><rect x="210" y="98.9" width="17" height="121.1"/><rect x="254" y="75.7" width="17" height="144.3"/><rect x="298" y="73.7" width="17" height="146.3"/><rect x="342" y="89" width="17" height="131"/><rect x="386" y="114" width="17" height="106"/><rect x="430" y="141" width="17" height="79"/><rect x="474" y="165.2" width="17" height="54.8"/><rect x="518" y="184.3" width="17" height="35.7"/><rect x="562" y="197.9" width="17" height="22.1"/><rect x="606" y="207" width="17" height="13"/><rect x="650" y="212.7" width="17" height="7.3"/><rect x="694" y="216" width="17" height="4"/><rect x="738" y="217.9" width="17" height="2.1"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="77.5" y="238">0</text><text x="121.5" y="238">1</text><text x="165.5" y="238">2</text><text x="209.5" y="238">3</text><text x="253.5" y="238">4</text><text x="297.5" y="238">5</text><text x="341.5" y="238">6</text><text x="385.5" y="238">7</text><text x="429.5" y="238">8</text><text x="473.5" y="238">9</text><text x="517.5" y="238">10</text><text x="561.5" y="238">11</text><text x="605.5" y="238">12</text><text x="649.5" y="238">13</text><text x="693.5" y="238">14</text><text x="737.5" y="238">15</text></g>
+        <text x="408" y="266" text-anchor="middle" class="t-dim">다음 방문자 100명 중 구매자 수</text>
+        <rect x="440" y="18" width="14" height="14" fill="var(--text-faint)"/><text x="460" y="30" class="t">전환율 5.5%로 고정한 이항분포</text><rect x="440" y="40" width="14" height="14" fill="var(--c1)"/><text x="460" y="52" class="t">사후예측분포</text>
+        <g text-anchor="middle"><text x="676" y="92" class="t" style="font-weight:700">12명 이상일 확률</text><text x="676" y="116" class="t-dim">고정: 0.9%</text><text x="676" y="136" class="t-dim">예측분포: 2.8%</text></g>
+      </svg></div>
+      <figcaption><b>그림 20-3.</b> 다음 방문자 100명 중 구매자 수의 확률. 평균은 둘 다 5.5명이지만, 표준편차는 전환율을 5.5%로 고정한 이항분포에서 2.28명, 전환율의 불확실성까지 넣은 사후예측분포에서 2.79명이다. 추정한 값을 정확한 값처럼 쓰면 극단적인 결과의 확률을 작게 본다.</figcaption>
+    </figure>
+    <p>예측분포로는 모형도 점검할 수 있다. 사후분포로 만든 가상의 자료가 실제 자료와 비슷한지 보는 방법을 <span class="term">사후예측 점검</span><span class="en">(posterior predictive check)</span>이라고 한다. 예를 들어 모형이 만든 날짜별 구매자 수보다 실제로 훨씬 크게 흔들린다면, 매일의 전환율이 같다는 가정부터 의심해야 한다.</p>
+  </section>
+
+  <section id="shrink">
+    <h2>작은 집단을 끌어당기는 축소 추정</h2>
+    <p>앞에서 본 별점으로 돌아가자. 비슷한 상품의 평균 별점이 4.2점이고, 이 정보를 리뷰 20개만큼 믿는다고 하자. 두 상품의 별점을 다음과 같이 고칠 수 있다.</p>
+    <div class="formula">\[ \frac{20 \times 4.2 + 3 \times 5.0}{20 + 3} \approx 4.30, \qquad \frac{20 \times 4.2 + 500 \times 4.8}{20 + 500} \approx 4.78 \]</div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 210" style="min-width:620px" role="img" aria-label="리뷰가 3개인 별점은 크게, 500개인 별점은 조금 평균 쪽으로 움직인다">
+        <path d="M130 160 H750" class="s-axis"/><path d="M194.2 30 V160" class="s-line" stroke-dasharray="5 4"/><text x="194.2" y="22" text-anchor="middle" class="t-dim">전체 평균 4.2</text>
+        <g class="t-mono" text-anchor="middle"><text x="194.2" y="180">4.2</text><text x="322.6" y="180">4.4</text><text x="451.1" y="180">4.6</text><text x="579.5" y="180">4.8</text><text x="707.9" y="180">5.0</text></g><text x="440" y="202" text-anchor="middle" class="t-dim">별점</text>
+        <g class="t" text-anchor="end" style="font-weight:700"><text x="116" y="69">리뷰 3개</text><text x="116" y="129">리뷰 500개</text></g>
+        <path d="M698.9 64 H270.2 m8 -6 l-8 6 l8 6" fill="none" class="s-line" style="stroke-width:2"/><circle cx="707.9" cy="64" r="8" fill="none" stroke="var(--c3)" stroke-width="2.5"/><circle cx="261.2" cy="64" r="8" fill="var(--c1)"/>
+        <circle cx="579.5" cy="124" r="8" fill="none" stroke="var(--c3)" stroke-width="2.5"/><circle cx="564.7" cy="124" r="7" fill="var(--c1)"/>
+        <g class="t" text-anchor="middle"><text x="707.9" y="46">5.00</text><text x="261.2" y="46" style="font-weight:700">4.30</text><text x="593.5" y="106">4.80</text><text x="540.7" y="106" style="font-weight:700">4.78</text></g>
+      </svg></div>
+      <figcaption><b>그림 20-4.</b> 관찰한 별점(빈 원)을 전체 평균 4.2점 쪽으로 당긴다. 리뷰가 3개면 자료의 비중이 3/23 = 13%여서 5.0에서 4.30으로 크게 움직이고, 500개면 500/520 = 96%여서 4.8에서 4.78로 조금 움직인다.</figcaption>
+    </figure>
+    <p>자료가 적은 추정값일수록 전체 평균 쪽으로 더 많이 끌어당기는 방법을 <span class="term">축소 추정</span><span class="en">(shrinkage estimation)</span>이라고 한다. 별점은 성공과 실패만 있는 자료가 아니므로 베타–이항 모형을 쓰지 않았다. 별점처럼 연속형으로 다루는 값에서도 정규분포 모형을 쓰면 같은 모양의 가중평균이 나온다. 이때 가상의 리뷰 수 20은 ‘상품 안에서 리뷰끼리 다른 정도(분산) ÷ 상품끼리 평균이 다른 정도(분산)’에 해당한다.</p>
+    <p>이 방법은 <a href="intro.html">1장</a>에서 본 작은 매장의 순위 문제에도 쓸 수 있다. 전환율로 매장의 순위를 매기면 방문자가 적은 매장이 1등과 꼴찌를 모두 차지하기 쉽다. 작은 매장일수록 전환율이 우연히 크게 흔들리기 때문이다. 이제 매장을 하나씩 따로 보지 않고, <b>비슷한 집단에서 나온 매장들</b>로 보자.</p>
+    <div class="formula">\[ \theta_i \sim \mathrm{Beta}(mM,\, (1-m)M), \qquad k_i \mid \theta_i \sim \mathrm{Binomial}(n_i, \theta_i) \]\[ E[\theta_i \mid k_i] = \frac{n_i}{n_i + M}\cdot\frac{k_i}{n_i} + \frac{M}{n_i + M}\cdot m \]<div class="where">매장 \(i\)의 방문자 \(n_i\)명 중 \(k_i\)명이 구매했다. \(m\)은 매장 전환율의 평균이고, \(M\)은 가상의 관측 수다. 매장끼리 진짜 전환율이 비슷할수록 \(M\)이 커져서 더 많이 끌어당긴다.</div></div>
+    <p>집단마다 모수가 있고, 그 모수들이 다시 하나의 분포에서 나온다고 보는 모형을 <span class="term">계층 모형</span><span class="en">(hierarchical model)</span>이라고 한다. 매장을 모두 같다고 보는 방법(완전히 합치기)과 서로 아무 관계가 없다고 보는 방법(따로 추정하기)의 중간이며, <span class="term">부분 풀링</span><span class="en">(partial pooling)</span>이라고도 한다.</p>
+    <p>그러면 \(m\)과 \(M\)은 어떻게 정할까? 매장들이 서로에게 <b>사전 정보</b>가 된다. 매장별 전환율의 흩어짐에는 매장끼리의 진짜 차이와 표본에서 생긴 우연한 차이가 섞여 있다. 관찰한 흩어짐에서 이항분포로 설명할 수 있는 우연한 흩어짐을 빼면 매장끼리의 진짜 차이를 추정할 수 있다. 이렇게 같은 자료로 사전분포까지 추정하는 방법을 <span class="term">경험적 베이즈</span><span class="en">(empirical Bayes)</span>라고 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">매장의 진짜 전환율이 서로 비슷하고 방문자가 적은 매장이 많을 때, 매장의 전환율을 축소 추정하면 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 매장끼리의 차이를 0.3%포인트, 방문자 수 중앙값을 100명으로 맞추자.</p><div class="opts">
+      <button class="opt">모든 매장의 추정값이 더 정확해진다</button><button class="opt">자료를 바꾼 것이므로 평균제곱오차가 커진다</button><button class="opt" data-correct>전체 오차는 크게 줄지만 일부 매장은 더 부정확해질 수 있다</button>
+    </div><div class="quiz-exp">우연한 흔들림을 크게 줄이므로 매장 전체의 평균제곱오차는 작아진다. 하지만 정말로 전환율이 특별히 높은 매장은 평균 쪽으로 당겨져 실제보다 낮게 추정될 수 있다. 축소 추정은 매장 하나하나가 아니라 <b>매장 전체의 오차</b>를 줄이는 방법이다.</div></div>
+
+    <div class="sim" id="sim-shrink">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>매장 40곳의 전환율을 축소 추정하기</h3></div>
+      <div class="sim-view"><canvas id="cv-sh"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>관찰한 전환율(빈 원)</span><span><i style="background:var(--c1)"></i>축소 추정값(채운 원)</span><span><i style="background:var(--c2)"></i>참값(짧은 가로선)</span><span><i style="background:var(--text-dim)"></i>전체 평균(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>매장끼리의 진짜 차이(표준편차) <output id="sh-s-out"></output></span><input type="range" id="sh-s" min="0.1" max="2" step="0.1" value="0.8"></label>
+        <label class="ctrl"><span>방문자 수 중앙값 <output id="sh-n-out"></output></span><input type="range" id="sh-n" min="50" max="2000" step="50" value="200"></label>
+        <div class="btn-row"><button class="btn primary" id="sh-go">매장 다시 만들기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추정한 평균 m, 가상의 관측 수 M</span><span class="v" id="sh-o1">—</span></div>
+        <div class="stat"><span class="k">이번 평균제곱오차: 관찰 → 축소(%p²)</span><span class="v" id="sh-o2">—</span></div>
+        <div class="stat"><span class="k">200번 평균한 평균제곱오차(%p²)</span><span class="v" id="sh-o3">—</span></div>
+        <div class="stat"><span class="k">참값에 더 가까워진 매장</span><span class="v" id="sh-o4">—</span></div>
+        <div class="stat"><span class="k">1등 매장의 방문자: 관찰 / 축소</span><span class="v" id="sh-o5">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 왼쪽의 작은 매장일수록 추정값이 많이 움직인다. ② 매장끼리의 차이를 0.1%포인트로 줄이면 추정한 M이 커지고, 거의 모든 매장이 전체 평균 쪽으로 모인다. ③ 차이를 2%포인트로 늘리고 방문자도 2,000명으로 늘리면 추정값이 조금만 움직이고 두 방법의 오차가 비슷해진다. ④ 축소 추정에서도 참값에서 오히려 멀어지는 매장이 있다. m은 전체 구매자 수 ÷ 전체 방문자 수이고, M은 관찰한 흩어짐에서 이항분포로 예상되는 흩어짐을 빼서 추정했다(적률법). 빼고 난 값이 0 이하이면 매장끼리의 차이가 없다고 보고 M을 최댓값인 100만 명으로 둔다. 매장의 참값은 평균 4%인 베타분포에서 뽑았고, 방문자 수와는 관계없다. 12%가 넘는 값은 그래프의 맨 위에 그렸다.</div>
+    </div>
+    <div class="callout deep"><strong>스타인의 역설</strong><p>찰스 스타인<span class="en">(Charles Stein)</span>은 1956년에 놀라운 결과를 발표했다. 분산이 같고 알려진 서로 독립인 정규분포 세 개 이상의 평균을 함께 추정한다고 하자. 참값이 무엇이든 각각의 관측값을 그대로 쓸 때보다 <b>전체 제곱오차의 기댓값</b>이 작은 추정 방법이 있다. 1961년에는 윌러드 제임스<span class="en">(Willard James)</span>와 함께 구체적인 축소 추정량을 발표했다. 서로 아무 관련이 없어 보이는 값들이어도 마찬가지다. 다만 보장되는 것은 오차의 <b>합</b>이며, 값 하나하나가 모두 정확해진다는 뜻은 아니다.</p></div>
+    <p>축소 추정을 쓰기 전에 다음 한계를 확인하자.</p>
+    <ul>
+      <li><b>경험적 베이즈는 \(m\)과 \(M\)이 추정값이라는 사실을 무시한다.</b> 같은 자료로 추정한 값을 정확한 값처럼 쓰므로 신용구간이 지나치게 좁아지기 쉽고, 매장 수가 적을수록 문제가 커진다. \(m\)과 \(M\)에도 사전분포를 주는 완전한 계층 베이즈 모형을 쓰면 이 불확실성까지 반영할 수 있다.</li>
+      <li><b>끌어당길 집단을 잘 골라야 한다.</b> 번화가 매장과 시골 매장을 한 평균으로 당기면 둘 다 잘못 추정할 수 있다. 상권이나 업종처럼 이미 알고 있는 차이는 모형에 넣는다. 또 이 모형은 방문자 수와 진짜 전환율이 서로 관련이 없다고 가정한다. 작은 매장일수록 정말로 전환율이 높다면 방문자 수도 모형에 넣어야 한다.</li>
+      <li><b>추정한 순위도 불확실하다.</b> 축소한 값으로 순위를 매겨도 1등이 정말 1등이라는 보장은 없다. 필요하면 사후분포에서 매장별 값을 함께 뽑아 순위의 불확실성까지 구한다.</li>
+    </ul>
+  </section>
+
+  <section id="decision">
+    <h2>베이즈 A/B 테스트: 확률보다 손실로 결정하기</h2>
+    <p>방문자를 10,000명씩 무작위로 나눠 시험했더니 A는 400명, B는 460명이 구매했다. <a href="interval.html">8장</a>에서 차이의 신뢰구간을 구한 바로 그 자료다. 두 전환율에 각각 Beta(1, 1) 사전분포를 주면 사후분포는 Beta(401, 9601)과 Beta(461, 9541)이 된다. 두 분포에서 값을 하나씩 뽑아 B가 더 큰 비율을 세면 <b>B가 나을 확률</b>이 나온다. 정확한 값은 98.2%다.</p>
+    <p>확률이 98%라면 바로 B로 바꿔도 될까? 이 확률은 B가 A보다 나을 가능성만 알려 주고, <b>얼마나 나은지</b>는 알려 주지 않는다. 전환율이 0.0001%포인트 높은 것과 1%포인트 높은 것을 똑같이 센다. 결정에는 틀렸을 때 얼마나 손해를 보는지도 필요하다. B를 골랐는데 실제로 A가 더 좋다면 \(\theta_A - \theta_B\)만큼 손해를 보고, B가 더 좋다면 손해가 없다. 이 손해를 사후분포로 평균 낸 값이 <span class="term">기대 손실</span><span class="en">(expected loss)</span>이다.</p>
+    <div class="formula">\[ L_B = E\big[\max(\theta_A - \theta_B,\, 0) \mid \text{자료}\big], \qquad L_A = E\big[\max(\theta_B - \theta_A,\, 0) \mid \text{자료}\big] \]<div class="where">\(L_B\)는 B를 골랐을 때, \(L_A\)는 A를 골랐을 때의 기대 손실이다. \(L_A - L_B\)는 사후분포로 구한 \(\theta_B - \theta_A\)의 평균과 같다. 여기서는 손실의 단위로 %포인트를 쓴다.</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>자료(A, B)</th><th>B가 나을 확률</th><th>B를 고를 때의 기대 손실</th><th>A를 고를 때의 기대 손실</th></tr></thead>
+      <tbody>
+        <tr><td>400/10,000, 460/10,000</td><td class="num">98.2%</td><td class="num">0.002%p</td><td class="num">0.602%p</td></tr>
+        <tr><td>40/1,000, 46/1,000</td><td class="num">74.5%</td><td class="num">0.140%p</td><td class="num">0.739%p</td></tr>
+        <tr><td>400/10,000, 402/10,000</td><td class="num">52.9%</td><td class="num">0.101%p</td><td class="num">0.121%p</td></tr>
+      </tbody>
+    </table></div>
+    <p>결정하기 전에 “이 정도 손해라면 감수할 수 있다”는 기준 \(\varepsilon\)(엡실론)을 정한다. 어느 쪽의 기대 손실이 이 기준보다 작으면 그쪽을 고르고, 둘 다 크면 자료를 더 모은다. 기준이 0.15%포인트라면 세 번째 자료에서는 어느 쪽을 골라도 된다. B가 나을 확률은 동전 던지기와 비슷하지만, 어느 쪽을 골라도 예상되는 손해가 작기 때문이다. 첫 번째 자료에서는 B를 고른다. 두 번째 자료에서도 B의 기대 손실이 0.140%포인트이므로 기준을 간신히 넘지 않는다. 하지만 기준이 0.05%포인트였다면 첫 번째 자료에서만 결정할 수 있다. 그러니 기준은 <b>결과를 보기 전에</b> 정해야 한다.</p>
+    <p>실제 결정에서는 한 번의 전환이 가져오는 이익, 적용할 기간과 방문자 수, 개발비와 유지비도 함께 따진다. B를 개발하고 유지하는 데 비용이 든다면, 전환율이 조금 높은 것만으로는 B를 골라야 할 이유가 되지 않는다. 반품이나 페이지 속도 같은 가드레일 지표도 따로 확인해야 한다(<a href="abtest.html">18장</a>).</p>
+
+    <div class="sim" id="sim-ab">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이길 확률과 기대 손실 계산하기</h3></div>
+      <div class="sim-view"><canvas id="cv-ab"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A의 사후분포</span><span><i style="background:var(--c2)"></i>B의 사후분포</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>집단마다 방문자 수 <output id="ab-n-out"></output></span><input type="range" id="ab-n" min="0" max="8" value="6"></label>
+        <label class="ctrl"><span>관찰한 A의 전환율 <output id="ab-a-out"></output></span><input type="range" id="ab-a" min="1" max="10" step="0.1" value="4"></label>
+        <label class="ctrl"><span>관찰한 B의 전환율 <output id="ab-b-out"></output></span><input type="range" id="ab-b" min="1" max="10" step="0.1" value="4.6"></label>
+        <div class="ctrl"><span>사전분포(집단마다)</span><div class="seg" id="ab-pr"><button data-value="0" class="on">Beta(1, 1)</button><button data-value="1000">Beta(40, 960)</button><button data-value="10000">Beta(400, 9600)</button></div></div>
+        <label class="ctrl"><span>감수할 수 있는 손실 ε <output id="ab-e-out"></output></span><input type="range" id="ab-e" min="0.01" max="0.3" step="0.01" value="0.05"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">B가 나을 확률</span><span class="v" id="ab-o1">—</span></div>
+        <div class="stat"><span class="k">B를 고를 때의 기대 손실</span><span class="v" id="ab-o2">—</span></div>
+        <div class="stat"><span class="k">A를 고를 때의 기대 손실</span><span class="v" id="ab-o3">—</span></div>
+        <div class="stat"><span class="k">결정</span><span class="v" id="ab-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① A와 B를 모두 4.0%로 두고 방문자 수를 늘려 보자. 확률은 50%로 그대로지만 두 기대 손실은 모두 작아져서, 결국 ‘어느 쪽이든 된다’가 나온다. ② A 4.0%, B 4.6%에서 방문자를 1,000명으로 줄이면 더 모아야 한다. ③ 방문자 10,000명에서 Beta(400, 9600)을 쓰면 두 추정값이 모두 4% 쪽으로 당겨진다. B가 나을 확률은 98.2%에서 93.4%로, A를 고를 때의 기대 손실은 0.60%포인트에서 0.31%포인트로 줄어든다. 구매자 수는 방문자 수 × 전환율을 반올림해 정했다. 확률과 기대 손실은 무작위로 뽑지 않고 두 사후분포를 수치적분해 구했다. 두 전환율의 사전분포는 서로 독립이라고 가정했으며, B를 적용하는 비용은 넣지 않았다.</div>
+    </div>
+    <p>시뮬레이터의 세 번째 예처럼 결과는 사전분포에 따라 달라진다. 게다가 두 집단의 사전분포를 독립으로 두는 것도 가정이다. 같은 사이트를 조금만 바꿨다면 두 전환율은 서로 비슷할 가능성이 크다. 전환율 자체보다 <b>B의 효과</b>에 사전분포를 주고, 과거 실험의 효과 크기를 근거로 0 근처에 확률을 많이 두는 모형이 더 자연스러울 때가 많다. 과거 실험은 결과가 좋았던 것만 고르지 말고 모두 포함해야 한다.</p>
+  </section>
+
+  <section id="peeking">
+    <h2>“베이즈면 중간에 봐도 괜찮다”는 말은 어디까지 맞나</h2>
+    <p>실험 결과를 매일 보다가 유의한 차이가 나왔을 때 멈추면, 보통의 p값 검정에서는 1종 오류율이 처음에 정한 값보다 커진다(<a href="abtraps.html">19장</a>). 그래서 “베이즈로 분석하면 매일 봐도 괜찮다”는 말이 나온다. 이 말은 맞는 부분과 틀린 부분을 나눠야 한다.</p>
+    <p><b>맞는 부분은 사후분포의 의미다.</b> 중단 규칙이 지금까지 관찰한 자료에만 따르고 모수에 대한 다른 정보를 담고 있지 않다면, 같은 자료의 가능도는 중단 규칙에 따라 상수배만 달라진다. 이 상수는 사후분포를 구하면서 없어진다. 그래서 사전분포가 같을 때 ‘10일로 정하고 끝냈다’와 ‘결과가 좋아서 10일째에 멈췄다’의 자료가 같다면 사후분포도 같다. 사전분포와 모형이 실제 과정을 잘 나타낸다면, 사후확률이 96%인 주장들은 언제 멈췄든 길게 보면 약 96%가 맞는다.</p>
+    <p><b>틀린 부분은 오류율까지 보장된다고 생각하는 것이다.</b> A와 B가 실제로 같은 실험에서 매일 결과를 보다가 ‘B가 나을 확률’이 95%를 넘거나 5% 아래로 내려가면 멈춘다고 하자. 평평한 사전분포를 쓰면 한 번만 볼 때는 약 10%, 다섯 번 보면 약 26%, 스무 번 보면 약 42%의 실험에서 한쪽이 낫다고 잘못 선언한다. 중간에 본 횟수를 사후확률이 자동으로 고쳐 주지 않는다. 강한 회의적 사전분포를 쓰면 이 비율을 줄일 수 있지만, 사전분포를 쓴다는 것만으로 원하는 1종 오류율이 보장되지는 않는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">실험마다 진짜 효과는 대부분 0 근처에 있다. 그런데 거의 평평한 사전분포로 매일 분석하다가 ‘B가 나을 확률’이 95% 이상이면 B를 고른다. 이렇게 고른 실험 중 실제로 B가 더 나은 비율은 얼마나 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘0 근처에 흩어짐’과 ‘거의 평평함’을 고르고, 확인 횟수를 28번으로 맞추자.</p><div class="opts">
+      <button class="opt">정확히 95%</button><button class="opt">95%보다 높다</button><button class="opt" data-correct>95%보다 낮다</button>
+    </div><div class="quiz-exp">약 86%다. 분석에 쓴 사전분포는 큰 효과도 흔하다고 보지만 실제 효과는 대부분 작기 때문이다. 그래서 사후확률이 말하는 약 97%보다 실제로 맞는 비율이 낮다. 실제 효과의 분포와 맞는 사전분포를 쓰면, 매일 보더라도 사후확률과 실제로 맞는 비율이 모두 약 96%로 거의 같다.</div></div>
+
+    <div class="sim" id="sim-peek">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>매일 보다가 멈출 때의 두 가지 질문</h3></div>
+      <div class="sim-view"><canvas id="cv-pk"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A를 고르고 멈춤</span><span><i style="background:var(--c2)"></i>B를 고르고 멈춤</span><span><i style="background:var(--text-faint)"></i>끝까지 멈추지 않음</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>실험들의 진짜 차이</span><div class="seg" id="pk-true"><button data-value="zero" class="on">항상 0(A/A)</button><button data-value="spread">0 근처에 흩어짐</button></div></div>
+        <div class="ctrl"><span>분석에 쓰는 사전분포</span><div class="seg" id="pk-prior"><button data-value="flat" class="on">거의 평평함</button><button data-value="match">0 근처에 집중</button></div></div>
+        <label class="ctrl"><span>하루 한 번씩 확인 <output id="pk-l-out"></output></span><input type="range" id="pk-l" min="1" max="28" value="20"></label>
+        <div class="btn-row"><button class="btn primary" id="pk-go">실험 4,000번 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">중간에 멈춘 실험</span><span class="v" id="pk-o1">—</span></div>
+        <div class="stat"><span class="k">B를 고른 실험</span><span class="v" id="pk-o2">—</span></div>
+        <div class="stat"><span class="k">그때의 ‘B가 나을 확률’ 평균</span><span class="v" id="pk-o3">—</span></div>
+        <div class="stat"><span class="k">그중 실제로 B가 나은 비율</span><span class="v" id="pk-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘항상 0’과 ‘거의 평평함’에서 확인 횟수를 1, 5, 20번으로 늘려 본다. 실제 차이가 없는데도 한쪽을 고르고 멈추는 실험이 계속 늘어난다. ② ‘0 근처에 흩어짐’과 ‘0 근처에 집중’, 확인 28번을 고르면 오른쪽의 두 숫자가 거의 같다. 언제 멈췄든 사후확률을 믿을 수 있다. ③ 같은 실험을 ‘거의 평평함’으로 분석하면 두 숫자가 벌어진다. 사전분포가 실제와 맞아야 한다는 조건이 중요하다. 선은 실험 60개의 변화이고, 확률이 95% 이상이거나 5% 이하이면 바로 멈춘다(마지막 날에도 똑같이 판단한다). 집단마다 하루 방문자는 1,000명이고 전환율은 4% 근처라고 보아, 하루치 차이의 표준오차를 0.88%포인트로 두고 정규분포로 근사했다. ‘0 근처’는 평균 0, 표준편차 0.3%포인트인 정규분포다. 고른 실험이 없으면 —로 표시하며, 적을 때는 비율이 크게 흔들린다.</div>
+    </div>
+    <p>정리하면 두 질문을 구분해야 한다. “이 자료를 본 지금, 모수가 어떤 값일 가능성이 큰가?”는 사후분포로 답할 수 있다. “차이가 없는 실험에서 얼마나 자주 잘못 선언하는가?”는 <b>반복해서 쓸 결정 규칙의 성능</b>에 관한 질문이다. 실험이 많은 조직에서는 두 번째 질문도 중요하다. 그러니 중단 규칙과 사전분포를 미리 정하고, 실제 차이가 없을 때와 다양한 크기의 차이가 있을 때를 시뮬레이션해 오류율과 검정력, 기대 손실을 확인하자. 1종 오류율을 꼭 통제해야 한다면 순차 검정처럼 오류율을 보장하는 방법을 쓴다. 베이즈 분석이라도 같은 요일 효과나 새로움 효과 때문에 너무 일찍 멈춘 실험의 결과가 왜곡되는 문제는 해결하지 못한다.</p>
+  </section>
+
+  <section id="choose">
+    <h2>언제 어떤 방법을 쓸까</h2>
+    <p>빈도주의와 베이즈는 경쟁하는 응원팀이 아니라 서로 다른 질문에 답하는 도구다. 같은 분석에서 둘을 함께 쓸 수도 있다. 예를 들어 베이즈 방법으로 결정을 내리되, 그 결정 규칙의 1종 오류율은 시뮬레이션으로 확인한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>빈도주의</th><th>베이즈</th></tr></thead>
+      <tbody>
+        <tr><td>핵심 질문</td><td>이 절차를 반복하면 얼마나 자주 틀리는가?</td><td>이 모형, 사전분포, 자료에서 모수나 다음 결과는 어떤 값일까?</td></tr>
+        <tr><td>결과</td><td>추정값, 신뢰구간, p값, 오류율</td><td>사후분포, 신용구간, 예측분포, 기대 손실</td></tr>
+        <tr><td>잘 맞는 상황</td><td>오류율을 미리 정하고 지켜야 하는 실험, 널리 합의된 표준 분석</td><td>근거 있는 사전 정보, 자료가 적은 여러 집단, 손실을 따지는 결정, 예측의 불확실성이 중요한 문제</td></tr>
+        <tr><td>주의할 점</td><td>신뢰구간과 p값을 모수의 확률로 잘못 읽기 쉽다. 오류율을 지키려면 분석 계획과 중단 규칙을 결과에 반영해야 한다</td><td>사전분포와 모형에 대한 민감도를 확인해야 한다. 고정된 참값에서의 오류율은 따로 점검한다</td></tr>
+        <tr><td>공통점</td><td colspan="2">편향된 표본, 잘못된 측정, 틀린 모형은 어느 방법으로도 저절로 고쳐지지 않는다. 자료가 많고 조건이 맞으면 두 방법의 숫자가 비슷해지는 경우가 많다</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>MCMC는 무엇을 하나</h3>
+    <p>베타–이항 모형은 사후분포를 간단한 식으로 구할 수 있다. 하지만 변수와 층이 많은 모형에서는 대부분 그런 식이 없다. 이럴 때는 사후분포의 식을 구하는 대신 <b>사후분포를 따르는 표본</b>을 만들어 분포를 근사한다. 대표적인 방법이 <span class="term">마르코프 연쇄 몬테카를로</span><span class="en">(Markov chain Monte Carlo, MCMC)</span>다. 지금 위치에서 다음 위치로 옮겨 가기를 반복하되, 길게 보면 각 영역을 사후확률에 비례해 방문하도록 이동 규칙을 만든다. 분모인 \(p(\text{자료})\)를 몰라도 된다는 것이 큰 장점이다. 이웃한 표본끼리는 독립이 아니므로, 표본 10,000개라도 <b>유효 표본 크기</b>는 그보다 훨씬 작을 수 있다.</p>
+    <p>Stan이나 PyMC 같은 도구는 이 계산을 자동으로 해 준다. 그래도 결과를 쓰기 전에 서로 다른 위치에서 시작한 여러 연쇄가 같은 분포로 모였는지(\(\hat{R}\)이 1에 가까운지), 유효 표본 크기가 충분한지, 도구가 경고를 내지 않았는지 확인해야 한다. 이런 진단을 통과했다고 모형이 맞다는 뜻은 아니므로 사후예측 점검도 따로 한다.</p>
+
+    <h3>분석하고 보고하는 순서</h3>
+    <ol class="steps-box">
+      <li><b>결정과 손실을 먼저 쓴다.</b> 무엇을 고르고, 잘못 고르면 얼마나 손해를 보는가?</li>
+      <li><b>자료를 만든 과정을 모형으로 적는다.</b> 이항분포가 맞는가? 방문자는 독립인가? 여러 집단을 계층 모형으로 묶을 수 있는가?</li>
+      <li><b>사전분포와 그 근거를 적고 사전예측 점검을 한다.</b> 사전분포에서 만든 가상의 자료가 상식에 맞는지 본다.</li>
+      <li><b>사후분포를 구하고 계산과 모형을 점검한다.</b> MCMC를 썼다면 수렴을 확인하고, 어떤 방법을 쓰든 사후예측 점검을 한다.</li>
+      <li><b>사전분포를 바꿔 본다.</b> 합리적인 다른 사전분포에서도 결정이 같은지 확인한다.</li>
+      <li><b>모형, 사전분포, 사후분포의 요약, 결정 기준을 함께 보고한다.</b> 중간에 멈출 수 있는 실험이라면 중단 규칙과 그 규칙의 성능도 적는다.</li>
+    </ol>
+    <p>앞의 계산을 파이썬으로 하면 다음과 같다. 표본을 뽑아 구한 마지막 값들은 실행할 때마다 조금씩 달라지므로 시드를 정해 둔다.</p>
+<pre class="codebox"><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">from</span> scipy <span class="k">import</span> stats
+
+<span class="c"># 사전분포 Beta(4, 96) + 방문자 100명 중 구매자 7명</span>
+post = stats.beta(<span class="n">4</span> + <span class="n">7</span>, <span class="n">96</span> + <span class="n">93</span>)
+post.mean(), post.interval(<span class="n">0.95</span>), post.sf(<span class="n">0.04</span>)   <span class="c"># 0.055, (0.0279, 0.0905), 0.824</span>
+stats.betabinom.sf(<span class="n">11</span>, <span class="n">100</span>, <span class="n">11</span>, <span class="n">189</span>)           <span class="c"># 다음 100명 중 12명 이상: 0.0284</span>
+
+<span class="c"># A/B 테스트: 400/10,000과 460/10,000, 사전분포 Beta(1, 1)</span>
+rng = np.random.default_rng(<span class="n">7</span>)
+a = rng.beta(<span class="n">1</span> + <span class="n">400</span>, <span class="n">1</span> + <span class="n">9600</span>, size=<span class="n">1_000_000</span>)
+b = rng.beta(<span class="n">1</span> + <span class="n">460</span>, <span class="n">1</span> + <span class="n">9540</span>, size=<span class="n">1_000_000</span>)
+prob_b = (b &gt; a).mean()                          <span class="c"># 약 0.982</span>
+loss_b = np.maximum(a - b, <span class="n">0</span>).mean() * <span class="n">100</span>        <span class="c"># 약 0.002 (%포인트)</span>
+loss_a = np.maximum(b - a, <span class="n">0</span>).mean() * <span class="n">100</span>        <span class="c"># 약 0.602 (%포인트)</span></pre>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>사후분포는 <b>사전분포 × 가능도</b>에 비례한다. 가능도는 모수의 확률분포가 아니다.</li>
+    <li>베타–이항 모형에서는 사전분포의 가상의 성공·실패에 실제 성공·실패를 더한다. 사후평균은 사전평균과 표본비율의 <b>가중평균</b>이다.</li>
+    <li>자료가 쌓이면 사전분포의 영향은 대체로 줄어든다. 단, 참값 근처에 확률이 있고, 자료가 그 모수를 알려 주고, 모형이 맞아야 한다. <b>민감도 분석</b>으로 확인한다.</li>
+    <li>95% 신용구간은 모형과 사전분포가 주어졌을 때 <b>모수가 그 안에 있을 사후확률이 95%인 구간</b>이다. 고정된 모든 참값에서 포함확률 95%를 보장하지는 않는다.</li>
+    <li>예측에는 추정한 값 하나가 아니라 <b>모수의 불확실성까지 넣은 예측분포</b>를 쓴다.</li>
+    <li>축소 추정은 자료가 적은 집단을 전체 평균 쪽으로 더 많이 끌어당긴다. 전체 오차를 줄이는 방법이며, 경험적 베이즈는 사전분포를 추정할 때 생긴 불확실성을 무시한다.</li>
+    <li>A/B 테스트에서는 이길 확률과 함께 <b>기대 손실</b>을 보고, 감수할 수 있는 기준과 사전분포를 미리 정한다.</li>
+    <li>관찰한 자료에만 따르는 중단 규칙은 사후분포를 바꾸지 않는다. 하지만 자주 보다가 멈추는 규칙의 <b>1종 오류율까지 보장되지는 않는다.</b></li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>전환율의 사전분포가 Beta(3, 97)이다. 방문자 200명 중 15명이 구매했다. 사후분포와 사후평균은?</p><div class="opts">
+      <button class="opt">Beta(15, 185), 7.5%</button><button class="opt">Beta(18, 297), 약 5.7%</button><button class="opt" data-correct>Beta(18, 282), 6.0%</button><button class="opt">Beta(18, 282), 7.5%</button>
+    </div><div class="quiz-exp">성공 15를 3에 더하고 실패 185를 97에 더하면 Beta(18, 282)가 되며, 평균은 18/300 = 6.0%다. 7.5%는 사전분포를 쓰지 않은 표본비율이다. Beta(18, 297)은 실패 185명이 아니라 방문자 200명 전체를 더한 것이다.</div></div>
+    <div class="quiz-q"><p>전환율의 95% 신용구간이 3~5%로 나왔다. 올바른 해석은?</p><div class="opts">
+      <button class="opt">방문자의 95%가 구매할 확률이 3~5%다</button><button class="opt" data-correct>모형과 사전분포가 주어졌을 때, 자료를 본 뒤 전환율이 3~5%에 있을 확률은 95%다</button><button class="opt">참 전환율이 어떤 값이든 이런 구간의 95%가 참값을 포함한다</button><button class="opt">사전분포를 바꿔도 이 구간은 달라지지 않는다</button>
+    </div><div class="quiz-exp">신용구간에서는 모수에 대해 확률로 말할 수 있지만, 모형과 사전분포가 주어졌을 때의 확률이다. 고정된 모든 참값에서 포함확률이 95%라는 보장은 없다. 사전분포를 바꾸면 구간도 달라질 수 있고, 개별 방문자에 대한 구간도 아니다.</div></div>
+    <div class="quiz-q"><p>병원 50곳의 수술 성공률을 비교한다. 어떤 병원은 수술 5건이 모두 성공했고, 다른 병원은 500건 중 480건이 성공했다. 병원마다 환자의 위험도는 비슷하고 전체 성공률은 90%다. 축소 추정의 결과로 알맞은 것은?</p><div class="opts">
+      <button class="opt" data-correct>5건 병원의 추정값이 90% 쪽으로 더 많이 움직인다</button><button class="opt">500건 병원의 추정값이 90% 쪽으로 더 많이 움직인다</button><button class="opt">두 병원의 추정값이 모두 정확히 90%가 된다</button><button class="opt">5건 병원의 추정값은 100%로 그대로다</button>
+    </div><div class="quiz-exp">자료가 5건인 병원은 우연의 영향이 크므로 전체 평균 쪽으로 더 많이 당겨진다. 500건이 있는 병원은 자신의 자료에 더 큰 가중치를 둔다. 실제 병원 비교에서는 환자의 위험도가 다르므로 먼저 이를 보정해야 하고, 순위의 불확실성도 함께 보여 줘야 한다.</div></div>
+    <div class="quiz-q"><p>A/B 테스트에서 B가 나을 확률은 55%다. 기대 손실은 A를 고를 때 0.006%포인트, B를 고를 때 0.004%포인트다. 미리 정한 기준은 0.01%포인트이고 두 안의 비용은 같다. 가드레일 지표에도 문제가 없다. 알맞은 결정은?</p><div class="opts">
+      <button class="opt">확률이 95%를 넘을 때까지 반드시 실험을 계속한다</button><button class="opt">확률이 50%에 가까우므로 실험이 실패했다고 본다</button><button class="opt">A가 원래 쓰던 안이므로 B를 골라서는 안 된다</button><button class="opt" data-correct>어느 쪽을 골라도 기대 손실이 기준보다 작으므로 실험을 끝낼 수 있다</button>
+    </div><div class="quiz-exp">두 안의 예상 손해가 모두 기준보다 작으므로 더 나은 쪽을 정확히 찾기 위해 실험을 계속할 이유가 작다. B의 기대 손실이 조금 더 작지만 A를 유지해도 된다. 비용이 다르다면 비용까지 넣어 비교해야 한다.</div></div>
+    <div class="quiz-q"><p>경쟁 제품의 시장 점유율을 추정하는데, 담당자가 “30%를 넘을 수는 없다”며 0~30%에만 확률이 있는 사전분포를 썼다. 실제 점유율은 40%이고 모형의 다른 부분은 맞다. 자료가 계속 쌓이면 사후분포는?</p><div class="opts">
+      <button class="opt">40% 근처로 모인다</button><button class="opt">0~30%에 고르게 퍼진다</button><button class="opt" data-correct>30% 바로 아래로 모인다</button><button class="opt">사전분포와 똑같아진다</button>
+    </div><div class="quiz-exp">사전확률이 0인 값은 어떤 자료를 봐도 사후확률이 0이다. 그래서 40%로 갈 수 없고, 허용된 범위에서 자료와 가장 가까운 30% 바로 아래로 모인다. 정말로 불가능한 값이 아니라면 작은 확률이라도 남겨 두어야 한다.</div></div>
+    <div class="quiz-q"><p>차이가 없는 A/A 실험을 매일 확인하다가 ‘한쪽이 나을 확률’이 95%를 넘으면 멈추기로 했다. 사전분포는 평평하다. 이 규칙에 대해 알맞은 설명은?</p><div class="opts">
+      <button class="opt">베이즈 방법이므로 잘못 선언하는 비율이 5%를 넘지 않는다</button><button class="opt" data-correct>확인 횟수를 늘릴수록 차이가 있다고 잘못 선언하는 실험이 많아진다</button><button class="opt">중단 규칙 때문에 매일 구한 사후분포를 계산할 수 없다</button><button class="opt">방문자 수를 늘리면 확인 횟수의 영향이 사라진다</button>
+    </div><div class="quiz-exp">여기서 설명한 규칙에서는 중단 규칙이 관찰한 자료에만 따르므로 매일 구한 사후분포의 계산식은 바뀌지 않는다. 하지만 차이가 없는 실험을 반복하면, 볼 때마다 기준을 넘을 기회가 생겨 잘못 선언하는 비율이 커진다. 하루 방문자 수를 같은 비율로 늘려도 이 문제는 그대로다. 사후분포의 해석과 1종 오류율은 서로 다른 질문이다.</div></div>
+    <div class="quiz-q"><p>신규 상품의 첫 100명 반응으로 구매율의 사후평균 5%를 구했다. 다음 주 방문자 2,000명의 구매자 수를 예측해 재고를 정하려고 한다. 방문자들의 구매율은 서로 같고 두 주의 조건도 같다고 하자. 알맞은 방법은?</p><div class="opts">
+      <button class="opt" data-correct>구매율의 사후분포를 반영한 예측분포를 쓴다</button><button class="opt">구매율을 5%로 고정한 이항분포의 구간을 쓴다</button><button class="opt">항상 정확히 100명이 구매한다고 본다</button><button class="opt">구매율의 95% 신용구간에 100을 곱한다</button>
+    </div><div class="quiz-exp">구매율을 5%로 고정하면 구매율 자체의 불확실성이 빠진다. 특히 100명의 자료로 2,000명의 결과를 예측할 때는 이 불확실성의 영향이 크다. 신용구간에 100을 곱해도 2,000명의 구매자 수가 되지 않고, 구간에 2,000을 곱하더라도 구매자 수의 우연한 변동은 빠져 있다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const S = Stats, $ = (id) => document.getElementById(id), pp = (v, d = 3) => v.toFixed(d) + "<small>%p</small>";
+
+  /* 방문자를 추가하며 업데이트 */
+  {
+    const PR = { flat: [1, 1], mid: [4, 96], hard: [40, 960] }; let seed = 2, r = S.rng(2), k = 0, n = 0, view = null;
+    const draw = () => view && view.redraw();
+    const add = (m) => { if (n >= 20000) return; for (let i = 0; i < m; i++) k += r.bern(p() / 100); n += m; draw(); };
+    const fresh = (m) => { r = S.rng(seed++); k = n = 0; if (m) add(m); else draw(); };
+    const prior = ST.seg("up-prior", draw), p = ST.range("up-p", (v) => v.toFixed(1) + "%", () => fresh(100));
+    fresh(100);
+    view = ST.canvas("#cv-up", (ctx, w, h) => {
+      const P = ST.palette(), [a, b] = PR[prior()], g = S.linspace(0.0005, 0.2, 400), pa = a + k, pb = b + n - k;
+      const post = g.map((x) => [x, S.beta.pdf(x, pa, pb)]), pri = g.map((x) => [x, S.beta.pdf(x, a, b)]), top = Math.max(...post.map((v) => v[1]), ...pri.map((v) => v[1])) * 1.12, pk = Math.max(...post.map((v) => v[1]));
+      const like = n ? g.map((x) => [x, S.beta.pdf(x, k + 1, n - k + 1)]) : [], lk = Math.max(1e-12, ...like.map((v) => v[1]));
+      const lo = S.beta.inv(0.025, pa, pb), hi = S.beta.inv(0.975, pa, pb), mean = pa / (pa + pb);
+      const ch = ST.chart(ctx, null, { x: [0, 0.2], y: [0, top], xLabel: "전환율 θ", yLabel: "밀도", xFmt: (v) => ST.pct(v, 0), xTicks: [0, 0.04, 0.08, 0.12, 0.16, 0.2],
+        vlines: [{ x: p() / 100, color: P.text, dash: [5, 4] }],
+        series: [{ data: pri, color: P.c4, width: 2 }, { data: like.map(([x, y]) => [x, (y / lk) * pk]), color: P.c3, width: 2, dash: [6, 4] }, { data: post, color: P.c1, width: 3 }] });
+      ctx.save(); ctx.globalAlpha = 0.2; ctx.fillStyle = P.c1; ctx.beginPath(); const s = post.filter(([x]) => x >= lo && x <= hi);
+      if (s.length > 1) { ctx.moveTo(ch.X(s[0][0]), ch.Y(0)); s.forEach(([x, y]) => ctx.lineTo(ch.X(x), ch.Y(y))); ctx.lineTo(ch.X(s[s.length - 1][0]), ch.Y(0)); ctx.closePath(); ctx.fill(); } ctx.restore();
+      ST.text(ctx, "실제 전환율", ch.X(p() / 100) + (p() > 12 ? -5 : 5), ch.box.y + 8, { align: p() > 12 ? "right" : "left", size: 12, color: P.dim });
+      ST.stat("up-o1", ST.num(k) + " / " + ST.num(n)); ST.stat("up-o2", n ? ST.pct(k / n, 2) : "—"); ST.stat("up-o3", ST.pct(mean, 2)); ST.stat("up-o4", ST.pct(lo) + "~" + ST.pct(hi));
+    }, { aspect: 0.46, minHeight: 280, maxHeight: 370 });
+    $("up-1").onclick = () => add(1); $("up-10").onclick = () => add(10); $("up-100").onclick = () => add(100); $("up-reset").onclick = () => fresh(0);
+  }
+
+  /* 네 가지 사전분포 */
+  {
+    const NS = [...new Set(S.range(49, (i) => Math.round(Math.pow(10, 1 + i / 12))))], ROW = [10, 100, 1000, 10000, 100000]; let seed = 1, obs = [], view = null;
+    const run = () => { const r = S.rng(seed); let k = 0, prev = 0; obs = NS.map((n) => { k += r.binom(n - prev, p() / 100); prev = n; return [n, k]; }); if (view) view.redraw(); };
+    const p = ST.range("ps-p", (v) => v.toFixed(1) + "%", () => run()), m = ST.range("ps-m", (v) => ST.num(v) + "명", () => run());
+    run();
+    view = ST.canvas("#cv-ps", (ctx, w, h) => {
+      const P = ST.palette(), M = m(), post = (a, b) => ([n, k]) => (a + k) / (a + b + n), F = [post(1, 1), post(2, 48), post(0.04 * M, 0.96 * M), ([n, k]) => capMean(k, n, 0.05)], top = Math.max(0.15, p() / 100 + 0.05);
+      const line = (f, c) => ({ data: obs.map((o) => [o[0], f(o)]), color: c, width: 2.6 });
+      ST.chart(ctx, null, { x: [10, 100000], y: [0, top], logX: true, xLabel: "방문자 수(로그 눈금)", yLabel: "사후평균", xFmt: (v) => ST.kn(v), yFmt: (v) => Math.round(v * 1000) / 10 + "%",
+        hlines: [{ y: p() / 100, color: P.text, label: "실제 전환율" }], series: [line(F[0], P.c1), line(F[1], P.c2), line(F[2], P.c4), line(F[3], P.c3)] });
+      $("ps-tab").innerHTML = ROW.map((n) => { const o = obs.find((v) => v[0] === n); return `<tr><td class="num">${ST.num(n)}명</td><td class="num">${ST.pct(o[1] / n)}</td>${F.map((f) => `<td class="num">${ST.pct(f(o))}</td>`).join("")}</tr>`; }).join("");
+    }, { aspect: 0.44, minHeight: 280, maxHeight: 360 });
+    $("ps-go").onclick = () => { seed++; run(); };
+  }
+  // 0~c에서만 평평한 사전분포의 사후평균. 로그로 바꿔 수치적분하며, 경계 c 근처를 촘촘하게 나눈다
+  function capMean(k, n, c) {
+    const x = [], l = []; let mx = -Infinity, s = 0, t = 0;
+    for (let i = 0; i < 1500; i++) { const u = (i + 0.5) / 1500, v = c * (1 - u * u), q = k * Math.log(v) + (n - k) * Math.log1p(-v) + Math.log(u); x.push(v); l.push(q); if (q > mx) mx = q; }
+    for (let i = 0; i < x.length; i++) { const w = Math.exp(l[i] - mx); s += w; t += w * x[i]; }
+    return t / s;
+  }
+
+  /* 축소 추정 */
+  {
+    let seed = 3, d = null, avg = [0, 0], view = null; const one = (x) => shrinkStores(40, nn(), sd() / 100, x);
+    const run = () => { d = one(seed); const a = S.range(200, (i) => one(seed * 1000 + i)); avg = ["raw", "shr"].map((f) => S.mean(a.map((v) => mse(v, f)))); if (view) view.redraw(); };
+    const mse = (v, f) => S.mean(v[f].map((x, i) => (100 * (x - v.theta[i])) ** 2));
+    const sd = ST.range("sh-s", (v) => v.toFixed(1) + "%p", () => run()), nn = ST.range("sh-n", (v) => ST.num(v) + "명", () => run());
+    run();
+    view = ST.canvas("#cv-sh", (ctx, w, h) => {
+      const P = ST.palette(), lo = 5, hi = Math.max(1000, Math.max(...d.n)) * 1.4, cap = 0.12, y = (v) => Math.min(v, cap);
+      const ch = ST.chart(ctx, null, { x: [lo, hi], y: [0, cap + 0.004], logX: true, xLabel: "방문자 수(로그 눈금)", yLabel: "전환율", xFmt: (v) => ST.num(v), yFmt: (v) => ST.pct(v, 0), yTicks: [0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12], hlines: [{ y: d.m, color: P.dim }] });
+      d.n.forEach((n, i) => {
+        const px = ch.X(n), y0 = ch.Y(y(d.raw[i])), y1 = ch.Y(y(d.shr[i])), yt = ch.Y(y(d.theta[i]));
+        ctx.strokeStyle = P.faint; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y1); ctx.stroke();
+        ctx.strokeStyle = P.c2; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(px - 6, yt); ctx.lineTo(px + 6, yt); ctx.stroke();
+        ctx.strokeStyle = P.c3; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.arc(px, y0, 4.2, 0, 7); ctx.stroke();
+        ctx.fillStyle = P.c1; ctx.beginPath(); ctx.arc(px, y1, 3.6, 0, 7); ctx.fill();
+      });
+      const best = (f) => d.n[d[f].indexOf(Math.max(...d[f]))], closer = d.raw.filter((v, i) => Math.abs(d.shr[i] - d.theta[i]) < Math.abs(v - d.theta[i])).length, e = (a, b) => a.toFixed(2) + " → " + b.toFixed(2);
+      ST.stat("sh-o1", ST.pct(d.m, 2) + ", " + ST.kn(d.M) + "<small>명</small>"); ST.stat("sh-o2", e(mse(d, "raw"), mse(d, "shr"))); ST.stat("sh-o3", e(avg[0], avg[1]));
+      ST.stat("sh-o4", closer + "<small>곳 / 40곳</small>"); ST.stat("sh-o5", ST.num(best("raw")) + "명 / " + ST.num(best("shr")) + "명");
+    }, { aspect: 0.5, minHeight: 320, maxHeight: 420 });
+    $("sh-go").onclick = () => { seed++; run(); };
+  }
+  // 경험적 베이즈(적률법): 관찰한 흩어짐에서 이항분포로 예상되는 흩어짐을 뺀다
+  function ebPrior(k, n) {
+    const K = k.length, N = S.sum(n), m = S.sum(k) / N, v = m * (1 - m), ss = S.sum(k.map((x, i) => n[i] * (x / n[i] - m) ** 2)), n0 = (N - S.sum(n.map((x) => x * x)) / N) / (K - 1);
+    const tau2 = (ss / (K - 1) - v) / (n0 - 1);
+    return { m, M: tau2 > 0 ? ST.clamp(v / tau2 - 1, 1, 1e6) : 1e6 };
+  }
+  function shrinkStores(K, med, sd, seed) {
+    const r = S.rng(seed), M0 = (0.04 * 0.96) / (sd * sd) - 1, n = S.range(K, () => 10 + Math.round(r.lognormal(Math.log(med), 1.2))), theta = n.map(() => r.beta(0.04 * M0, 0.96 * M0)), k = n.map((v, i) => r.binom(v, theta[i]));
+    const { m, M } = ebPrior(k, n);
+    return { n, theta, k, m, M, raw: k.map((v, i) => v / n[i]), shr: k.map((v, i) => (v + m * M) / (n[i] + M)) };
+  }
+
+  /* 베이즈 A/B */
+  {
+    const NS = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000]; let view = null; const draw = () => view && view.redraw(), pc = (v) => v.toFixed(1) + "%";
+    const n = ST.range("ab-n", (i) => ST.num(NS[i]) + "명", draw), a = ST.range("ab-a", pc, draw), b = ST.range("ab-b", pc, draw), pr = ST.seg("ab-pr", draw), e = ST.range("ab-e", (v) => v.toFixed(2) + "%p", draw);
+    view = ST.canvas("#cv-ab", (ctx, w, h) => {
+      const P = ST.palette(), N = NS[n()], m = +pr(), p0 = m ? [0.04 * m, 0.96 * m] : [1, 1], ks = [a(), b()].map((v) => Math.round((N * v) / 100)), Q = ks.map((k) => [p0[0] + k, p0[1] + N - k]), o = abDecide(Q[0], Q[1]);
+      const lo = Math.max(0, Math.min(...Q.map(([x, y]) => S.beta.inv(0.0005, x, y))) * 0.95), hi = Math.min(1, Math.max(...Q.map(([x, y]) => S.beta.inv(0.9995, x, y))) * 1.03), g = S.linspace(Math.max(lo, 1e-5), hi, 260), c = Q.map(([x, y]) => g.map((v) => [v, S.beta.pdf(v, x, y)]));
+      const top = Math.max(...c[0].map((v) => v[1]), ...c[1].map((v) => v[1])) * 1.18;
+      const ch = ST.chart(ctx, null, { x: [lo, hi], y: [0, top], xLabel: "전환율", yLabel: "사후 밀도", xFmt: (v) => Math.round(v * 10000) / 100 + "%", series: [{ data: c[0], color: P.c1, width: 2.8 }, { data: c[1], color: P.c2, width: 2.8 }] });
+      c.forEach((d, i) => { ctx.save(); ctx.globalAlpha = 0.13; ctx.fillStyle = i ? P.c2 : P.c1; ctx.beginPath(); ctx.moveTo(ch.X(d[0][0]), ch.Y(0)); d.forEach(([x, y]) => ctx.lineTo(ch.X(x), ch.Y(y))); ctx.lineTo(ch.X(hi), ch.Y(0)); ctx.closePath(); ctx.fill(); ctx.restore(); });
+      const mean = Q.map(([x, y]) => x / (x + y)), left = mean[0] <= mean[1] ? 0 : 1;
+      mean.forEach((v, i) => ST.text(ctx, (i ? "B " : "A ") + ST.pct(v, 2), i === left ? Math.max(ch.X(v) - 6, ch.box.x + 74) : Math.min(ch.X(v) + 6, ch.box.x + ch.box.w - 74), ch.box.y + 8, { align: i === left ? "right" : "left", size: 13, bold: true }));
+      const okA = o.lossA < e(), okB = o.lossB < e();
+      ST.stat("ab-o1", ST.pct(o.prob)); ST.stat("ab-o2", pp(o.lossB)); ST.stat("ab-o3", pp(o.lossA)); ST.stat("ab-o4", okA && okB ? "어느 쪽이든 된다" : okB ? "B를 고른다" : okA ? "A를 고른다" : "더 모은다");
+    }, { aspect: 0.42, minHeight: 270, maxHeight: 350 });
+  }
+  // 두 베타 사후분포에서 P(B > A)와 기대 손실(%포인트). E[max(A − B, 0)] = ∫ F_B(x)(1 − F_A(x)) dx
+  function abDecide(A, B) {
+    const sd = ([a, b]) => Math.sqrt((a * b) / ((a + b) ** 2 * (a + b + 1))), mu = ([a, b]) => a / (a + b), lo = Math.max(0, Math.min(mu(A) - 9 * sd(A), mu(B) - 9 * sd(B))), hi = Math.min(1, Math.max(mu(A) + 14 * sd(A), mu(B) + 14 * sd(B)));
+    const T = 1200, h = (hi - lo) / T; let prob = 0, lossA = 0, lossB = 0;
+    for (let i = 0; i < T; i++) { const x = lo + (i + 0.5) * h, fa = S.beta.cdf(x, A[0], A[1]), fb = S.beta.cdf(x, B[0], B[1]); prob += S.beta.pdf(x, B[0], B[1]) * fa * h; lossB += fb * (1 - fa) * h * 100; lossA += fa * (1 - fb) * h * 100; }
+    return { prob: ST.clamp(prob, 0, 1), lossA, lossB };
+  }
+
+  /* 중간에 멈추기 */
+  {
+    let seed = 1, o = null, view = null;
+    const run = () => { o = peekSim(L(), tr(), pr(), seed, 4000); if (view) view.redraw(); };
+    const tr = ST.seg("pk-true", () => run()), pr = ST.seg("pk-prior", () => run()), L = ST.range("pk-l", (v) => v + "번", () => run());
+    run();
+    view = ST.canvas("#cv-pk", (ctx, w, h) => {
+      const P = ST.palette(), D = L();
+      const ch = ST.chart(ctx, null, { x: [0, Math.max(D, 2)], y: [0, 1], xLabel: "실험을 시작한 뒤 지난 날(일)", yLabel: "B가 나을 확률", yFmt: (v) => ST.pct(v, 0), yTicks: [0.05, 0.25, 0.5, 0.75, 0.95], xTicks: S.range(Math.max(D, 2) + 1, (i) => i).filter((i) => i % Math.max(1, Math.ceil(D / 7)) === 0), hlines: [{ y: 0.95, color: P.text }, { y: 0.05, color: P.text }] });
+      const order = o.paths.slice().sort((a, b) => Math.abs(a.stop) - Math.abs(b.stop));
+      order.forEach((q) => {
+        const c = q.stop > 0 ? P.c2 : q.stop < 0 ? P.c1 : P.faint;
+        ctx.strokeStyle = c; ctx.lineWidth = q.stop ? 1.6 : 1; ctx.globalAlpha = q.stop ? 0.75 : 0.4; ctx.beginPath(); ctx.moveTo(ch.X(0), ch.Y(0.5)); q.y.forEach((v, i) => ctx.lineTo(ch.X(i + 1), ch.Y(v))); ctx.stroke(); ctx.globalAlpha = 1;
+        if (q.stop) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(ch.X(q.y.length), ch.Y(q.y[q.y.length - 1]), 4, 0, 7); ctx.fill(); }
+      });
+      ST.stat("pk-o1", ST.pct(o.stopped)); ST.stat("pk-o2", ST.pct(o.choseB)); ST.stat("pk-o3", ST.pct(o.claim)); ST.stat("pk-o4", tr() === "zero" ? (o.choseB ? "0% <small>(차이가 없음)</small>" : "—") : ST.pct(o.right));
+    }, { aspect: 0.46, minHeight: 290, maxHeight: 380 });
+    $("pk-go").onclick = () => { seed++; run(); };
+  }
+  // 단위는 %포인트. 하루치 차이 ~ N(진짜 차이, 0.88²), 사후분포는 정규–정규 모형으로 정확히 구한다
+  function peekSim(looks, truth, prior, seed, reps) {
+    const r = S.rng(seed), se2 = 0.88 * 0.88, w0 = prior === "match" ? 1 / 0.09 : 1e-6, zt = S.norm.inv(0.95), paths = []; let stop = 0, nb = 0, right = 0, claim = 0;
+    for (let i = 0; i < reps; i++) {
+      const d = truth === "zero" ? 0 : r.n(0, 0.3), y = []; let s = 0, res = 0;
+      for (let k = 1; k <= looks; k++) {
+        s += r.n(d, 0.88);
+        const z = s / se2 / Math.sqrt(k / se2 + w0); // 사후평균 ÷ 사후표준편차
+        if (i < 60) y.push(S.norm.cdf(z));
+        if (Math.abs(z) >= zt) { res = z > 0 ? 1 : -1; stop++; if (res > 0) { nb++; claim += S.norm.cdf(z); if (d > 0) right++; } break; }
+      }
+      if (i < 60) paths.push({ y, stop: res });
+    }
+    return { paths, stopped: stop / reps, choseB: nb / reps, claim: nb ? claim / nb : NaN, right: nb ? right / nb : NaN };
+  }
+})();
+</script>
+</body>
+</html>

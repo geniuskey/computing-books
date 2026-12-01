@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>A/B 테스트의 함정과 고급 기법 · StatBook</title>
+<meta name="description" content="중간에 들여다보면 거짓 양성이 늘어나는 이유와 순차 검정, 분산을 줄이는 CUPED, 비율 지표의 델타 방법, 새로움 효과와 간섭, 톰슨 샘플링 밴딧을 직접 실험하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/stats.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="stat"></script>
+</head>
+<body data-chapter="abtraps">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 19</div>
+    <h1>A/B 테스트의 함정과 고급 기법</h1>
+    <p class="lead">14일짜리 실험의 닷새째 아침, 대시보드의 p값이 0.03으로 바뀌었다. 팀장은 “벌써 유의하니 오늘 출시하자”고 한다. 내일이면 다시 0.12가 될 수도 있다. 매일 확인하다가 p&lt;0.05가 나온 날에 멈추면, 효과가 전혀 없는 변경에서도 ‘유의한 차이’가 5%보다 훨씬 자주 나온다. 이 장에서는 <a href="abtest.html">18장</a>의 단순한 설계가 무너지는 상황을 하나씩 실험해 보고, 문제마다 무엇을 고쳐야 하는지 배운다.</p>
+    <ul class="objectives">
+      <li>중간에 들여다보고 멈추는 것이 왜 문제인지 설명하고, 순차 검정의 경계로 오류율을 지킨다.</li>
+      <li>실험 전 자료를 이용하는 CUPED로 분산을 줄이고, 써서는 안 되는 공변량을 가려낸다.</li>
+      <li>클릭률 같은 비율 지표의 표준오차를 사용자 단위로 올바르게 구한다.</li>
+      <li>새로움 효과, 간섭, 실험끼리의 상호작용을 의심하고 이에 맞는 설계를 고른다.</li>
+      <li>밴딧이 알맞은 상황과, 밴딧을 쓰면서 잃는 것을 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="peek">
+    <h2>매일 들여다보다 멈추면</h2>
+    <p>동전 던지기를 떠올려 보자. “100번 던져 앞면이 60번 이상 나오면 이상한 동전”이라고 정하면 정상적인 동전이 걸릴 확률은 작다. 그런데 “10번 던질 때마다 확인하다가 한 번이라도 앞면이 60%를 넘으면 이상한 동전”이라고 정하면 훨씬 자주 걸린다. 기회를 여러 번 주었기 때문이다. A/B 테스트에서 결과를 계속 들여다보다가 <span class="term">엿보기</span><span class="en">(peeking)</span>로 멈추는 것도 같다.</p>
+    <p>효과가 전혀 없어도 p값은 실험하는 동안 오르내린다. 마지막 날 한 번만 검정하면 p&lt;0.05가 나올 확률은 5%다. 하지만 <b>여러 번 검정하고 한 번이라도 0.05보다 작으면 멈춘다</b>면, 중간에 잠깐 스쳐 간 우연까지 모두 성공으로 센다. 자료를 똑같은 양씩 모을 때마다 검정한다고 하고 계산하면 다음과 같다.</p>
+    <figure class="diagram" id="fig-peek">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 290" style="min-width:600px" role="img" aria-label="중간에 확인하는 횟수가 늘수록 커지는 거짓 양성률">
+        <path d="M90 170 H690 M90 100 H690 M90 30 H690" stroke="var(--grid)" fill="none"/>
+        <path d="M90 205 H690" class="s-acc2" stroke-dasharray="6 5"/><path d="M90 30 V240 H700" class="s-axis"/>
+        <g class="t-mono" text-anchor="end"><text x="82" y="244">0%</text><text x="82" y="209">5%</text><text x="82" y="174">10%</text><text x="82" y="104">20%</text><text x="82" y="34">30%</text></g>
+        <path d="M90.0,205.0 L112.2,181.8 L134.4,164.9 L156.7,151.7 L178.9,140.8 L201.1,131.6 L223.3,123.6 L245.6,116.6 L267.8,110.3 L290.0,104.7 L312.2,99.5 L334.4,94.7 L356.7,90.3 L378.9,86.2 L401.1,82.4 L423.3,78.9 L445.6,75.5 L467.8,72.3 L490.0,69.3 L512.2,66.5 L534.4,63.7 L556.7,61.2 L578.9,58.7 L601.1,56.3 L623.3,54.0 L645.6,51.8 L667.8,49.7 L690.0,47.7" fill="none" stroke="var(--c3)" stroke-width="3"/>
+        <g fill="var(--c3)"><circle cx="90.0" cy="205.0" r="6"/><circle cx="178.9" cy="140.8" r="6"/><circle cx="378.9" cy="86.2" r="6"/><circle cx="690.0" cy="47.7" r="6"/></g>
+        <g class="t" style="font-weight:700"><text x="98.0" y="227.0">1번 → 5.0%</text><text x="186.9" y="162.8">5번 → 14.2%</text><text x="386.9" y="108.2">14번 → 22.0%</text><text x="690.0" y="33.7" text-anchor="end">28번 → 27.5%</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="90.0" y="260">1</text><text x="178.9" y="260">5</text><text x="290.0" y="260">10</text><text x="378.9" y="260">14</text><text x="512.2" y="260">20</text><text x="690.0" y="260">28</text></g>
+        <text x="390" y="284" text-anchor="middle" class="t-dim">p값을 확인하는 횟수(같은 간격)</text><text x="100" y="22" class="t-dim">한 번이라도 p&lt;0.05가 나올 확률(효과는 0)</text>
+        <text x="690" y="224" text-anchor="end" class="t-dim">약속한 5%</text>
+      </svg></div>
+      <figcaption><b>그림 19-1.</b> 확인하는 횟수와 거짓 양성률. 매번 양측 5% 기준(|z| &gt; 1.96)을 쓴다고 두고 계산했다.</figcaption>
+    </figure>
+    <p>닷새마다 한 번씩 다섯 번 보면 14.2%, 매일 14번 보면 22.0%, 28번 보면 27.5%다. 14번 검정했다고 해서 1 − 0.95<sup>14</sup> = 51.2%가 되지는 않는다. 내일의 자료에 오늘까지의 자료가 그대로 들어 있어 검정끼리 강하게 연관되어 있기 때문이다. 그래도 약속한 5%의 네 배가 넘는다. 확인하는 횟수에 한도가 없고 끝없이 기다릴 수 있다면, 언젠가 p&lt;0.05가 될 확률은 100%에 가까워진다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">A와 B가 완전히 같은 실험을 14일 동안 매일 확인하고, p&lt;0.05인 날 멈췄다. ‘유의한 차이가 있다’고 보고되는 비율은 얼마일까?</p><p class="wi-hint">아래 시뮬레이터의 처음 설정으로 확인하자.</p><div class="opts">
+      <button class="opt">약 5%</button><button class="opt" data-correct>약 22%</button><button class="opt">약 51%</button>
+    </div><div class="quiz-exp">검정을 14번 했지만 자료가 대부분 겹쳐서 서로 독립이 아니다. 독립이라면 51.2%지만, 같은 양의 자료가 쌓일 때마다 확인하는 실험에서는 약 22.0%다. 그중 절반 정도는 ‘B가 나쁘다’는 쪽이다.</div></div>
+
+    <div class="sim" id="sim-peek">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>들여다볼수록 쌓이는 거짓 승리</h3></div>
+      <div class="sim-view"><canvas id="cv-pk"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>중간에 한 번이라도 경계를 넘은 실험</span><span><i style="background:var(--text-faint)"></i>경계를 넘지 않은 실험</span></div>
+      <div class="sim-view"><canvas id="cv-pk2"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>확인하는 횟수 <output id="pk-k-out"></output></span><input type="range" id="pk-k" min="1" max="28" value="14"></label>
+        <label class="ctrl"><span>참 효과(MDE = +0.4%p 대비) <output id="pk-e-out"></output></span><input type="range" id="pk-e" min="0" max="100" step="10" value="0"></label>
+        <div class="btn-row"><button class="btn primary" id="pk-go">실험 500개 더 하기</button><button class="btn" id="pk-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금까지 한 실험</span><span class="v" id="pk-o1">—</span></div>
+        <div class="stat"><span class="k">확인하다가 유의하면 중단</span><span class="v" id="pk-o2">—</span></div>
+        <div class="stat"><span class="k">마지막에 한 번만 검정</span><span class="v" id="pk-o3">—</span></div>
+        <div class="stat"><span class="k">중단한 순간의 평균 |차이|</span><span class="v" id="pk-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 횟수를 1번에서 28번까지 늘려 보자. 마지막에 한 번만 검정한 비율은 5% 근처에 머물지만, 유의하면 멈춘 비율은 계속 커진다. 참 효과를 50%(+0.2%p)로 바꾸면 일찍 멈춘 실험일수록 효과를 부풀린다(승자의 저주). 실험마다 집단당 39,473명을 확인 횟수만큼 똑같이 나눠 모으고, 확인할 때마다 구매자 수를 이항분포에서 뽑아 누적한 뒤 두 비율의 z 검정을 실제로 계산한다. 위 그림은 처음 40개 실험의 z값이다. 중단해야 했던 실험도 이후의 경로를 끝까지 그렸다.</div>
+    </div>
+    <div class="callout tip"><strong>보는 것과 멈추는 것은 다르다</strong><p>대시보드를 열어 보는 것만으로 p값이 바뀌지는 않는다. <b>본 결과에 따라 멈추거나 늘리는 규칙</b>이 문제다. 사고를 막으려면 오류율과 SRM을 매일 봐야 한다. 안전을 위해 멈추는 규칙을 미리 정하고, 효과의 판정은 고정한 기간이 끝날 때까지 미룬다. 중간에 성과를 판정하려면 다음에 배울 방법을 설계 단계부터 쓴다.</p></div>
+  </section>
+
+  <section id="sequential">
+    <h2>멈출 기회를 미리 설계한다</h2>
+    <p>정말 나쁜 변경이라면 2주를 기다리지 않고 멈추고 싶다. 중간에 판정할 기회를 주되, <b>모든 기회를 합친 1종 오류율</b>이 5%를 넘지 않게 하면 된다. <span class="term">집단 순차 검정</span><span class="en">(group sequential test)</span>은 시작하기 전에 확인할 횟수와 경계를 정한다. 같은 양의 정보가 쌓일 때마다 다섯 번 확인한다고 하자(K = 5, 양측 5%).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>자료가 모인 정도</th><th>20%</th><th>40%</th><th>60%</th><th>80%</th><th>100%</th></tr></thead>
+      <tbody>
+        <tr><td>매번 1.96을 쓰면 안 된다</td><td class="num">1.960</td><td class="num">1.960</td><td class="num">1.960</td><td class="num">1.960</td><td class="num">1.960</td></tr>
+        <tr><td><span class="term">포콕 경계</span> <span class="en">(Pocock, 1977)</span></td><td class="num">2.413</td><td class="num">2.413</td><td class="num">2.413</td><td class="num">2.413</td><td class="num">2.413</td></tr>
+        <tr><td><span class="term">오브라이언–플레밍 경계</span> <span class="en">(O’Brien–Fleming, 1979)</span></td><td class="num">4.562</td><td class="num">3.226</td><td class="num">2.634</td><td class="num">2.281</td><td class="num">2.040</td></tr>
+      </tbody>
+    </table></div>
+    <p>표의 값은 |z|가 넘어야 하는 경계다. 포콕 경계는 매번 같아서 초기에 멈추기 쉽지만, 마지막 검정도 2.413을 넘어야 한다. 오브라이언–플레밍 경계는 k번째 확인에서 2.040 × √(5/k)로, 처음에는 아주 높다가 점점 낮아진다. 일찍 멈추기는 어렵지만 마지막 경계가 1.96과 가까워서 고정 기간 검정과 크게 다르지 않다. 두 경계 모두 효과가 0일 때 다섯 번 중 한 번이라도 넘을 확률이 5.0%다. 이 값은 자료가 독립적으로 쌓이고, z값이 정규분포에 가깝고, 정보의 양이 같은 간격으로 늘어날 때 맞는다.</p>
+    <div class="sim" id="sim-seq">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>다섯 번 확인하는 네 가지 규칙</h3></div>
+      <div class="sim-view"><canvas id="cv-sq"></canvas></div>
+      <div class="legend"><span><i style="background:var(--bad)"></i>매번 1.96(✕)</span><span><i style="background:var(--c1)"></i>포콕</span><span><i style="background:var(--c2)"></i>오브라이언–플레밍</span><span><i style="background:var(--c4)"></i>언제 봐도 유효한 경계</span><span><i style="background:var(--text)"></i>실험 한 번의 z값</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>참 효과(MDE 대비) <output id="sq-e-out"></output></span><input type="range" id="sq-e" min="0" max="150" step="10" value="0"></label>
+        <div class="btn-row"><button class="btn primary" id="sq-go">새 실험 경로 뽑기</button></div>
+      </div>
+      <div class="sim-panel"><table>
+        <thead><tr><th>규칙</th><th>유의할 확률</th><th>평균 표본</th></tr></thead>
+        <tbody id="sq-rows"></tbody>
+      </table></div>
+      <div class="sim-note"><b>해볼 것:</b> 표의 ‘평균 표본’은 계획한 최대 표본의 몇 %를 평균적으로 쓰는지 나타낸다. 참 효과 0%에서 표의 확률은 1종 오류율이다. 매번 1.96을 쓰면 14.2%, 포콕과 오브라이언–플레밍은 5.0%다. 100%로 올리면 확률은 검정력이 된다. 오브라이언–플레밍은 고정 기간(80.0%)보다 조금 낮은 78.9%이면서 평균적으로 표본의 80%만 쓴다. 포콕은 평균 71%만 쓰지만 검정력이 70.9%로 낮아진다. 네 규칙의 최대 표본은 모두 고정 기간 검정과 같다고 두었다. 표는 정규 근사에서 경계를 넘을 확률을 수치적분으로 계산한 것이다. ‘언제 봐도 유효한 경계’는 혼합 매개변수 8을 쓴 경계를 다섯 번만 확인한 것이어서, 허용된 오류율보다 훨씬 보수적이다.</div>
+    </div>
+    <p>검정력을 처음 계획한 80%로 지키려면 최대 표본을 포콕은 22.8%, 오브라이언–플레밍은 2.8% 늘려야 한다. 그 대신 효과가 크면 일찍 끝날 수 있다. 제품 실험에서는 일찍 멈추기 어렵고 마지막에 손해가 적은 오브라이언–플레밍 방식을 자주 검토한다.</p>
+    <p>실제로는 방문자가 계획과 다르게 들어오기 때문에 정확히 20%씩 확인하기 어렵다. <span class="term">알파 소비</span><span class="en">(alpha spending)</span>는 5%라는 예산을 자료가 쌓인 정도에 따라 얼마씩 쓸지 함수로 미리 정해 둔다. 란과 드메츠<span class="en">(Lan &amp; DeMets)</span>가 1983년에 제안했다. 오브라이언–플레밍과 비슷한 소비 함수를 쓰면 정보가 20·40·60·80·100% 모였을 때 누적으로 0.001%, 0.19%, 1.14%, 2.84%, 5.00%를 쓴다. 실제 확인한 시점의 정보량을 넣어 경계를 계산하므로 간격이 달라도 된다. 다만 중간 <b>결과를 보고</b> 확인 시점을 바꾸면 안 된다.</p>
+    <h3>언제 봐도 유효하게 만들 수도 있다</h3>
+    <p>언제 몇 번 볼지 정하지 않고도 멈출 수 있게 만든 방법이 <span class="term">언제 봐도 유효한 추론</span><span class="en">(always-valid inference)</span>이다. 조하리<span class="en">(Johari)</span> 등은 2017년 KDD에서 온라인 실험의 엿보기 문제를 다루며 이런 방법을 소개했다. 예를 들어 여러 효과 크기에서 ‘효과가 있을 때와 없을 때의 가능도 비’를 섞어 계산한 값을 계속 지켜본다. 효과가 0이면 이 값이 <b>언젠가 한 번이라도</b> 20(= 1/0.05)에 이를 확률이 5% 이하라는 성질이 있다. 그래서 20에 이르는 순간 멈춰도 오류율이 지켜진다.</p>
+    <p>공짜는 아니다. 혼합 매개변수를 8로 두면 같은 자료로 마지막에 넘어야 하는 |z|가 1.96에서 3.04로 높아진다. 시뮬레이터에서 참 효과가 MDE와 같을 때 다섯 번만 확인하면 검정력이 45.3%로, 고정 기간의 80.0%보다 훨씬 낮다. 정말 자주 확인하고 바로 멈춰야 하는 서비스에는 알맞지만, 확인할 시점을 정할 수 있다면 집단 순차 검정이 더 효율적이다. 일부 대시보드의 ‘순차 p값’이 어떤 가정과 매개변수를 쓰는지도 문서에서 확인해야 한다.</p>
+    <div class="callout warn"><strong>일찍 멈추면 효과의 크기도 다시 봐야 한다</strong><p>경계를 일찍 넘은 실험에는 우연히 효과가 크게 나온 실험이 더 많이 들어 있다. 순차 검정이 1종 오류율을 지켜 주더라도 평범하게 계산한 추정값은 부풀고, 일반적인 95% 신뢰구간도 95%를 보장하지 않는다. 쓴 경계에 맞춰 보정한 추정값과 구간을 보고한다. 가드레일 때문에 멈췄다면 안전상의 이유로 중단했다고 적는다.</p></div>
+  </section>
+
+  <section id="cuped">
+    <h2>지난달의 차이를 미리 빼 둔다: CUPED</h2>
+    <p>한 사람의 구매액은 실험과 관계없이 크게 다르다. 단골은 실험 전에도 많이 샀고 실험 중에도 많이 산다. 이런 차이가 결과에 남으면 버튼이 만든 작은 효과가 묻힌다. 처치를 받기 <b>전</b>의 구매액 \(X\)로 예상할 수 있는 만큼을 이번 구매액 \(Y\)에서 빼면 어떨까? 이것이 <span class="term">CUPED</span><span class="en">(controlled-experiment using pre-experiment data)</span>다. 덩, 쉬, 코하비, 워커<span class="en">(Deng, Xu, Kohavi &amp; Walker)</span>가 2013년에 온라인 실험에 쓰는 방법으로 발표했다.</p>
+    <div class="formula">\[ Y_{\text{조정}} = Y - \theta\,(X-\bar X),\qquad \theta = \frac{\operatorname{Cov}(X,Y)}{\operatorname{Var}(X)},\qquad \operatorname{Var}(Y_{\text{조정}}) \approx (1-\rho^2)\operatorname{Var}(Y) \]<div class="where">\(\bar X\)는 두 집단을 합친 전체 평균, \(\theta\)도 합친 자료에서 구한 하나의 값이다. \(\rho\)는 실험 전 값 \(X\)와 결과 \(Y\)의 상관계수다. 표본이 충분히 클 때의 근사다.</div></div>
+    <p>무작위로 배정했으므로 처치 전의 \(X\)는 두 집단에서 기댓값이 같다. 조정은 우연히 생긴 \(X\)의 차이만 덜어 내고 처치 효과의 중심은 바꾸지 않는다. 정확히 말하면, 같은 자료로 θ를 추정해서 생기는 작은 치우침은 표본이 크면 무시할 만하다. ρ가 0.5라면 분산이 25%, 0.7이면 49% 줄어든다. 필요한 표본도 대략 같은 비율로 줄어든다.</p>
+    <figure class="diagram" id="fig-cuped">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="실험 전 값과의 상관에 따라 남는 분산과 필요한 표본">
+        <g class="t" text-anchor="end"><text x="120" y="58">ρ = 0</text><text x="120" y="98">ρ = 0.3</text><text x="120" y="138">ρ = 0.5</text><text x="120" y="178">ρ = 0.7</text><text x="120" y="218">ρ = 0.9</text></g>
+        <g class="f-elev" stroke="var(--border)"><rect x="140" y="40" width="500" height="26"/><rect x="140" y="80" width="500" height="26"/><rect x="140" y="120" width="500" height="26"/><rect x="140" y="160" width="500" height="26"/><rect x="140" y="200" width="500" height="26"/></g>
+        <g fill="var(--c1)"><rect x="140" y="40" width="500" height="26"/><rect x="140" y="80" width="455" height="26"/><rect x="140" y="120" width="375" height="26"/><rect x="140" y="160" width="255" height="26"/><rect x="140" y="200" width="95" height="26"/></g>
+        <g class="t" style="font-weight:700"><text x="654" y="58">100,000명</text><text x="654" y="98">91,000명</text><text x="654" y="138">75,000명</text><text x="654" y="178">51,000명</text><text x="654" y="218">19,000명</text></g>
+        <text x="140" y="26" class="t-dim">보라색: 조정한 뒤 남는 분산</text><text x="654" y="26" class="t-dim">같은 검정력에 필요한 인원</text>
+      </svg></div>
+      <figcaption><b>그림 19-2.</b> 조정하지 않으면 100,000명이 필요한 실험에서 분산과 필요한 인원은 1 − ρ²에 비례한다. 0.3처럼 상관이 작으면 이득도 작다.</figcaption>
+    </figure>
+    <p>가장 흔히 쓰는 공변량은 같은 지표를 실험 전에 측정한 값이다. 반드시 <b>처치의 영향을 받을 수 없는 시점</b>의 값이어야 한다. 실험 첫날의 구매액으로 전체 기간의 구매액을 조정하면, 첫날 생긴 효과까지 빼게 된다(<a href="causal.html">17장</a>의 매개 변수 문제). 결과를 본 뒤에 공변량을 여러 개 바꿔 보는 것도 p-해킹이 될 수 있으므로 미리 정한다.</p>
+    <div class="sim" id="sim-cuped">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>실험 전 자료로 잡음 줄이기</h3></div>
+      <div class="sim-view"><canvas id="cv-cu"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>조정하지 않은 추정값</span><span><i style="background:var(--c2)"></i>CUPED 추정값</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>두 값의 상관 ρ <output id="cu-r-out"></output></span><input type="range" id="cu-r" min="0" max="0.95" step="0.05" value="0.7"></label>
+        <label class="ctrl"><span>참 효과(Y의 표준편차 단위) <output id="cu-t-out"></output></span><input type="range" id="cu-t" min="0" max="0.4" step="0.05" value="0.2"></label>
+        <div class="ctrl"><span>공변량으로 쓸 값</span><div class="seg" id="cu-k"><button data-value="pre" class="on">실험 전</button><button data-value="during">실험 중(✕)</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="cu-go">실험 500번 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추정값의 평균(조정 안 함)</span><span class="v" id="cu-o1">—</span></div>
+        <div class="stat"><span class="k">추정값의 평균(CUPED)</span><span class="v" id="cu-o2">—</span></div>
+        <div class="stat"><span class="k">실제로 줄어든 분산</span><span class="v" id="cu-o3">—</span></div>
+        <div class="stat"><span class="k">이론값 ρ²</span><span class="v" id="cu-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ρ를 0에서 0.95까지 올려 보자. 조정하지 않은 쪽은 그대로인데 CUPED의 폭은 좁아진다. 실제로 줄어든 분산은 500번의 우연 때문에 ρ²에서 조금 벗어난다. ‘실험 중’으로 바꾸면 폭은 여전히 좁지만 중심이 참 효과에서 왼쪽으로 치우친다. 참 효과가 0.2, ρ가 0.7이면 중심은 약 0.06이다. 정밀해 보이는 숫자가 틀릴 수도 있다. 실험마다 집단당 200명을 이변량 정규분포에서 뽑는다. ‘실험 중’의 공변량에는 처치 효과와 같은 크기의 효과가 생긴다고 두었다.</div>
+    </div>
+    <p>실험 전 기록이 없는 신규 사용자는 분석에서 빼지 않는다. 빼면 분석 대상이 바뀐다. ‘기록 없음’ 표시와 미리 정한 기본값을 함께 넣어 조정하거나, 신규와 기존으로 나눠 추정한 뒤 합친다. 이것도 처치 전에 정해진 정보여서 가능하다. 회귀에 처치 전 공변량을 넣어 조정하는 방법도 같은 원리다. 집단마다 기울기가 다를 수 있으면, 평균을 뺀 공변량과 처치의 상호작용까지 넣고 강건한 표준오차를 쓰는 방법을 검토한다.</p>
+  </section>
+
+  <section id="ratio">
+    <h2>클릭 20번은 사람 20명이 아니다</h2>
+    <p>클릭률은 ‘클릭한 세션 ÷ 전체 세션’으로 계산하는 간단한 비율 같다. 그런데 무작위로 배정한 것은 세션이 아니라 사용자다. 한 사용자의 세션들은 서로 닮는다. 추천을 자주 누르는 사람은 다음에도 누르고, 거의 누르지 않는 사람은 여러 번 와도 누르지 않는다. 한 사람의 세션 13개를 독립된 정보 13개로 세면 표준오차가 작아지고 거짓 양성이 늘어난다.</p>
+    <figure class="diagram" id="fig-ratio">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 226" style="min-width:600px" role="img" aria-label="사용자 네 명의 세션 20개와 클릭 5번">
+        <g class="t" style="font-weight:700"><text x="20" y="46">사용자 가</text><text x="20" y="86">사용자 나</text><text x="20" y="126">사용자 다</text><text x="20" y="166">사용자 라</text></g>
+        <g stroke="var(--c1)" stroke-width="2" class="f-surface"><circle cx="152" cy="81" r="10"/><circle cx="182" cy="81" r="10"/><circle cx="212" cy="121" r="10"/><circle cx="242" cy="121" r="10"/><circle cx="212" cy="161" r="10"/><circle cx="242" cy="161" r="10"/><circle cx="272" cy="161" r="10"/><circle cx="302" cy="161" r="10"/><circle cx="332" cy="161" r="10"/><circle cx="362" cy="161" r="10"/><circle cx="392" cy="161" r="10"/><circle cx="422" cy="161" r="10"/><circle cx="452" cy="161" r="10"/><circle cx="482" cy="161" r="10"/><circle cx="512" cy="161" r="10"/></g>
+        <g stroke="var(--c1)" stroke-width="2" fill="var(--c1)"><circle cx="152" cy="41" r="10"/><circle cx="152" cy="121" r="10"/><circle cx="182" cy="121" r="10"/><circle cx="152" cy="161" r="10"/><circle cx="182" cy="161" r="10"/></g>
+        <g class="t"><text x="560" y="46">1번 중 1번 = 100%</text><text x="560" y="86">2번 중 0번 = 0%</text><text x="560" y="126">4번 중 2번 = 50%</text><text x="560" y="166">13번 중 2번 = 15.4%</text></g>
+        <text x="20" y="212" class="t-dim">채운 원은 클릭한 세션. 세션은 20개지만 무작위로 배정한 단위는 사용자 4명이다.</text>
+      </svg></div>
+      <figcaption><b>그림 19-3.</b> 세션 기준 클릭률은 5 ÷ 20 = 25.0%, 사용자별 클릭률의 평균은 41.3%다. 둘은 서로 다른 질문에 답한다. 어느 쪽을 주 지표로 쓸지 먼저 정한다.</figcaption>
+    </figure>
+    <p>세션 기준 클릭률 \(R=\bar Y/\bar X\)를 비교하고 싶다면(\(Y_i\)는 사용자 \(i\)의 클릭한 세션 수, \(X_i\)는 전체 세션 수) 분자와 분모가 <b>사용자마다 함께 흔들린다</b>는 점을 반영해야 한다. <span class="term">델타 방법</span><span class="en">(delta method)</span>은 비율을 근처의 직선으로 근사해서 분산을 구한다.</p>
+    <div class="formula">\[ \widehat{\operatorname{Var}}(\hat R) \approx \frac{1}{n\bar X^2}\left(s_Y^2 - 2\hat R\,s_{XY}+\hat R^2 s_X^2\right) \]<div class="where">\(n\)은 사용자 수, \(s_X^2\)과 \(s_Y^2\)은 사용자 사이의 표본분산, \(s_{XY}\)는 표본공분산이다. 두 집단은 독립이므로 차이의 분산은 두 분산의 합이다. 사용자 수가 충분하고 평균 세션 수가 0에서 멀어야 한다.</div></div>
+    <p>다른 방법은 <span class="term">사용자 단위 부트스트랩</span><span class="en">(user-level bootstrap)</span>이다. 집단별로 사용자를 복원추출하고, 뽑힌 사용자의 <b>세션을 모두</b> 가져와 비율을 다시 계산한다. 세션을 하나씩 다시 뽑으면 같은 사용자 안의 의존성이 사라져 순진한 계산과 같은 실수를 하게 된다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">사용자마다 클릭 성향이 꽤 다르고 평균 7번 방문한다. 세션을 독립으로 보고 A/A 테스트를 하면 p&lt;0.05인 비율은 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘세션을 독립으로 볼 때’의 비율을 보자.</p><div class="opts">
+      <button class="opt">세션이 많으므로 5%보다 작다</button><button class="opt">어떻게 계산해도 5%다</button><button class="opt" data-correct>5%의 몇 배로 늘어난다</button>
+    </div><div class="quiz-exp">클릭 성향이 비슷한 세션들을 독립된 정보로 세면 표준오차가 실제보다 작아진다. 처음 설정에서는 순진한 검정의 거짓 양성률이 약 18%이고, 델타 방법은 5% 근처다.</div></div>
+
+    <div class="sim" id="sim-ratio">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>비율 지표로 A/A 테스트 500번 하기</h3></div>
+      <div class="sim-view"><canvas id="cv-rt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--bad)"></i>세션을 독립으로 봄(✕)</span><span><i style="background:var(--ok)"></i>사용자 단위 델타 방법(○)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>사용자 사이의 클릭 성향 차이 <output id="rt-h-out"></output></span><input type="range" id="rt-h" min="0" max="0.4" step="0.02" value="0.1"></label>
+        <label class="ctrl"><span>사용자당 평균 세션 <output id="rt-m-out"></output></span><input type="range" id="rt-m" min="1" max="20" value="7"></label>
+        <label class="ctrl"><span>집단당 사용자 <output id="rt-n-out"></output></span><input type="range" id="rt-n" min="100" max="1000" step="100" value="500"></label>
+        <div class="btn-row"><button class="btn primary" id="rt-go">500번 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">세션을 독립으로 볼 때 p &lt; 0.05</span><span class="v" id="rt-o1">—</span></div>
+        <div class="stat"><span class="k">델타 방법의 p &lt; 0.05</span><span class="v" id="rt-o2">—</span></div>
+        <div class="stat"><span class="k">집단당 평균 세션 수</span><span class="v" id="rt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 성향 차이를 0으로 두면 두 방법이 모두 5% 근처다. 차이를 키우거나 사용자당 세션을 늘리면 순진한 방법의 거짓 양성이 크게 늘어나지만 델타 방법은 5% 근처에 머문다. 성향 차이 0.1은 같은 사용자의 두 세션 사이의 상관이 0.1이라는 뜻이다. 클릭 성향은 평균이 10%인 베타분포에서, 세션 수는 1에 감마–포아송 값을 더해 만든다. 이렇게 만든 가상의 사용자 20,000명에서 두 집단을 매번 무작위로 뽑는다. 참 효과는 늘 0이다.</div>
+    </div>
+    <h3>매출의 큰 값 몇 개를 어떻게 다룰까</h3>
+    <p>배정된 사용자당 매출은 대부분 0이고, 가끔 기관에서 주문한 수백만 원이 들어온다. 이런 값 몇 개에 따라 결과가 흔들린다. 정한 값보다 큰 값을 그 값으로 낮추는 것을 <span class="term">상한 처리</span><span class="en">(capping)</span>라고 한다. 표본의 백분위수를 경계로 양쪽이나 한쪽 끝의 값을 낮추거나 높이는 것은 <span class="term">윈저화</span><span class="en">(winsorization)</span>라고 한다. 방문자의 4%가 한 번씩 구매하고, 주문의 99%는 이 책의 기준 모형(중앙값 22,000원, 평균 28,000원)을, 1%는 중앙값 400,000원(로그의 표준편차 0.8)인 대량 주문 모형을 따른다고 두고 계산해 보자. 둘 다 로그정규분포다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>주문 금액의 상한</th><th>방문자당 평균 매출</th><th>표준편차</th><th>평균의 10% 차이를 찾을 집단당 표본</th></tr></thead>
+      <tbody>
+        <tr><td>상한 없음</td><td class="num">1,329원</td><td class="num">16,695원</td><td class="num">247,655명</td></tr>
+        <tr><td>300,000원</td><td class="num">1,213원</td><td class="num">8,803원</td><td class="num">82,732명</td></tr>
+        <tr><td>100,000원</td><td class="num">1,130원</td><td class="num">6,925원</td><td class="num">58,938명</td></tr>
+      </tbody>
+    </table></div>
+    <p>필요한 표본은 크게 줄지만 공짜가 아니다. 평균이 1,329원에서 1,130원으로 바뀐 것은 이제 <b>다른 양을 추정한다</b>는 뜻이다. 대량 주문에서 생긴 효과도 대부분 보이지 않는다. 실제 총매출을 결정해야 하는데 상한을 둔 매출만 보고하면 안 된다. 어떤 상한을 쓸지 과거 자료로 미리 정하고 두 집단에 똑같이 적용한다. 원래 매출의 추정값과 구간도 함께 보여 준다. 실험 결과를 보고 p값이 가장 작은 상한을 고르면 거짓 양성이 늘어난다(<a href="multiple.html">12장</a>).</p>
+<pre class="codebox"><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">from</span> scipy.stats <span class="k">import</span> norm
+
+<span class="c"># user: 배정된 사용자 한 명이 한 행. variant(0/1), pre_spend(실험 전), spend,</span>
+<span class="c">#       clicked_sessions, sessions(비율 지표에는 세션이 1개 이상인 사용자)</span>
+<span class="k">def</span> cuped(df, y, x):
+    theta = np.cov(df[x], df[y], ddof=<span class="n">1</span>)[<span class="n">0</span>, <span class="n">1</span>] / df[x].var(ddof=<span class="n">1</span>)   <span class="c"># 두 집단을 합쳐 추정</span>
+    <span class="k">return</span> df[y] - theta * (df[x] - df[x].mean())
+
+<span class="k">def</span> delta_ratio(df, num, den):
+    x, y = df[den], df[num]
+    ratio = y.sum() / x.sum()
+    var = (y - ratio * x).var(ddof=<span class="n">1</span>) / (<span class="n">len</span>(df) * x.mean() ** <span class="n">2</span>)
+    <span class="k">return</span> ratio, var
+
+user[<span class="s">"adj"</span>] = cuped(user, <span class="s">"spend"</span>, <span class="s">"pre_spend"</span>)      <span class="c"># 이후 adj를 18장처럼 사용자 단위로 비교</span>
+a, b = user[user.variant == <span class="n">0</span>], user[user.variant == <span class="n">1</span>]
+ra, va = delta_ratio(a, <span class="s">"clicked_sessions"</span>, <span class="s">"sessions"</span>)
+rb, vb = delta_ratio(b, <span class="s">"clicked_sessions"</span>, <span class="s">"sessions"</span>)
+diff, se = rb - ra, np.sqrt(va + vb)
+<span class="k">print</span>(diff, diff - <span class="n">1.96</span> * se, diff + <span class="n">1.96</span> * se, <span class="n">2</span> * norm.sf(abs(diff / se)))</pre>
+    <p>코드의 <code>(y - ratio * x)</code>는 괄호 안의 식을 풀어 쓴 것이다. 이 값의 분산은 \(s_Y^2 - 2\hat R s_{XY}+\hat R^2 s_X^2\)와 정확히 같다. 처치가 방문 횟수까지 바꾼다면, 세션 기준 클릭률은 ‘클릭하는 사람이 달라진 것’과 ‘세션 수가 달라진 것’을 함께 담는다. 사용자당 클릭 수와 사용자당 세션 수도 따로 본다.</p>
+  </section>
+
+  <section id="time">
+    <h2>처음 일주일이 앞으로도 이어질까</h2>
+    <p>추천 화면을 바꾸자 첫날에는 클릭률이 크게 올랐다. 사용자는 낯선 화면이 궁금해서 여기저기 눌러 본다. 익숙해지면 클릭은 다시 줄어든다. 이것이 <span class="term">새로움 효과</span><span class="en">(novelty effect)</span>다. 반대로 자주 쓰던 메뉴의 위치가 바뀌면 처음에는 헤매지만 점차 빨라진다. 새 방식을 배우면서 효과가 변하는 것을 <span class="term">숙련 효과</span><span class="en">(learning effect)</span>라고 하자.</p>
+    <figure class="diagram" id="fig-time">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:640px" role="img" aria-label="노출 후 날짜에 따라 줄어드는 새로움 효과와 커지는 숙련 효과">
+        <text x="218" y="28" text-anchor="middle" class="t" style="font-weight:700">새로움 효과: 처음에만 크다</text><text x="598" y="28" text-anchor="middle" class="t" style="font-weight:700">숙련 효과: 처음에는 나쁘다</text>
+        <path d="M50 44 V216 M430 44 V216" class="s-axis"/><path d="M50 170 H394 M430 170 H774" class="s-axis"/>
+        <g class="t-mono" text-anchor="end"><text x="44" y="174">0</text><text x="44" y="74">+1</text><text x="424" y="174">0</text><text x="424" y="74">+1</text></g>
+        <path d="M62.0,60.0 L74.0,79.9 L86.0,95.4 L98.0,107.5 L110.0,116.9 L122.0,124.2 L134.0,129.9 L146.0,134.4 L158.0,137.8 L170.0,140.5 L182.0,142.6 L194.0,144.2 L206.0,145.5 L218.0,146.5 L230.0,147.3 L242.0,147.9 L254.0,148.4 L266.0,148.7 L278.0,149.0 L290.0,149.2 L302.0,149.4 L314.0,149.5 L326.0,149.6 L338.0,149.7 L350.0,149.8 L362.0,149.8 L374.0,149.9 L386.0,149.9" fill="none" stroke="var(--c2)" stroke-width="3"/><path d="M442.0,200.0 L454.0,186.2 L466.0,174.5 L478.0,164.6 L490.0,156.2 L502.0,149.1 L514.0,143.1 L526.0,138.0 L538.0,133.7 L550.0,130.1 L562.0,127.0 L574.0,124.4 L586.0,122.2 L598.0,120.3 L610.0,118.7 L622.0,117.4 L634.0,116.3 L646.0,115.3 L658.0,114.5 L670.0,113.8 L682.0,113.2 L694.0,112.7 L706.0,112.3 L718.0,111.9 L730.0,111.6 L742.0,111.4 L754.0,111.2 L766.0,111.0" fill="none" stroke="var(--c2)" stroke-width="3"/>
+        <path d="M134 44 V216 M514 44 V216" class="s-line" stroke-dasharray="4 4"/>
+        <g text-anchor="middle" class="t-mono"><text x="62" y="234">1</text><text x="134" y="234">7</text><text x="218" y="234">14</text><text x="386" y="234">28</text><text x="442" y="234">1</text><text x="514" y="234">7</text><text x="598" y="234">14</text><text x="766" y="234">28</text></g>
+        <text x="218" y="260" text-anchor="middle" class="t-dim">사용자가 처음 노출된 뒤 지난 날</text><text x="598" y="260" text-anchor="middle" class="t-dim">사용자가 처음 노출된 뒤 지난 날</text>
+        <text x="142" y="62" class="t">첫 7일 평균 +0.68%p</text><text x="236" y="132" class="t">28일째 +0.20%p</text>
+        <text x="522" y="62" class="t">첫 7일 평균 +0.02%p</text><text x="620" y="100" class="t">28일째 +0.59%p</text>
+      </svg></div>
+      <figcaption><b>그림 19-4.</b> 가상의 효과 곡선(세로축: 처치가 만든 차이, %p). 첫 7일의 평균만 보면 왼쪽은 장기 효과를 크게 부풀리고, 오른쪽은 거의 놓친다.</figcaption>
+    </figure>
+    <p>이것을 확인할 때는 달력의 날짜보다 <b>처음 노출된 뒤 며칠이 지났는지</b>를 기준으로 처치와 대조의 차이를 그린다. 달력의 날짜별로 보면 첫날 들어온 사람과 열흘째 처음 들어온 사람이 섞인다. 그런데 이 방법에도 함정이 있다. 시간이 지나면 남은 사람의 구성이 달라진다.</p>
+    <p>예를 들어 단골에게는 언제나 +4%p의 효과가 있고, 가끔 오는 사람에게는 효과가 없다고 하자. 두 집단이 절반씩인 첫날의 평균 효과는 2.0%p다. 14일째 다시 온 사람의 80%가 단골이라면 평균 효과는 0.8 × 4 = 3.2%p가 된다. 누구의 효과도 변하지 않았지만 남은 사람이 바뀌어 ‘숙련 효과’처럼 보인다. 처치가 누가 남을지까지 바꾼다면 더 위험하다. 그 날짜에 온 사람끼리만 비교하는 것은 처치 후 행동으로 사람을 고르는 것이기 때문이다. 다음 방법을 함께 쓴다.</p>
+    <ul>
+      <li>처음 노출된 날이 같은 사람들로 묶고, <b>중간에 오지 않은 사람도 분모에 남긴다.</b> 이들의 구매나 방문은 0으로 센다. 기록이 빠진 것을 0으로 바꾸라는 뜻은 아니다.</li>
+      <li>모든 날짜를 관찰할 만큼 일찍 노출된 사용자들로 비교한다. 늦게 들어온 사용자까지 뒤쪽 날짜에 넣으면 구성이 달라진다.</li>
+      <li>처치 전부터 정해진 특성으로 나눠 본다. 장기 효과가 중요하다면 일부 사용자를 계속 대조군으로 남기거나, 실험을 더 길게 설계한다.</li>
+    </ul>
+    <p>날짜별 효과가 우연히 오르내리는 것과 진짜로 변하는 것을 구분하려면 날짜별 구간이 필요하다. 마지막 며칠이 좋아 보인다고 그 기간만 골라 보고하지 않는다.</p>
+  </section>
+
+  <section id="interference">
+    <h2>A의 선택이 B에게 닿을 때</h2>
+    <p>한정판 책이 지역별 매장에 열 권씩 있다. B 화면을 본 사용자의 구매가 늘면 책이 일찍 떨어져 A 화면을 본 사용자는 사고 싶어도 못 산다. A/B 테스트에서는 B가 크게 이긴다. 하지만 모든 사람에게 B 화면을 보여 줘도 지역마다 팔 수 있는 책은 여전히 열 권이다. 이긴 매출의 일부는 A에서 <b>옮겨 온 것</b>이다. 한 사람의 배정이 다른 사람의 결과에 영향을 주는 현상이 <span class="term">간섭</span><span class="en">(interference)</span>이다. <a href="causal.html">17장</a>에서 “서로 영향을 주지 않는다”고 한 약속, 즉 <span class="term">SUTVA</span><span class="en">(stable unit treatment value assumption)</span>의 한 부분이 깨진 것이다. SUTVA에는 처치가 모두에게 같은 처치를 뜻한다는 조건도 들어 있다.</p>
+    <p>친구 추천은 반대로 작용한다. B 사용자가 A 사용자에게 추천을 보내면 A의 구매도 늘어서 둘의 차이가 작아 보인다. 간섭이 있다고 항상 효과가 부풀지는 않는다. <b>무엇이 누구에게 전해지는지</b>에 따라 과대평가될 수도, 과소평가될 수도 있다.</p>
+    <figure class="diagram" id="fig-inter">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:680px" role="img" aria-label="사용자 배정, 지역별 배정, 시간별로 바꾸는 배정">
+        <g text-anchor="middle" class="t" style="font-weight:700"><text x="132" y="28">사용자마다 배정</text><text x="400" y="28">지역(군집)마다 배정</text><text x="668" y="28">시간대마다 교대</text></g>
+        <g class="f-elev" stroke="var(--border)"><rect x="32" y="48" width="200" height="66" rx="10"/><rect x="32" y="126" width="200" height="66" rx="10"/></g>
+        <g stroke="var(--border)"><rect x="300" y="48" width="200" height="66" rx="10" class="f-acc-soft"/><rect x="300" y="126" width="200" height="66" rx="10" class="f-acc2-soft"/></g>
+        <g text-anchor="end" class="t-dim"><text x="26" y="86">가</text><text x="26" y="164">나</text><text x="294" y="86">가</text><text x="294" y="164">나</text></g>
+        <g text-anchor="middle" class="t" style="font-weight:700"><text x="70" y="86" style="fill:var(--c1)">A</text><text x="111" y="86" style="fill:var(--c2)">B</text><text x="152" y="86" style="fill:var(--c2)">B</text><text x="193" y="86" style="fill:var(--c1)">A</text><text x="70" y="164" style="fill:var(--c2)">B</text><text x="111" y="164" style="fill:var(--c1)">A</text><text x="152" y="164" style="fill:var(--c1)">A</text><text x="193" y="164" style="fill:var(--c2)">B</text></g>
+        <g text-anchor="middle" class="t" style="font-weight:700"><text x="338" y="86">A</text><text x="379" y="86">A</text><text x="420" y="86">A</text><text x="461" y="86">A</text><text x="338" y="164">B</text><text x="379" y="164">B</text><text x="420" y="164">B</text><text x="461" y="164">B</text></g>
+        <g stroke="var(--border)"><rect x="568" y="48" width="46" height="66" rx="6" class="f-acc-soft"/><rect x="620" y="48" width="46" height="66" rx="6" class="f-acc2-soft"/><rect x="672" y="48" width="46" height="66" rx="6" class="f-acc2-soft"/><rect x="724" y="48" width="46" height="66" rx="6" class="f-acc-soft"/><rect x="568" y="126" width="46" height="66" rx="6" class="f-acc2-soft"/><rect x="620" y="126" width="46" height="66" rx="6" class="f-acc-soft"/><rect x="672" y="126" width="46" height="66" rx="6" class="f-acc2-soft"/><rect x="724" y="126" width="46" height="66" rx="6" class="f-acc-soft"/></g>
+        <g text-anchor="middle" class="t" style="font-weight:700"><text x="591" y="86">A</text><text x="643" y="86">B</text><text x="695" y="86">B</text><text x="747" y="86">A</text><text x="591" y="164">B</text><text x="643" y="164">A</text><text x="695" y="164">B</text><text x="747" y="164">A</text></g>
+        <g text-anchor="middle" class="t-dim"><text x="132" y="220">같은 재고를 A와 B가 나눈다</text><text x="400" y="220">지역 안에서는 같은 화면을 본다</text><text x="400" y="240">지역 사이로 퍼지면 여전히 치우친다</text><text x="668" y="220">시간의 순서를 무작위로 정한다</text><text x="668" y="240">앞 시간의 영향이 남을 수 있다</text></g>
+      </svg></div>
+      <figcaption><b>그림 19-5.</b> 간섭이 군집 안에서만 일어나면 군집 단위로 배정해 줄일 수 있다. 스위치백은 같은 장소에서 시간대를 나눠 A와 B를 바꾼다(가로 방향이 시간).</figcaption>
+    </figure>
+    <p><span class="term">군집 무작위 배정</span><span class="en">(cluster randomization)</span>은 서로 영향을 주는 사람들을 함께 묶어 배정한다. 이때 독립된 정보는 사람 수보다 <b>군집 수</b>에 크게 좌우되므로 분석도 군집 단위로 한다. <span class="term">스위치백 실험</span><span class="en">(switchback experiment)</span>은 한 장소의 여러 시간대를 무작위로 A와 B에 배정한다. 배달 배차처럼 같은 공급을 나눠 쓸 때 쓸 수 있다. 앞 시간대의 영향이 다음 시간대에 남으면 시간을 더 길게 나누거나, 전환 직후의 자료를 제외하는 규칙을 미리 정한다. 시간대끼리의 상관도 분석에 반영한다.</p>
+    <div class="sim" id="sim-inter">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>간섭은 효과를 어느 쪽으로 바꿀까</h3></div>
+      <div class="sim-view"><canvas id="cv-in"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>서로에게 전해지는 것</span><div class="seg" id="in-mode"><button data-value="stock" class="on">한정된 재고</button><button data-value="net">친구 추천</button></div></div>
+        <label class="ctrl"><span>지역마다 있는 책 <output id="in-s-out"></output></span><input type="range" id="in-s" min="4" max="30" value="10"></label>
+        <label class="ctrl"><span>모두 B일 때 추천으로 늘어나는 구매율 <output id="in-g-out"></output></span><input type="range" id="in-g" min="0" max="4" step="0.5" value="2"></label>
+        <div class="btn-row"><button class="btn primary" id="in-go">실험 60번 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">사용자마다 배정: 평균</span><span class="v" id="in-o1">—</span></div>
+        <div class="stat"><span class="k">지역마다 배정: 평균</span><span class="v" id="in-o2">—</span></div>
+        <div class="stat"><span class="k">참 효과(모두 B − 모두 A)</span><span class="v" id="in-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ‘한정된 재고’에서 책을 10권으로 두면 사용자 단위 실험은 평균 +2.4%p 안팎으로 추정하지만, 모두 B로 바꾼 실제 효과는 약 +0.9%p다. 재고를 30권으로 늘리면 둘 다 약 +3%p로 비슷해진다. ‘친구 추천’에서는 사용자 단위가 약 +3%p로 추정하지만 실제 효과는 +5%p다. 두 경우 모두 지역 단위로 배정하면 평균이 참값에 가까워진다. 지역은 100곳이고 지역마다 100명이 무작위 순서로 온다. 구매하려는 확률은 A 10%, B 13%다. 추천은 지역 안의 B 비율만큼 모든 사람의 구매 확률을 높인다. 지역끼리는 서로 영향을 주지 않는다고 두었다. 선택하지 않은 상황의 슬라이더는 결과에 쓰지 않는다.</div>
+    </div>
+    <h3>실험끼리도 영향을 줄 수 있다</h3>
+    <p>결제 버튼을 바꾸는 실험과 배송비를 보여 주는 실험을 동시에 하면 어떨까? 소금값이 다르면 배정은 독립적으로 섞인다(<a href="abtest.html">18장</a>). 하지만 버튼을 고정했을 때만 배송비 안내가 가려진다면, 버튼 효과는 배송비 안내에 따라 달라진다. 이것이 두 처치의 <span class="term">상호작용</span><span class="en">(interaction)</span>이다. 각 실험에서 평균 효과를 구하면 ‘지금처럼 다른 실험이 절반씩 섞인 상태’에서의 효과가 나온다. 두 변경을 모두 출시했을 때의 효과라는 보장은 없다. 겹칠 위험이 큰 변경은 동시에 하지 않거나, 네 조합을 모두 배정하고 상호작용을 미리 정해 추정한다. 작은 상호작용까지 찾으려면 표본이 아주 많이 필요하다. 검정이 유의하지 않았다고 상호작용이 없다고 증명된 것은 아니다.</p>
+  </section>
+
+  <section id="bandit">
+    <h2>배우면서 좋은 안에 더 보내기: 밴딧</h2>
+    <p>설날 행사 문구 세 개 중 하나를 골라야 한다. 행사는 사흘이면 끝나므로 2주 동안 실험하고 배운 것을 적용할 기회가 없다. 결과가 나올 때마다 좋아 보이는 문구에 방문자를 더 많이 보내면 어떨까? 아직 모르는 안을 시험하는 것(탐색)과 지금 좋아 보이는 안을 쓰는 것(활용) 사이의 균형을 찾는 문제가 <span class="term">멀티암드 밴딧</span><span class="en">(multi-armed bandit)</span>이다.</p>
+    <p>그중 <span class="term">톰슨 샘플링</span><span class="en">(Thompson sampling)</span>은 톰슨<span class="en">(William R. Thompson)</span>이 1933년에 발표한 생각에서 시작했다. 문구마다 ‘구매율이 얼마일까’에 대한 확률분포를 둔다. 방문자가 올 때마다 각 분포에서 값을 하나씩 뽑아 가장 큰 문구를 보여 주고, 결과로 분포를 고친다. 처음에는 분포가 넓어 여러 문구를 골고루 시험하고, 자료가 쌓이면 좋은 문구가 점점 더 자주 뽑힌다. 이 분포를 사전분포와 자료로 고치는 원리는 <a href="bayes.html">20장</a>에서 배운다.</p>
+    <p>가장 좋은 문구를 항상 보여 주지 못해 놓친 성과를 <span class="term">후회</span><span class="en">(regret)</span>라고 한다. 밴딧은 보통 균등하게 배정하는 실험보다 실험 중의 후회를 줄인다. 그러나 <b>배정 자체가 지금까지의 결과에 따라 달라진다.</b> 우연히 초반에 결과가 나빴던 문구는 덜 보여 주므로, 나중에 평균을 회복할 기회도 적다. 그래서 끝난 뒤 문구별 단순 평균은 낮은 쪽으로 치우칠 수 있다. 표본 크기를 미리 정했다고 가정하는 일반적인 p값과 신뢰구간도 오류율을 보장하지 않는다. 적응형 배정에 맞는 추론 방법을 쓰거나, 나중에 분석할 수 있도록 각 안을 보여 준 <b>확률을 기록하고</b> 최소한의 무작위 탐색을 남긴다. 기록한 확률로 가중하면 단순 평균의 치우침을 바로잡을 수 있지만, 확률이 아주 작으면 크게 흔들린다.</p>
+    <div class="sim" id="sim-bandit">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>톰슨 샘플링과 균등 배정</h3></div>
+      <div class="sim-view"><canvas id="cv-bd"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>문구 1(10%)</span><span><i style="background:var(--c2)"></i>문구 2(11%)</span><span><i style="background:var(--c3)"></i>문구 3(바꿀 수 있음)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>문구 3의 구매율 <output id="bd-p-out"></output></span><input type="range" id="bd-p" min="8" max="18" step="0.5" value="14"></label>
+        <label class="ctrl"><span>방문자 <output id="bd-t-out"></output></span><input type="range" id="bd-t" min="1000" max="10000" step="1000" value="6000"></label>
+        <div class="btn-row"><button class="btn primary" id="bd-go">새 실험 보기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">반복한 실험(최대 200번)</span><span class="v" id="bd-o0">—</span></div>
+        <div class="stat"><span class="k">놓친 구매: 톰슨</span><span class="v" id="bd-o1">—</span></div>
+        <div class="stat"><span class="k">놓친 구매: 균등 배정</span><span class="v" id="bd-o2">—</span></div>
+        <div class="stat"><span class="k">문구 1의 관측 구매율 평균(톰슨 / 균등)</span><span class="v" id="bd-o3" style="font-size:16px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 그림은 실험 한 번에서 방문자를 어떻게 나눴는지, 아래 숫자는 같은 조건의 실험을 반복한 평균이다. 처음 설정에서 톰슨은 균등 배정보다 훨씬 적게 놓친다(35건 안팎 대 140건). 그런데 참 구매율이 10%인 문구 1의 관측 구매율은 톰슨에서 평균 9% 근처로 낮고, 균등 배정에서는 10%다. 문구 3을 10.5%로 내리면 세 문구가 비슷해서 톰슨의 장점도 작아진다. 모든 문구의 사전분포는 균등분포 Beta(1, 1)이고, 구매 결과는 바로 알 수 있으며 시간에 따라 변하지 않는다고 두었다. 놓친 구매는 ‘매번 가장 좋은 문구를 보여 줬을 때’와의 기대 구매 차이다.</div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>상황</th><th>알맞은 방법</th><th>이유</th></tr></thead>
+      <tbody>
+        <tr><td>결제 화면을 앞으로 1년 동안 쓸지 정한다</td><td>고정 배정 A/B 테스트</td><td>효과의 크기와 가드레일을 정확히 알아야 한다</td></tr>
+        <tr><td>행사 문구가 많고, 수명이 짧고, 결과가 바로 나온다</td><td>밴딧을 검토</td><td>실험 중에 얻는 성과가 중요하다</td></tr>
+        <tr><td>재구매처럼 결과가 30일 뒤에 나온다</td><td>단순한 밴딧은 피한다</td><td>결과를 알기 전에 이미 대부분 배정한다</td></tr>
+        <tr><td>주말과 평일의 최적안이 다르다</td><td>시간과 특성을 고려한 설계</td><td>예전 결과만 믿는 밴딧은 변화를 늦게 따라간다</td></tr>
+      </tbody>
+    </table></div>
+    <p>개인마다 잘 맞는 문구가 다를 때 쓰는 문맥 밴딧<span class="en">(contextual bandit)</span>도 있다. 이때는 개인정보, 특정 집단에 대한 차별, 모형의 오류를 더 주의해서 살펴야 한다.</p>
+  </section>
+
+  <section id="doubt">
+    <h2>너무 좋은 결과를 먼저 의심한다</h2>
+    <p>결제 버튼의 색을 바꿨더니 구매율이 60% 올랐다. 축하하기 전에 기록부터 확인해야 한다. “흥미롭거나 유별나 보이는 숫자는 대개 틀린 것”이라는 말이 <span class="term">트와이먼의 법칙</span><span class="en">(Twyman’s law)</span>으로 널리 알려져 있다. 물론 자연의 법칙은 아니고, 큰 효과가 항상 틀렸다는 뜻도 아니다. 비슷한 변경에서 좀처럼 보지 못한 효과일수록 배정, 기록, 단위, 중복을 <b>먼저</b> 확인하라는 실무의 교훈이다. 나쁜 결과에만 버그를 찾고 좋은 결과는 그냥 통과시키는 것도 편향이다. 예상과 다른 결과는 방향에 상관없이 같은 순서로 점검한다.</p>
+    <p>유의한 결과만 골라 모으면 효과도 부풀어 보인다. 작은 실험에서는 추정값이 우연히 크게 나와야 유의해지므로, 통과한 실험의 평균 효과가 참 효과보다 커지는 경향이 있다. <a href="power.html">10장</a>에서 본 <b>승자의 저주</b>다. 그래서 “올해 이긴 실험들의 효과를 모두 더하면 매출이 40% 올라야 하는데 실제로는 5%만 올랐다”라는 일이 생긴다. 실험에 들어간 기간이 겹치고, 효과가 줄어들고, 실험끼리 상호작용하는 것도 이유가 된다. 중요한 결과는 다시 실험해 확인하고, 출시한 뒤에도 일부를 대조군으로 남겨 여러 변경을 합친 효과를 본다. 다만 이익이 분명한 변경을 일부 고객에게 오래 막아도 되는지도 함께 따져야 한다.</p>
+    <ol class="steps-box">
+      <li><b>설계를 확인한다.</b> 주 지표, 기간, 중간 판정 규칙, 공변량, 상한, 트리거 조건을 결과를 보기 전에 정했는가?</li>
+      <li><b>배정과 기록을 확인한다.</b> SRM이 있거나, 같은 사용자가 양쪽에 배정되거나, 한쪽의 기록만 빠지지 않았는가?</li>
+      <li><b>오류율을 확인한다.</b> 고정 기간 검정인데 결과를 보고 일찍 멈추거나 늘리지 않았는가? 순차 검정이라면 정한 정보량과 경계를 썼는가?</li>
+      <li><b>독립된 단위를 확인한다.</b> 배정 단위가 사용자인데 클릭이나 세션을 독립된 관측으로 세지 않았는가? 군집으로 배정했다면 군집 사이의 변동을 반영했는가?</li>
+      <li><b>추정 대상을 확인한다.</b> 상한을 씌우거나, 일부 사용자만 고르거나, 남은 사람만 분석해서 ‘누구의 무엇’인지 바뀌지 않았는가?</li>
+      <li><b>시간과 간섭을 확인한다.</b> 처음 노출된 뒤 효과가 변했는가? 재고, 친구, 광고 예산, 다른 실험을 통해 영향이 넘어가지 않았는가?</li>
+      <li><b>크기를 의심한다.</b> 과거의 비슷한 변경보다 훨씬 크다면 원자료와 계산을 다시 확인한다. 일찍 멈추거나 유의한 것만 고른 추정값은 부풀었을 수 있다.</li>
+      <li><b>다시 확인한다.</b> 중요한 결정이라면 새로운 자료로 재현하고, 실패한 실험과 변경 이력도 함께 남긴다.</li>
+    </ol>
+    <p>이 장의 도구를 한꺼번에 모두 쓸 필요는 없다. 여러 도구를 쓸수록 확인할 가정도 늘어난다. 가장 중요한 질문은 언제나 같다. <b>이 설계가 실제로 무엇을 추정하고 있는가?</b></p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>유의해질 때까지 확인하다 멈추면 1종 오류가 커진다. 같은 간격으로 5번, 14번, 28번 검정하면 약 <b>14.2%, 22.0%, 27.5%</b>다.</li>
+    <li>중간에 판정하려면 <b>포콕, 오브라이언–플레밍, 알파 소비</b> 같은 순차 경계를 미리 정한다. 일찍 멈춘 추정값도 보정한다.</li>
+    <li><b>언제 봐도 유효한 추론</b>은 자유롭게 멈출 수 있지만, 더 넓은 구간이나 더 많은 표본이 필요하다.</li>
+    <li><b>CUPED</b>는 처치 전 값과의 상관을 이용해 분산을 약 (1 − ρ²)배로 줄인다. 처치의 영향을 받은 값은 공변량으로 쓰지 않는다.</li>
+    <li>사용자를 배정하고 세션 비율을 비교한다면 <b>델타 방법이나 사용자 단위 부트스트랩</b>으로 의존성을 반영한다.</li>
+    <li>매출에 <b>상한</b>을 씌우면 추정하는 대상도 바뀐다. 규칙을 미리 정하고 원래 매출과 함께 보고한다.</li>
+    <li>노출 후 날짜별 효과에서는 <b>남은 사람의 구성</b>도 확인한다. 재고나 친구를 통한 <b>간섭</b>은 효과를 부풀리거나 줄일 수 있다.</li>
+    <li><b>밴딧</b>은 실험 중의 후회를 줄일 수 있지만, 적응형 배정 뒤의 단순 평균과 일반 검정은 치우치거나 보장을 잃을 수 있다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>팀이 고정 기간 14일짜리 실험을 매일 확인하면서, 오류가 급증하면 안전을 위해 중단하기로 미리 정했다. 구매 효과의 p값은 14일째에 한 번만 계산한다. 이 계획에 대한 알맞은 평가는?</p><div class="opts">
+      <button class="opt">대시보드를 매일 열었으므로 구매 효과의 1종 오류율은 22%다</button><button class="opt">매일 확인했으므로 포콕 경계를 써야만 한다</button><button class="opt" data-correct>구매 결과에 따라 멈추지 않으므로 엿보기로 판정하는 것은 아니다</button><button class="opt">안전 중단을 허용하면 모든 p값이 무효가 된다</button>
+    </div><div class="quiz-exp">거짓 양성은 본다는 사실이 아니라 구매 효과가 유의해질 때 멈추는 규칙 때문에 늘어난다. 구매 효과의 판정은 14일째에 한 번만 하므로 매일 확인한다고 22%가 되지 않는다. 다만 안전 문제로 멈췄다면 구매 효과를 14일짜리 고정 기간 실험의 결과처럼 보고하면 안 되고, 중단 이유를 밝혀야 한다.</div></div>
+    <div class="quiz-q"><p>CUPED로 사용자당 구매액을 조정하려고 한다. 공변량으로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt" data-correct>배정되기 전 4주 동안의 사용자당 구매액</button><button class="opt">배정된 첫날의 사용자당 구매액</button><button class="opt">실험이 끝난 뒤 4주 동안의 사용자당 구매액</button><button class="opt">새 화면의 버튼을 누른 횟수</button>
+    </div><div class="quiz-exp">배정 전 구매액은 처치의 영향을 받을 수 없고, 실험 중 구매액과 관련이 있을 가능성이 크다. 나머지는 처치가 바꿀 수 있는 값이어서 공변량으로 쓰면 효과의 일부를 빼거나 비교를 치우치게 할 수 있다.</div></div>
+    <div class="quiz-q"><p>사용자 단위로 화면을 배정하고 ‘전체 클릭한 세션 ÷ 전체 세션’을 비교했다. 사용자당 세션은 평균 15개다. 표준오차를 구하는 방법으로 알맞은 것은?</p><div class="opts">
+      <button class="opt">모든 세션을 섞어 세션 단위로 부트스트랩한다</button><button class="opt">세션 수를 표본 크기로 넣어 두 비율 검정을 한다</button><button class="opt">클릭하지 않은 사용자를 빼고 표준오차를 계산한다</button><button class="opt" data-correct>사용자 단위의 분자와 분모로 델타 방법을 쓴다</button>
+    </div><div class="quiz-exp">같은 사용자의 세션은 서로 의존할 수 있으므로 무작위로 배정한 사용자를 기준으로 변동을 구한다. 부트스트랩을 쓴다면 사용자를 뽑고 그 사용자의 모든 세션을 가져와야 한다. 세션을 독립된 것으로 세면 표준오차가 작아지고, 클릭하지 않은 사용자를 빼면 추정 대상이 바뀐다.</div></div>
+    <div class="quiz-q"><p>메뉴 위치를 바꾼 실험에서 ‘노출 후 10일째 방문한 사용자’만 비교했더니, 첫날보다 효과가 커 보였다. 가장 알맞은 해석은?</p><div class="opts">
+      <button class="opt">모든 사용자의 효과가 반드시 커졌다</button><button class="opt" data-correct>숙련 효과일 수도 있고, 남아 있는 사용자의 구성이 바뀐 것일 수도 있다</button><button class="opt">새로움 효과이므로 앞으로도 효과가 계속 커진다</button><button class="opt">방문하지 않은 사용자를 제외했으므로 편향이 없다</button>
+    </div><div class="quiz-exp">효과가 큰 사용자가 더 많이 남으면 각 사용자의 효과는 그대로여도 평균 효과가 커질 수 있다. 처치가 재방문에 영향을 주면 두 집단에서 남은 사람들의 종류도 달라질 수 있다. 처음 노출된 사용자 전체를 분모로 두고 일찍 노출된 집단을 따라가야 한다.</div></div>
+    <div class="quiz-q"><p>한정된 좌석을 파는 서비스에서 사용자를 반씩 나눠 새 화면을 실험했다. 새 화면을 본 사람이 좌석을 먼저 샀고, 나머지는 매진 때문에 사지 못했다. 이 실험의 구매 효과는 전체에 새 화면을 적용했을 때와 비교해 어떻게 나올 가능성이 클까?</p><div class="opts">
+      <button class="opt">효과가 0으로 나온다</button><button class="opt">효과가 실제보다 작게 나온다</button><button class="opt" data-correct>효과가 실제보다 크게 나온다</button><button class="opt">좌석 수와 관계없이 항상 같게 나온다</button>
+    </div><div class="quiz-exp">새 화면을 본 사람이 산 좌석의 일부는 다른 사람이 살 좌석을 빼앗은 것이다. 이 이동도 두 집단의 구매 차이로 세기 때문에 전체 적용 효과를 과대평가한다. 좌석을 공유하는 지역이나 시간대를 함께 묶어 배정하는 설계를 검토한다.</div></div>
+    <div class="quiz-q"><p>앞으로 1년 동안 쓸 결제 화면의 정확한 효과 크기와 안전성을 알고 싶다. 결과는 한 달 뒤에 완성된다. 가장 알맞은 선택은?</p><div class="opts">
+      <button class="opt" data-correct>비율을 고정하고 필요한 기간을 채우는 무작위 실험</button><button class="opt">후회를 줄이려고 결과를 기다리지 않는 톰슨 샘플링</button><button class="opt">p&lt;0.05가 되면 언제든 멈추는 고정 기간 검정</button><button class="opt">밴딧을 끝낸 뒤 일반 신뢰구간으로 효과를 보고</button>
+    </div><div class="quiz-exp">결과가 늦게 나오므로 톰슨 샘플링은 피드백을 받기 전에 대부분 배정해야 한다. 장기 사용을 결정하려면 효과와 가드레일을 정확히 추정해야 하므로 고정 배정 실험이 알맞다. 유의할 때 멈추거나 적응형 배정 뒤에 일반 구간을 쓰면 오류율을 보장할 수 없다.</div></div>
+    <div class="quiz-q"><p>버튼 문구 하나를 바꾸고 하루 만에 구매율이 80% 올랐다. 과거의 비슷한 변경은 모두 ±2% 안이었다. 먼저 할 일은?</p><div class="opts">
+      <button class="opt">효과가 크므로 실험을 끝내고 바로 출시한다</button><button class="opt">큰 효과는 모두 거짓이므로 결과를 지운다</button><button class="opt">평균 대신 p값이 가장 작은 지표를 보고한다</button><button class="opt" data-correct>SRM, 구매 중복, 기록 방식부터 점검한다</button>
+    </div><div class="quiz-exp">비슷한 변경에서 본 적 없는 큰 결과라면 오류를 의심해야 하지만, 크다는 이유만으로 거짓이라고 확정할 수는 없다. 배정과 원자료를 점검한 뒤 남은 기간을 채우고, 필요하면 다시 실험한다.</div></div>
+  </div></section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const S = Stats, sub = (v, u) => v + "<small>" + u + "</small>", pp = (v, d = 2) => (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(d);
+  const DRIFT = S.norm.inv(0.975) + S.norm.inv(0.8); // 참 효과가 MDE와 같을 때 마지막 z의 평균
+
+  /* 같은 간격으로 확인할 때 k번째에 처음으로 |z| 경계를 넘을 확률(암미티지 등의 재귀 적분, 심프슨 공식) */
+  function crossProb(bounds, drift, G = 160) {
+    const K = bounds.length, th = drift / Math.sqrt(K), out = [];
+    let xs = [], f = [];
+    for (let k = 1; k <= K; k++) {
+      const b = bounds[k - 1] * Math.sqrt(k), h = (2 * b) / G, nx = [], nf = [];
+      let cross = 0;
+      for (let j = 0; j <= G; j++) nx.push(-b + j * h);
+      if (k === 1) { cross = Stats.norm.sf(b - th) + Stats.norm.cdf(-b - th); nx.forEach((x) => nf.push(Stats.norm.pdf(x - th))); }
+      else {
+        for (let i = 0; i < xs.length; i++) cross += f[i] * (Stats.norm.sf(b - xs[i] - th) + Stats.norm.cdf(-b - xs[i] - th));
+        nx.forEach((x) => { let s = 0; for (let i = 0; i < xs.length; i++) { const d = x - xs[i] - th; s += f[i] * Math.exp(-0.5 * d * d); } nf.push(s / Math.sqrt(2 * Math.PI)); });
+      }
+      out.push(cross);
+      for (let j = 0; j <= G; j++) nf[j] *= (h / 3) * (j === 0 || j === G ? 1 : j % 2 ? 4 : 2);
+      xs = nx; f = nf;
+    }
+    return out;
+  }
+  function seqBounds(rule, K) {
+    return Stats.range(K, (i) => {
+      const t = (i + 1) / K, r = 8;
+      if (rule === "fixed") return i === K - 1 ? Stats.norm.inv(0.975) : 12;
+      if (rule === "naive") return Stats.norm.inv(0.975);
+      if (rule === "pocock") return 2.413;
+      if (rule === "obf") return 2.04 / Math.sqrt(t);
+      return Math.sqrt(((2 * (1 + t * r)) / (t * r)) * (Math.log(1 / 0.05) + 0.5 * Math.log(1 + t * r)));
+    });
+  }
+
+  /* 엿보기: 실제로 구매자를 뽑아 누적 자료로 검정 */
+  function peekSim(K, eff, reps, r) {
+    const N = 39473, pa = 0.04, pb = 0.04 + 0.004 * eff, out = [];
+    for (let q = 0; q < reps; q++) {
+      let na = 0, xa = 0, xb = 0, first = -1, at = 0; const z = [];
+      for (let k = 1; k <= K; k++) {
+        const m = Math.round((N * k) / K) - na; na += m; xa += r.binom(m, pa); xb += r.binom(m, pb);
+        const t = Stats.propTest(xa, na, xb, na); z.push(t.z);
+        if (first < 0 && t.p < 0.05) { first = k; at = t.diff; }
+      }
+      out.push({ z, first, at, last: Math.abs(z[K - 1]) > Stats.norm.inv(0.975) });
+    }
+    return out;
+  }
+  {
+    let rng = S.rng(9), res = [], v1 = null, v2 = null;
+    const more = (n) => { res = res.concat(peekSim(k(), e() / 100, n, rng)); if (v1) v1.redraw(); if (v2) v2.redraw(); };
+    const reset = () => { res = []; more(k() > 14 ? 500 : 1000); };
+    const k = ST.range("pk-k", (v) => v + "번", reset), e = ST.range("pk-e", (v) => (v ? v + "% (+" + (v * 0.004).toFixed(2) + "%p)" : "0"), reset);
+    document.getElementById("pk-go").onclick = () => more(500);
+    document.getElementById("pk-reset").onclick = () => { rng = S.rng(9); reset(); };
+    reset();
+    v1 = ST.canvas("#cv-pk", (ctx) => {
+      const P = ST.palette(), K = k(), ch = ST.chart(ctx, null, { x: [0, K * 1.14], y: [-4.5, 4.5], xLabel: "확인한 횟수", yLabel: "누적 자료의 z값", xTicks: S.range(K + 1).filter((i) => i % Math.ceil(K / 7) === 0), hlines: [{ y: 1.96, color: P.bad }, { y: -1.96, color: P.bad }, { y: 0, color: P.axis, dash: [] }] });
+      [["+1.96", 1.96, -10], ["−1.96", -1.96, 12]].forEach(([t, y, dy]) => ST.text(ctx, t, ch.box.x + ch.box.w - 4, ch.Y(y) + dy, { align: "right", size: 12, bold: true }));
+      ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip();
+      const show = res.slice(0, 40); [false, true].forEach((hit) => show.filter((o) => o.first > 0 === hit).forEach((o) => {
+        ctx.strokeStyle = hit ? P.c3 : P.faint; ctx.globalAlpha = hit ? 0.8 : 0.5; ctx.lineWidth = hit ? 1.6 : 1; ctx.beginPath(); ctx.moveTo(ch.X(0), ch.Y(0));
+        o.z.forEach((z, i) => ctx.lineTo(ch.X(i + 1), ch.Y(z))); ctx.stroke();
+        if (hit) { ctx.globalAlpha = 1; ctx.fillStyle = P.c3; ctx.beginPath(); ctx.arc(ch.X(o.first), ch.Y(o.z[o.first - 1]), 4, 0, 7); ctx.fill(); }
+      }));
+      ctx.restore();
+      const n = res.length, hits = res.filter((o) => o.first > 0);
+      ST.stat("pk-o1", sub(ST.num(n), "번")); ST.stat("pk-o2", ST.pct(hits.length / n)); ST.stat("pk-o3", ST.pct(res.filter((o) => o.last).length / n)); ST.stat("pk-o4", hits.length ? sub(S.mean(hits.map((o) => Math.abs(o.at) * 100)).toFixed(2), "%p") : "—");
+    }, { aspect: 0.4, minHeight: 250, maxHeight: 330 });
+    v2 = ST.canvas("#cv-pk2", (ctx) => {
+      const P = ST.palette(), K = k(), cum = (a) => { let s = 0; return a.map((v, i) => [i + 1, (s += v)]); };
+      const sim = cum(S.range(K, (i) => res.filter((o) => o.first === i + 1).length / res.length)), th = cum(crossProb(S.range(K, () => S.norm.inv(0.975)), (DRIFT * e()) / 100)), top = Math.max(0.3, th[K - 1][1] * 1.15, sim[K - 1][1] * 1.15);
+      ST.chart(ctx, null, { x: [0, K + 0.4], y: [0, Math.min(1.02, top)], xLabel: "확인한 횟수 · 점: 실험한 결과, 선: 계산값", yLabel: "유의한 적 있음", yFmt: (v) => ST.pct(v, 0), xTicks: S.range(K + 1).filter((i) => i % Math.ceil(K / 7) === 0), series: [{ data: th, color: P.text }], hlines: [{ y: 0.05, color: P.bad, label: "5%" }], points: sim.map(([x, y]) => ({ x, y, color: P.c3, r: 4 })) });
+    }, { height: 200 });
+  }
+
+  /* 순차 검정의 경계 */
+  {
+    let seed = 4, view = null;
+    const RULES = [["fixed", "고정 기간"], ["naive", "매번 1.96 (✕)"], ["pocock", "포콕"], ["obf", "오브라이언–플레밍"], ["always", "언제 봐도 유효한 경계"]];
+    const draw = () => {
+      const d = (DRIFT * e()) / 100;
+      document.getElementById("sq-rows").innerHTML = RULES.map(([id, name]) => { const c = crossProb(seqBounds(id, 5), d), p = S.sum(c), en = S.sum(c.map((v, i) => (v * (i + 1)) / 5)) + 1 - p; return `<tr><td>${name}</td><td class="num">${ST.pct(p)}</td><td class="num">${ST.pct(id === "fixed" ? 1 : en, 0)}</td></tr>`; }).join("");
+      if (view) view.redraw();
+    };
+    const e = ST.range("sq-e", (v) => v + "%", draw);
+    document.getElementById("sq-go").onclick = () => { seed++; draw(); };
+    draw();
+    view = ST.canvas("#cv-sq", (ctx) => {
+      const P = ST.palette(), r = S.rng(seed), d = (DRIFT * e()) / 100 / Math.sqrt(5); let s = 0;
+      const path = S.range(5, (i) => { s += r.n(d, 1); return [(i + 1) * 20, s / Math.sqrt(i + 1)]; });
+      const series = [["naive", P.bad, [6, 5]], ["pocock", P.c1, []], ["obf", P.c2, []], ["always", P.c4, [2, 3]]];
+      const lines = []; series.forEach(([id, color, dash]) => { const b = seqBounds(id, 5); [1, -1].forEach((sg) => lines.push({ data: b.map((v, i) => [(i + 1) * 20, v * sg]), color, dash, width: 2.2 })); });
+      ST.chart(ctx, null, { x: [10, 104], y: [-5.2, 5.2], xLabel: "모인 자료(계획한 표본 대비, %)", yLabel: "z값", xTicks: [20, 40, 60, 80, 100], series: lines.concat([{ data: path, color: P.text, width: 3 }]), points: path.map(([x, y]) => ({ x, y, color: P.text, r: 5 })), hlines: [{ y: 0, color: P.axis, dash: [] }] });
+    }, { aspect: 0.48, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* CUPED */
+  function cupedSim(rho, tau, kind, n, reps, seed) {
+    const r = Stats.rng(seed), raw = [], adj = [], c = Math.sqrt(1 - rho * rho);
+    for (let q = 0; q < reps; q++) {
+      const X = [], Y = [], mx = [0, 0], my = [0, 0];
+      for (let g = 0; g < 2; g++) for (let i = 0; i < n; i++) { const x0 = r.n(), y = rho * x0 + c * r.n() + tau * g, x = x0 + (kind === "during" ? tau * g : 0); X.push(x); Y.push(y); mx[g] += x / n; my[g] += y / n; }
+      const theta = Stats.cov(X, Y) / Stats.variance(X);
+      raw.push(my[1] - my[0]); adj.push(my[1] - my[0] - theta * (mx[1] - mx[0]));
+    }
+    return { raw, adj };
+  }
+  {
+    let seed = 2, res = null, view = null;
+    const run = () => { res = cupedSim(rho(), tau(), kind(), 200, 500, seed); if (view) view.redraw(); };
+    const rho = ST.range("cu-r", (v) => v.toFixed(2), () => run()), tau = ST.range("cu-t", (v) => v.toFixed(2), () => run()), kind = ST.seg("cu-k", () => run());
+    document.getElementById("cu-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-cu", (ctx, w, h) => {
+      const P = ST.palette(), lo = -0.4, hi = 0.8, bins = 48, a = S.histogram(res.raw, { min: lo, max: hi, bins }), b = S.histogram(res.adj, { min: lo, max: hi, bins }), top = Math.max(...a.map((v) => v.n), ...b.map((v) => v.n)) * 1.15, hh = (h - 86) / 2;
+      [[a, P.c1, "조정하지 않음", S.mean(res.raw), 0], [b, P.c2, "CUPED", S.mean(res.adj), 1]].forEach(([hist, color, name, m, i]) => {
+        const ch = ST.chart(ctx, { x: 58, y: 14 + i * (hh + 26), w: w - 76, h: hh }, { x: [lo, hi], y: [0, top], yTicks: [0, Math.round(top / 2)], xTicks: i ? [-0.4, -0.2, 0, 0.2, 0.4, 0.6, 0.8] : [], yLabel: "횟수", xLabel: i ? "처치 효과 추정값(세로선: 참 효과, 점선: 추정값의 평균)" : "" });
+        ST.bars(ctx, ch, hist.map((v) => [v.x0, v.x1, v.n]), { color });
+        [[tau(), P.c3, []], [m, P.text, [5, 4]]].forEach(([x, c, dash]) => { ctx.strokeStyle = c; ctx.lineWidth = 2.2; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(ch.X(x), ch.box.y); ctx.lineTo(ch.X(x), ch.box.y + hh); ctx.stroke(); ctx.setLineDash([]); });
+        ST.text(ctx, name, ch.box.x + 8, ch.box.y + 10, { size: 12, bold: true });
+      });
+      ST.stat("cu-o1", S.mean(res.raw).toFixed(3)); ST.stat("cu-o2", S.mean(res.adj).toFixed(3)); ST.stat("cu-o3", ST.pct(1 - S.variance(res.adj) / S.variance(res.raw))); ST.stat("cu-o4", ST.pct(rho() ** 2));
+    }, { height: 380 });
+  }
+
+  /* 비율 지표 */
+  function makeUsers(n, het, mean, seed) {
+    const r = Stats.rng(seed), s = het > 0 ? 1 / het - 1 : 0;
+    return Stats.range(n, () => { const m = 1 + (mean > 1 ? r.pois(r.gamma(1, mean - 1)) : 0), p = het > 0 ? r.beta(0.1 * s, 0.9 * s) : 0.1; return [m, r.binom(m, p)]; });
+  }
+  function ratioTest(A, B) {
+    const one = (d) => { let x = 0, y = 0, v = 0; for (const u of d) { x += u[0]; y += u[1]; } const R = y / x, n = d.length; for (const u of d) v += (u[1] - R * u[0]) ** 2; return { x, y, R, v: v / (n - 1) / n / ((x / n) * (x / n)) }; };
+    const a = one(A), b = one(B), pool = (a.y + b.y) / (a.x + b.x), p = (se) => (se > 0 ? 2 * Stats.norm.sf(Math.abs(b.R - a.R) / se) : 1);
+    return { naive: p(Math.sqrt(pool * (1 - pool) * (1 / a.x + 1 / b.x))), delta: p(Math.sqrt(a.v + b.v)), sessions: a.x, diff: b.R - a.R, va: a.v };
+  }
+  {
+    let seed = 3, res = [], view = null; const N = 20000;
+    const run = () => { const pool = makeUsers(N, het(), m(), 50 + seed), r = S.rng(seed); res = S.range(500, () => { const A = [], B = []; for (let i = 0; i < n(); i++) { A.push(pool[r.int(N)]); B.push(pool[r.int(N)]); } return ratioTest(A, B); }); if (view) view.redraw(); };
+    const het = ST.range("rt-h", (v) => v.toFixed(2), () => run()), m = ST.range("rt-m", (v) => v + "번", () => run()), n = ST.range("rt-n", (v) => ST.num(v) + "명", () => run());
+    document.getElementById("rt-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-rt", (ctx, w, h) => {
+      const P = ST.palette(), a = S.histogram(res.map((o) => o.naive), { min: 0, max: 1, bins: 20 }), b = S.histogram(res.map((o) => o.delta), { min: 0, max: 1, bins: 20 }), top = Math.max(60, ...a.map((v) => v.n), ...b.map((v) => v.n)) * 1.12;
+      const ch = ST.chart(ctx, null, { x: [0, 1], y: [0, top], xLabel: "A/A 테스트의 p값(칸 너비 0.05)", yLabel: "실험 수", hlines: [{ y: 25, color: P.text }] });
+      ST.bars(ctx, ch, a.map((v) => [v.x0, (v.x0 + v.x1) / 2, v.n]), { color: P.bad, gap: 0 }); ST.bars(ctx, ch, b.map((v) => [(v.x0 + v.x1) / 2, v.x1, v.n]), { color: P.ok, gap: 0 });
+      ST.text(ctx, w < 480 ? "점선: 기대 25번" : "점선: p값이 고르게 퍼질 때 칸마다 25번", ch.box.x + ch.box.w - 4, ch.box.y + 10, { align: "right", size: 12, color: P.dim });
+      const f = (k) => ST.pct(res.filter((o) => o[k] < 0.05).length / res.length);
+      ST.stat("rt-o1", f("naive")); ST.stat("rt-o2", f("delta")); ST.stat("rt-o3", sub(ST.num(S.mean(res.map((o) => o.sessions))), "개"));
+    }, { aspect: 0.4, minHeight: 250, maxHeight: 320 });
+  }
+
+  /* 간섭: 지역 100곳, 지역마다 100명 */
+  function interSim(mode, stock, gain, reps, seed) {
+    const r = Stats.rng(seed), R = 100, M = 100, user = [], cluster = [], half = Stats.range(R, (i) => i % 2);
+    const one = (byUser) => {
+      const buy = [0, 0], n = [0, 0], arm = r.shuffle(half);
+      for (let g = 0; g < R; g++) {
+        const T = []; let nb = 0, left = mode === "stock" ? stock : Infinity;
+        for (let i = 0; i < M; i++) { const t = byUser ? r.bern(0.5) : arm[g]; T.push(t); nb += t; }
+        for (let i = 0; i < M; i++) { const t = T[i], p = 0.1 + 0.03 * t + (mode === "net" ? (gain * nb) / M : 0); n[t]++; if (r() < p && left > 0) { buy[t]++; left--; } }
+      }
+      return buy[1] / n[1] - buy[0] / n[0];
+    };
+    for (let q = 0; q < reps; q++) { user.push(one(true)); cluster.push(one(false)); }
+    return { user, cluster };
+  }
+  function fullEffect(mode, stock, gain) {
+    if (mode === "net") return 0.03 + gain;
+    const sold = (p) => { let s = 0; for (let k = 0; k <= 100; k++) s += Stats.binom.pmf(k, 100, p) * Math.min(k, stock); return s / 100; };
+    return sold(0.13) - sold(0.1);
+  }
+  {
+    let seed = 6, res = null, view = null;
+    const run = () => { res = interSim(mode(), st(), g() / 100, 60, seed); if (view) view.redraw(); };
+    const mode = ST.seg("in-mode", () => run()), st = ST.range("in-s", (v) => v + "권", () => run()), g = ST.range("in-g", (v) => "+" + v.toFixed(1) + "%p", () => run());
+    document.getElementById("in-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-in", (ctx, w) => {
+      const P = ST.palette(), truth = fullEffect(mode(), st(), g() / 100) * 100, small = w < 480, left = small ? 76 : 120;
+      const ch = ST.chart(ctx, { x: left, y: 26, w: w - left - 20, h: 168 }, { x: [-1, 8.5], y: [0, 2], yTicks: [], xTicks: [0, 2, 4, 6, 8], xLabel: small ? "추정한 구매 효과(%p)" : "실험에서 추정한 구매 효과(%p) · 점 하나가 실험 한 번", vlines: [{ x: 0, color: P.dim }] });
+      [["사용자마다", res.user, 1.5, P.c1], ["지역마다", res.cluster, 0.5, P.c2]].forEach(([name, d, y, color]) => {
+        ctx.fillStyle = color; ctx.globalAlpha = 0.45; d.forEach((v, i) => { ctx.beginPath(); ctx.arc(ch.X(ST.clamp(v * 100, -1, 8.5)), ch.Y(y) + ((i % 9) - 4) * 4, 3.2, 0, 7); ctx.fill(); }); ctx.globalAlpha = 1;
+        const m = S.mean(d) * 100; ctx.strokeStyle = P.text; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(ch.X(m), ch.Y(y) - 26); ctx.lineTo(ch.X(m), ch.Y(y) + 26); ctx.stroke();
+        ST.text(ctx, name, left - 8, ch.Y(y), { align: "right", size: 12, bold: true });
+      });
+      ctx.strokeStyle = P.c3; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(ch.X(truth), 20); ctx.lineTo(ch.X(truth), 194); ctx.stroke();
+      ST.text(ctx, "참 효과 " + truth.toFixed(1), ch.X(truth), 11, { align: "center", size: 12, bold: true });
+      ST.stat("in-o1", sub(pp(S.mean(res.user)), "%p")); ST.stat("in-o2", sub(pp(S.mean(res.cluster)), "%p")); ST.stat("in-o3", sub(pp(truth / 100), "%p"));
+    }, { height: 242 });
+  }
+
+  /* 밴딧 */
+  function banditRun(ps, T, kind, r) {
+    const n = ps.map(() => 0), k = ps.map(() => 0), best = Math.max(...ps), hist = new Array(T); let regret = 0;
+    for (let t = 0; t < T; t++) {
+      let a = t % ps.length;
+      if (kind === "ts") { let mx = -1; for (let j = 0; j < ps.length; j++) { const v = r.beta(1 + k[j], 1 + n[j] - k[j]); if (v > mx) { mx = v; a = j; } } }
+      n[a]++; if (r() < ps[a]) k[a]++;
+      regret += best - ps[a]; hist[t] = a;
+    }
+    return { n, k, regret, hist };
+  }
+  {
+    let seed = 2, show = null, rng = null, agg = null, view = null, loop = null;
+    const ps = () => [0.1, 0.11, p() / 100];
+    const step = (m) => { for (let i = 0; i < m && agg.n < 200; i++) { const a = banditRun(ps(), T(), "ts", rng), b = banditRun(ps(), T(), "eq", rng); agg.n++; agg.ts += a.regret; agg.eq += b.regret; if (a.n[0]) { agg.k++; agg.mt += a.k[0] / a.n[0]; } agg.me += b.k[0] / b.n[0]; } out(); };
+    const out = () => { ST.stat("bd-o0", sub(String(agg.n), "번")); ST.stat("bd-o1", sub((agg.ts / agg.n).toFixed(0), "건")); ST.stat("bd-o2", sub((agg.eq / agg.n).toFixed(0), "건")); ST.stat("bd-o3", ST.pct(agg.mt / Math.max(1, agg.k)) + " / " + ST.pct(agg.me / agg.n)); };
+    const run = () => { show = banditRun(ps(), T(), "ts", S.rng(seed)); rng = S.rng(500 + seed); agg = { n: 0, k: 0, ts: 0, eq: 0, mt: 0, me: 0 }; step(4); if (view) view.redraw(); if (loop) loop.start(); };
+    const p = ST.range("bd-p", (v) => v.toFixed(1) + "%", () => run()), T = ST.range("bd-t", (v) => ST.num(v) + "명", () => run());
+    document.getElementById("bd-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-bd", (ctx, w, h) => {
+      const P = ST.palette(), col = [P.c1, P.c2, P.c3], B = 50, size = T() / B, ch = ST.chart(ctx, { x: 58, y: 16, w: w - 94, h: h - 62 }, { x: [0, T()], y: [0, 1], xLabel: "지금까지 온 방문자(톰슨 샘플링, 실험 한 번)", yLabel: "문구를 보여 준 비율", xTicks: [0, T() / 2, T()], xFmt: (v) => ST.num(v), yFmt: (v) => ST.pct(v, 0) });
+      for (let b = 0; b < B; b++) {
+        const c = [0, 0, 0]; for (let t = b * size; t < (b + 1) * size; t++) c[show.hist[t]]++;
+        let y = 0; c.forEach((v, j) => { const s = v / size, x0 = ch.X(b * size), x1 = ch.X((b + 1) * size); ctx.fillStyle = col[j]; ctx.globalAlpha = 0.85; ctx.fillRect(x0 + 0.5, ch.Y(y + s), x1 - x0 - 1, ch.Y(y) - ch.Y(y + s)); y += s; });
+      }
+      ctx.globalAlpha = 1;
+    }, { aspect: 0.4, minHeight: 250, maxHeight: 320 });
+    loop = ST.loop(document.getElementById("sim-bandit"), () => { if (agg.n < 200) step(T() > 5000 ? 3 : 6); else loop.stop(); });
+  }
+})();
+</script>
+</body>
+</html>

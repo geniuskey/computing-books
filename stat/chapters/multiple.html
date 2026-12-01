@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>다중 비교와 재현성 · StatBook</title>
+<meta name="description" content="지표를 여러 개 보면 거짓 양성이 늘어나는 이유, 본페로니·홀름·BH 보정, 유의한 발견이 진짜일 비율, 갈림길과 p-해킹, 출판 편향과 사전 등록을 직접 실험하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/stats.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="stat"></script>
+</head>
+<body data-chapter="multiple">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 12</div>
+    <h1>다중 비교와 재현성</h1>
+    <p class="lead">우리 서점이 첫 화면의 배경색을 바꾸고 지표 20개를 살폈다. 전환율도, 주문 금액도, 체류 시간도 그대로였다. 그런데 열세 번째 지표인 리뷰 작성률에서 p = 0.03이 나왔다. 보고서의 제목은 “배경색을 바꾸자 리뷰 작성이 늘었다”가 되었다. 정말 배경색 덕분일까? 배경색에 아무 효과가 없어도 지표 20개 중 하나쯤은 p ≤ 0.05가 되기 쉽다. 이 장에서는 여러 번 시험할 때 생기는 거짓 양성을 관리하는 방법과, 겉보기에는 한 번만 시험한 듯한 분석이 왜 재현되지 않는지 배운다.</p>
+    <ul class="objectives">
+      <li>검정을 여러 번 할 때 거짓 양성이 하나라도 나올 확률을 계산한다.</li>
+      <li>FWER와 FDR의 차이를 알고, 본페로니·홀름·BH 방법을 단계별로 적용한다.</li>
+      <li>유의한 결과가 진짜일 비율이 사전 비율과 검정력에 따라 달라지는 이유를 설명한다.</li>
+      <li>갈림길의 정원, p-해킹, HARKing, 출판 편향을 알아본다.</li>
+      <li>탐색과 확증을 나누고, 주 지표와 보조 지표의 판정 규칙을 미리 정한다.</li>
+    </ul>
+  </header>
+
+  <section id="many">
+    <h2>스무 번 찔러 보면 하나는 걸린다</h2>
+    <p>배경색에 아무 효과가 없다고 하자. 지표 하나를 5% 수준으로 검정하면 거짓 양성이 나올 확률은 5%, 나오지 않을 확률은 95%다. 지표 20개가 <b>서로 독립</b>이라면 모두 통과해 거짓 양성이 하나도 없을 확률은 0.95를 스무 번 곱한 35.8%다. 따라서 하나라도 유의하게 나올 확률은 <b>64.2%</b>다.</p>
+    <div class="formula">\[ P(\text{거짓 양성이 하나 이상}) = 1 - (1-\alpha)^m \]<div class="where">서로 독립이고 귀무가설이 모두 참인 검정 \(m\)개를 각각 수준 \(\alpha\)로 할 때의 확률이다. 각 검정의 1종 오류율이 정확히 \(\alpha\)라고 가정했다. 검정이 14개만 되어도 절반을 넘는다.</div></div>
+    <p>실제 지표들은 서로 독립이 아니다. 방문이 늘면 장바구니와 주문도 함께 늘어나는 것처럼 지표끼리 상관이 있다. 그러면 거짓 양성도 한꺼번에 나타나거나 한꺼번에 사라지기 쉬워서 위 공식이 맞지 않는다. 하지만 거짓 양성의 <b>평균 개수</b>는 상관과 관계없이 \(m\alpha\), 여기서는 20 × 0.05 = <b>1개</b>다. 달라지는 것은 이 한 개가 여러 대시보드에 고루 흩어지는지, 몇몇 대시보드에 몰리는지다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 320" style="min-width:600px" role="img" aria-label="검정 수에 따라 거짓 양성이 하나 이상 나올 확률과 본페로니 보정을 했을 때의 확률">
+        <g class="s-axis"><path d="M80 30 V250 H740"/></g>
+        <g class="t-mono" text-anchor="end"><text x="72" y="254">0%</text><text x="72" y="199">25%</text><text x="72" y="144">50%</text><text x="72" y="89">75%</text><text x="72" y="34">100%</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="80" y="268">0</text><text x="212" y="268">20</text><text x="344" y="268">40</text><text x="476" y="268">60</text><text x="608" y="268">80</text><text x="740" y="268">100</text></g>
+        <path d="M80.0,250.0 L93.2,228.5 L106.4,209.2 L119.6,191.7 L132.8,176.0 L146.0,161.7 L159.2,148.9 L172.4,137.3 L185.6,126.8 L198.8,117.4 L212.0,108.9 L225.2,101.2 L238.4,94.2 L251.6,88.0 L264.8,82.3 L278.0,77.2 L291.2,72.6 L304.4,68.5 L317.6,64.7 L330.8,61.3 L344.0,58.3 L357.2,55.5 L370.4,53.0 L383.6,50.8 L396.8,48.8 L410.0,46.9 L423.2,45.3 L436.4,43.8 L449.6,42.4 L462.8,41.2 L476.0,40.1 L489.2,39.1 L502.4,38.3 L515.6,37.5 L528.8,36.7 L542.0,36.1 L555.2,35.5 L568.4,34.9 L581.6,34.5 L594.8,34.0 L608.0,33.6 L621.2,33.3 L634.4,33.0 L647.6,32.7 L660.8,32.4 L674.0,32.2 L687.2,32.0 L700.4,31.8 L713.6,31.6 L726.8,31.4 L740.0,31.3" stroke="var(--c3)" stroke-width="2.5" fill="none"/>
+        <path d="M86.6,239.0 L93.2,239.1 L99.8,239.2 L106.4,239.2 L113.0,239.2 L119.6,239.2 L126.2,239.2 L132.8,239.2 L139.4,239.2 L146.0,239.2 L212.0,239.3 L278.0,239.3 L344.0,239.3 L410.0,239.3 L476.0,239.3 L542.0,239.3 L608.0,239.3 L674.0,239.3 L740.0,239.3" stroke="var(--c2)" stroke-width="2.5" fill="none" stroke-dasharray="7 4"/>
+        <g fill="var(--c3)"><circle cx="113" cy="200.2" r="5"/><circle cx="172.4" cy="137.3" r="5"/><circle cx="212" cy="108.9" r="6"/></g>
+        <text x="124" y="208" class="t">5개: 22.6%</text><text x="184" y="146" class="t">14개: 51.2%</text><text x="224" y="118" class="t" style="font-weight:700">20개: 64.2%</text>
+        <text x="560" y="62" class="t" style="font-weight:700">보정하지 않음</text><text x="560" y="228" class="t" style="font-weight:700">본페로니 보정(항상 5% 이하)</text>
+        <text x="410" y="300" text-anchor="middle" class="t-dim">독립인 검정의 수 m(귀무가설이 모두 참)</text>
+      </svg></div>
+      <figcaption><b>그림 12-1.</b> 거짓 양성이 하나 이상 나올 확률. 각 검정을 5% 수준으로 하면 검정이 늘어날수록 확률이 커진다. 뒤에서 배울 본페로니 방법은 기준을 0.05/m으로 낮춰 이 확률을 5% 이하로 관리한다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아무 효과가 없을 때, 지표 20개가 서로 독립인 대시보드와 강한 양의 상관이 있는 대시보드를 비교하자. 강한 양의 상관이 생기면 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 상관을 0에서 0.9로 올려 보자.</p><div class="opts">
+      <button class="opt">하나 이상 나올 확률과 평균 개수가 모두 늘어난다</button><button class="opt" data-correct>하나 이상 나올 확률은 줄지만 평균 개수는 약 1개로 같다</button><button class="opt">하나 이상 나올 확률은 그대로지만 평균 개수가 줄어든다</button>
+    </div><div class="quiz-exp">강한 양의 상관이 있으면 지표들이 함께 움직여 거짓 양성이 한 대시보드에 몰린다. 하나도 없는 대시보드가 늘고, 한번 나오면 여러 개가 한꺼번에 나온다. 그래서 하나 이상 나올 확률은 상관이 0.9일 때 약 15%로 줄지만, 평균 개수는 여전히 1개다. 어느 쪽이든 유의한 지표만 골라 보고하면 안 된다.</div></div>
+
+    <div class="sim" id="sim-dash">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>효과가 전혀 없는 실험의 대시보드</h3></div>
+      <div class="sim-view"><canvas id="cv-da"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>p ≤ 기준(진한 칸). 모두 거짓 양성이다</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>지표의 수 m <output id="da-m-out"></output></span><input type="range" id="da-m" min="1" max="40" step="1" value="20"></label>
+        <label class="ctrl"><span>지표 사이의 상관 <output id="da-r-out"></output></span><input type="range" id="da-r" min="0" max="0.95" step="0.05" value="0"></label>
+        <div class="ctrl"><span>판정 기준</span><div class="seg" id="da-b"><button data-value="raw" class="on">0.05 그대로</button><button data-value="bon">본페로니 0.05/m</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="da-go">다시 실험</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이번 대시보드의 거짓 양성</span><span class="v" id="da-o1">—</span></div>
+        <div class="stat"><span class="k">하나 이상 나온 대시보드(4,000개 중)</span><span class="v" id="da-o2">—</span></div>
+        <div class="stat"><span class="k">독립일 때의 이론값</span><span class="v" id="da-o3">—</span></div>
+        <div class="stat"><span class="k">거짓 양성의 평균 개수</span><span class="v" id="da-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 여러 번 다시 실험하면서 매번 다른 지표가 ‘발견’되는 모습을 보자. ② 상관을 0.9로 올리면 하나 이상 나온 비율은 크게 줄지만 평균 개수는 약 1개에 머문다. 아래 막대에는 거짓 양성이 하나도 없는 대시보드가 많아지고, 여러 개가 한꺼번에 나온 대시보드도 보인다. ③ 본페로니로 바꾸면 상관이 있어도 하나 이상 나온 비율이 5% 안팎이거나 그보다 작다. 표본이 충분히 커서 지표마다 검정통계량이 정규분포를 따르고, 어느 두 지표든 상관이 같다고 가정했다. 검정은 모두 양측이다.</div>
+    </div>
+    <p>그러면 여러 번 시험할 때마다 무조건 보정해야 할까? 먼저 <b>어떤 검정들을 묶어 한 번의 결정에 쓰는지</b> 따져야 한다. “20개 지표 중 하나라도 유의하면 배경색을 바꾸겠다”고 했다면 20개가 하나의 묶음, 즉 <span class="term">검정 묶음</span><span class="en">(family of tests)</span>이다. 서로 관련 없는 두 팀이 각각 다른 결정을 내리려고 한 실험까지 하나로 묶을 필요는 없다. 묶음의 범위도 결과를 보기 전에 정한다.</p>
+  </section>
+
+  <section id="rates">
+    <h2>무엇을 5%로 관리할까</h2>
+    <p>신약의 주요 효과를 시험할 때는 거짓 양성 하나도 위험할 수 있다. 반면 유전자 20,000개 중 추가로 실험할 후보를 고를 때는 후보 100개 중 몇 개가 거짓이어도 괜찮다. 이처럼 상황마다 관리할 오류가 다르다. 검정 \(m\)개의 결과를 다음과 같이 나눠 보자. 우리는 \(R\)만 볼 수 있고, \(V\)와 \(S\)는 알 수 없다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>기각하지 않음</th><th>기각함(발견)</th><th>합계</th></tr></thead>
+      <tbody>
+        <tr><td>귀무가설이 참</td><td>\(m_0 - V\)</td><td>\(V\): 거짓 발견</td><td>\(m_0\)</td></tr>
+        <tr><td>귀무가설이 거짓</td><td>\(m_1 - S\)</td><td>\(S\): 진짜 발견</td><td>\(m_1\)</td></tr>
+        <tr><td><b>합계</b></td><td>\(m - R\)</td><td>\(R = V + S\)</td><td>\(m\)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="formula">\[ \text{FWER} = P(V \ge 1), \qquad \text{FDR} = \mathrm{E}\!\left[\frac{V}{\max(R,\,1)}\right] \]<div class="where">발견이 하나도 없으면(\(R=0\)) \(V=0\)이므로 비율을 0으로 친다. 귀무가설이 모두 참이면 발견은 모두 거짓이어서 FDR과 FWER가 같다.</div></div>
+    <ul>
+      <li><span class="term">족별 오류율</span><span class="en">(family-wise error rate, FWER)</span>은 검정 묶음에서 거짓 발견이 <b>하나라도</b> 나올 확률이다. 주 지표로 제품을 출시하거나 치료의 효과를 주장할 때처럼, 거짓 발견 하나가 큰 비용을 부를 때 관리한다.</li>
+      <li><span class="term">거짓 발견율</span><span class="en">(false discovery rate, FDR)</span>은 발견한 것 중 거짓인 비율의 <b>기댓값</b>이다. FDR을 5%로 관리한다는 것은 같은 절차를 되풀이하면 거짓 발견 비율의 평균이 5% 이하가 된다는 뜻이다. 이번에 찾은 100개 중 거짓이 정확히 5개라거나, 하나하나가 거짓일 확률이 5%라는 뜻이 아니다.</li>
+    </ul>
+    <p>거짓 발견의 비율은 1을 넘을 수 없고, 거짓 발견이 하나라도 있을 때만 0보다 크다. 따라서 FDR은 항상 FWER보다 작거나 같다. FWER를 5%로 관리하면 FDR도 5% 이하가 되지만, 그 반대는 성립하지 않는다. FDR만 관리하는 방법이 대체로 진짜 효과를 더 많이 찾지만, 거짓 발견이 몇 개 섞이는 것을 감수해야 한다.</p>
+  </section>
+
+  <section id="methods">
+    <h2>같은 p값, 세 가지 판정</h2>
+    <p>광고 문구 열 개를 각각 기준 문구와 비교해 p값 열 개를 얻었다(가상의 자료). 전체 유의수준은 0.05로 정했다. 보정하지 않으면 여섯 개가 유의하다. 세 가지 방법을 적용하면 결과가 어떻게 달라질까? p값이 작은 순서대로 1위부터 줄을 세우자.</p>
+    <ul>
+      <li><span class="term">본페로니 방법</span><span class="en">(Bonferroni correction)</span>: 모든 p값을 똑같은 기준 α/m과 비교한다. 각 검정의 1종 오류율을 α/m으로 줄이면, 검정이 서로 어떻게 얽혀 있어도 이 확률을 모두 더한 값은 α를 넘지 않는다. 그래서 상관이 있어도 <b>FWER ≤ α</b>가 항상 성립한다. 상관이 강하면 필요 이상으로 엄격해질 수 있다.</li>
+      <li><span class="term">홀름 방법</span><span class="en">(Holm’s step-down method)</span>: 1위부터 차례로 \(\alpha/m\), \(\alpha/(m-1)\), \(\alpha/(m-2)\), …와 비교한다. <b>처음 통과하지 못한 순위에서 멈추고</b> 거기서부터 모두 기각하지 않는다. 홀름도 어떤 상관이 있든 FWER를 관리하며, 본페로니가 기각한 것은 모두 기각한다. 단순한 본페로니를 쓸 때도 홀름으로 바꾸면 손해 없이 검정력을 높일 수 있다. 다만 동시 신뢰구간을 만들 때는 본페로니가 더 간단하다.</li>
+      <li><span class="term">벤자미니–호크버그 방법</span><span class="en">(Benjamini–Hochberg procedure, BH)</span>: 꼴찌부터 위로 올라가며 k위의 p값을 \(k\alpha/m\)과 비교한다. <b>처음 통과한 순위 k를 찾으면 1위부터 k위까지 모두 기각한다.</b> 이 절차는 FDR을 관리한다. 귀무가설이 참인 검정들의 통계량이 서로 독립이고 나머지 통계량과도 독립이거나, 일정한 양의 의존 관계(PRDS)를 보이면 FDR ≤ \((m_0/m)\alpha\) ≤ α가 보장된다.</li>
+    </ul>
+    <div class="table-wrap"><table>
+      <thead><tr><th>순위</th><th>p값</th><th>본페로니 기준</th><th>홀름 기준</th><th>BH 기준</th><th>세 방법의 판정</th></tr></thead>
+      <tbody>
+        <tr class="hl"><td>1</td><td class="num">0.0010</td><td class="num">0.0050</td><td class="num">0.0050</td><td class="num">0.0050</td><td>모두 기각</td></tr>
+        <tr class="hl"><td>2</td><td class="num">0.0053</td><td class="num">0.0050</td><td class="num">0.0056</td><td class="num">0.0100</td><td>홀름과 BH가 기각</td></tr>
+        <tr class="hl"><td>3</td><td class="num">0.0060</td><td class="num">0.0050</td><td class="num">0.0063</td><td class="num">0.0150</td><td>홀름과 BH가 기각</td></tr>
+        <tr class="hl"><td>4</td><td class="num">0.0205</td><td class="num">0.0050</td><td class="num">0.0071(멈춤)</td><td class="num">0.0200</td><td>BH만 기각</td></tr>
+        <tr class="hl"><td>5</td><td class="num">0.0240</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0250(통과)</td><td>BH만 기각</td></tr>
+        <tr><td>6</td><td class="num">0.0410</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0300</td><td>기각하지 않음</td></tr>
+        <tr><td>7</td><td class="num">0.0900</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0350</td><td>기각하지 않음</td></tr>
+        <tr><td>8</td><td class="num">0.2100</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0400</td><td>기각하지 않음</td></tr>
+        <tr><td>9</td><td class="num">0.4800</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0450</td><td>기각하지 않음</td></tr>
+        <tr><td>10</td><td class="num">0.7700</td><td class="num">0.0050</td><td class="num">—</td><td class="num">0.0500</td><td>기각하지 않음</td></tr>
+      </tbody>
+    </table></div>
+    <p>본페로니는 1개, 홀름은 3개, BH는 5개를 기각했다. <b>4위</b>를 자세히 보자. p값 0.0205는 4위의 BH 기준 0.0200보다 크다. 하지만 꼴찌부터 올라오면 5위(0.0240 ≤ 0.0250)에서 먼저 통과하므로 4위도 함께 기각한다. 이처럼 BH에서는 각 순위를 따로따로 판정하면 안 된다.</p>
+
+    <div class="sim" id="sim-bh">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>세 가지 보정 방법을 한 단계씩</h3></div>
+      <div class="sim-view"><canvas id="cv-bh"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>기각(찬 점)</span><span><i style="background:var(--c4)"></i>본페로니 기준</span><span><i style="background:var(--c5)"></i>홀름 기준</span><span><i style="background:var(--c2)"></i>BH 기준</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>방법</span><div class="seg" id="bh-m"><button data-value="bonf">본페로니</button><button data-value="holm">홀름</button><button data-value="bh" class="on">BH</button></div></div>
+        <label class="ctrl"><span>확인한 단계 <output id="bh-s-out"></output></span><input type="range" id="bh-s" min="1" max="10" step="1" value="10"></label>
+        <div class="btn-row"><button class="btn" id="bh-reset">처음 p값으로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">보정하지 않음</span><span class="v" id="bh-o0">—</span></div>
+        <div class="stat"><span class="k">본페로니</span><span class="v" id="bh-o1">—</span></div>
+        <div class="stat"><span class="k">홀름</span><span class="v" id="bh-o2">—</span></div>
+        <div class="stat"><span class="k">BH</span><span class="v" id="bh-o3">—</span></div>
+      </div>
+      <div class="sim-panel"><b>이번 단계:</b> <span id="bh-msg">—</span></div>
+      <div class="sim-note"><b>해볼 것:</b> ① BH를 고르고 단계를 1부터 늘려 보자. 꼴찌부터 확인하다가 5위에서 통과하면, 기준선보다 조금 위에 있던 4위까지 한꺼번에 기각된다. ② 5위 점을 0.030 근처로 끌어 올리면 BH의 기각이 5개에서 3개로 줄어든다. 5위가 탈락하자 4위도 혼자서는 통과하지 못하기 때문이다. ③ 홀름을 고르고 단계를 1부터 늘리면 방향이 반대다. 1위부터 확인하다 4위에서 멈춘다. 점은 위아래로 끌 수 있고 p값의 순서가 바뀌면 순위도 다시 정해진다. 그림 위쪽의 세모는 0.1보다 큰 p값을 나타낸다. 아래 네 값은 단계를 끝까지 진행한 최종 결과다.</div>
+    </div>
+    <div class="callout deep"><strong>보정한 p값과 BH의 보장 범위</strong><p>소프트웨어는 원래 기준은 그대로 두고 <span class="term">보정 p값</span><span class="en">(adjusted p-value)</span>을 돌려주기도 한다. 보정 p값이 α 이하인 가설을 기각하면 같은 판정이 나온다. 앞의 4위와 5위는 BH 보정 p값이 모두 0.0480이다. BH가 요구하는 양의 의존 관계(PRDS)는 ‘모든 상관계수가 양수’라는 말보다 정교한 조건이며, 통계량의 분포와 검정 방법에 따라 확인해야 한다. 어떤 의존 관계에서도 FDR을 보장해야 한다면 더 보수적인 벤자미니–예쿠티엘리(BY) 방법을 쓸 수 있다. 어떤 가설을 묶을지, 어떤 수준으로 관리할지는 p값을 보기 전에 정해야 한다. 기각한 것 중 마음에 드는 것만 다시 고르면 고른 목록의 FDR은 보장되지 않는다.</p></div>
+
+    <h3>오류를 줄이면 무엇을 잃을까</h3>
+    <p>보정에는 대가가 따른다. 기준을 낮추면 거짓 발견이 줄지만 진짜 효과도 더 많이 놓친다. 검정의 수, 진짜 효과의 비율과 크기를 바꿔 가며 얻는 것과 잃는 것을 비교해 보자.</p>
+    <div class="sim" id="sim-methods">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>네 가지 판정 방법의 오류와 검정력</h3></div>
+      <div class="sim-view"><canvas id="cv-mt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>FWER</span><span><i style="background:var(--c4)"></i>FDR</span><span><i style="background:var(--c2)"></i>평균 검정력(찾아낸 진짜 효과의 비율)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>검정의 수 m <output id="mt-m-out"></output></span><input type="range" id="mt-m" min="5" max="100" step="5" value="50"></label>
+        <label class="ctrl"><span>진짜 효과가 있는 비율 <output id="mt-f-out"></output></span><input type="range" id="mt-f" min="0" max="1" step="0.1" value="0.2"></label>
+        <label class="ctrl"><span>진짜 효과 ÷ 표준오차 <output id="mt-d-out"></output></span><input type="range" id="mt-d" min="1" max="5" step="0.1" value="3"></label>
+        <div class="btn-row"><button class="btn primary" id="mt-go">1,000번 다시 실험</button></div>
+      </div>
+      <div class="sim-panel"><table id="mt-tab"></table></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 처음 설정에서 보정하지 않으면 FWER가 80%를 넘는다. 본페로니와 홀름은 FWER를 5% 안팎이나 그 아래로 낮추지만 검정력도 크게 떨어진다. BH의 FWER는 5%를 넘지만 FDR은 5% 아래이고, 검정력은 홀름보다 높다. ② 진짜 효과를 0%로 두면 모든 발견이 거짓이므로 방법마다 FWER와 FDR이 같다. ③ 효과를 5로 키우면 모든 방법이 대부분의 효과를 찾는다. 효과가 크거나 표본이 많을수록 보정으로 잃는 검정력이 줄어든다. 통계량이 서로 독립인 양측 z 검정이고, 진짜 효과의 크기는 모두 같다고 가정했다. 전체 수준은 0.05다.</div>
+    </div>
+  </section>
+
+  <section id="ppv">
+    <h2>유의한 발견 중 진짜는 얼마나 될까</h2>
+    <p>검정을 가설마다 한 번씩만, 가정에 맞게 했다고 하자. 그래도 유의한 결과가 얼마나 진짜인지는 α만 보고 알 수 없다. 아이디어 1,000개를 시험했는데 실제로 효과가 있는 것은 100개(10%)라고 하자. 검정력이 80%라면 진짜 효과 100개 중 80개를 찾는다. 효과가 없는 900개에서는 5%인 45개가 거짓 양성으로 나온다. 유의한 결과 125개 중 진짜는 80개, <b>64%</b>다. 검정력이 35%로 낮다면 진짜는 35개만 찾으므로 80개 중 35개, <b>약 44%</b>만 진짜다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:640px" role="img" aria-label="아이디어 1,000개 중 유의한 결과가 검정력에 따라 진짜와 거짓으로 나뉘는 비율">
+        <text x="50" y="24" class="t" style="font-weight:700">시험한 아이디어 1,000개</text>
+        <rect x="50" y="34" width="70" height="50" fill="var(--c2)"/><rect x="120" y="34" width="630" height="50" fill="var(--text-faint)" opacity="0.45"/>
+        <text x="130" y="64" class="t">효과가 없는 아이디어 900개</text><text x="50" y="102" class="t-dim">효과가 있는 아이디어 100개</text>
+        <text x="50" y="142" class="t" style="font-weight:700">검정력 80%일 때 유의한 결과 125개</text>
+        <rect x="50" y="152" width="448" height="50" fill="var(--c2)"/><rect x="498" y="152" width="252" height="50" fill="var(--c3)"/>
+        <text x="274" y="182" text-anchor="middle" class="t" style="font-weight:700;fill:var(--canvas-bg)">진짜 80개(64%)</text><text x="624" y="182" text-anchor="middle" class="t" style="font-weight:700;fill:var(--canvas-bg)">거짓 양성 45개(36%)</text>
+        <text x="50" y="242" class="t" style="font-weight:700">검정력 35%일 때 유의한 결과 80개</text>
+        <rect x="50" y="252" width="306.2" height="50" fill="var(--c2)"/><rect x="356.2" y="252" width="393.8" height="50" fill="var(--c3)"/>
+        <text x="203" y="282" text-anchor="middle" class="t" style="font-weight:700;fill:var(--canvas-bg)">진짜 35개(44%)</text><text x="553" y="282" text-anchor="middle" class="t" style="font-weight:700;fill:var(--canvas-bg)">거짓 양성 45개(56%)</text>
+        <text x="750" y="322" text-anchor="end" class="t-dim">막대마다 전체를 100%로 나타냈다</text>
+      </svg></div>
+      <figcaption><b>그림 12-2.</b> 기대되는 개수로 나타낸 유의한 결과의 구성(α = 0.05). 검정력이 낮아지면 거짓 양성의 개수는 그대로인데 진짜 발견이 줄어, 유의한 결과에서 진짜가 차지하는 비율이 작아진다.</figcaption>
+    </figure>
+    <p>유의한 결과 중 진짜 효과가 차지하는 비율을 <span class="term">양성예측도</span><span class="en">(positive predictive value, PPV)</span>라고 한다. <a href="probability.html">5장</a>에서 다룬 검사의 양성예측도와 같은 계산이다.</p>
+    <div class="formula">\[ \text{PPV} = \frac{\pi(1-\beta)}{\pi(1-\beta) + (1-\pi)\alpha} \]<div class="where">\(\pi\)는 시험한 가설 중 진짜 효과가 있는 비율(사전 비율), \(1-\beta\)는 검정력, \(\alpha\)는 1종 오류율이다. 효과가 있거나 없거나 둘 중 하나이고 검정을 한 번씩만 한다고 단순하게 가정했다.</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>진짜 효과가 있는 비율</th><th>검정력</th><th>유의한 결과 중 진짜의 비율</th></tr></thead>
+      <tbody>
+        <tr><td>50%: 근거가 탄탄한 아이디어</td><td class="num">80%</td><td class="num">94%</td></tr>
+        <tr><td>10%</td><td class="num">80%</td><td class="num">64%</td></tr>
+        <tr><td>10%</td><td class="num">35%</td><td class="num">44%</td></tr>
+        <tr><td>1%: 닥치는 대로 시험한 아이디어</td><td class="num">80%</td><td class="num">14%</td></tr>
+      </tbody>
+    </table></div>
+    <p>사전 비율은 정확히 알 수 없으므로 여러 값을 넣어 보며 결과가 얼마나 달라지는지 살핀다. 이오아니디스는 2005년 논문에서 이런 계산에 분석의 편향과 여러 연구팀의 경쟁까지 더해, 왜 많은 연구 결과가 거짓일 수 있는지 논의했다. 방금 계산은 편향이 없고 검정을 한 번씩만 하는 경우였다. 다음 절에서 볼 분석의 자유도가 더해지면 실제 α가 커져 PPV는 더 낮아진다.</p>
+  </section>
+
+  <section id="forking">
+    <h2>한 번만 검정했는데도 거짓 양성이 늘어날 때</h2>
+    <p>분석가가 자료를 받고 p값을 딱 한 번 계산했다고 하자. 그러면 다중 비교 문제가 없을까? 자료를 보니 튀는 값이 있어 제외했다. 신규 고객에게서 차이가 커 보여 신규 고객만 분석했다. 하나하나 합리적인 이유가 있고, 실제로 계산한 p값도 하나뿐이다. 그런데 자료가 다르게 나왔다면 <b>다른 선택을 했을 것이다.</b> 선택이 자료에 따라 달라졌다면, 계산은 한 번 했어도 여러 검정 중 하나를 고른 것과 비슷한 문제가 생긴다.</p>
+    <p>겔만과 로켄은 2013년에 이런 문제를 <span class="term">갈림길의 정원</span><span class="en">(garden of forking paths)</span>이라고 불렀다. 유의한 결과를 찾으려고 분석을 여러 번 하고 그중 좋은 결과를 고르는 것은 <span class="term">p-해킹</span><span class="en">(p-hacking)</span>이라고 한다. 갈림길의 정원이라는 말이 강조하는 점은 <b>속이려는 의도가 없어도</b>, 심지어 분석을 한 번만 했어도 같은 문제가 생길 수 있다는 것이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 370" style="min-width:680px" role="img" aria-label="지표, 이상치 처리, 분석 대상, 인원의 선택이 24개의 분석 경로로 갈라지는 그림">
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="50" y="24">자료 하나</text><text x="210" y="24">지표 2</text><text x="370" y="24">× 이상치 2</text><text x="530" y="24">× 대상 3</text><text x="700" y="24">× 인원 2 = 24개</text></g>
+        <path d="M50 188 L210 116 M210 116 L370 80 M370 80 L530 56 M530 56 L690 50 M530 56 L690 62 M370 80 L530 80 M530 80 L690 74 M530 80 L690 86 M370 80 L530 104 M530 104 L690 98 M530 104 L690 110 M210 116 L370 152 M370 152 L530 128 M530 128 L690 122 M530 128 L690 134 M370 152 L530 152 M530 152 L690 146 M530 152 L690 158 M370 152 L530 176 M530 176 L690 170 M530 176 L690 182 M50 188 L210 260 M210 260 L370 224 M370 224 L530 200 M530 200 L690 194 M530 200 L690 206 M370 224 L530 224 M530 224 L690 218 M530 224 L690 230 M370 224 L530 248 M530 248 L690 242 M530 248 L690 254 M210 260 L370 296 M370 296 L530 272 M530 272 L690 266 M530 272 L690 278 M370 296 L530 296 M530 296 L690 290 M530 296 L690 302 M370 296 L530 320 M530 320 L690 314 M530 320 L690 326" class="s-axis"/>
+        <g fill="var(--text-dim)"><circle cx="50" cy="188" r="6"/><circle cx="210" cy="116" r="5"/><circle cx="370" cy="80" r="4.5"/><circle cx="530" cy="56" r="4"/><circle cx="530" cy="80" r="4"/><circle cx="530" cy="104" r="4"/><circle cx="370" cy="152" r="4.5"/><circle cx="530" cy="128" r="4"/><circle cx="530" cy="152" r="4"/><circle cx="530" cy="176" r="4"/><circle cx="210" cy="260" r="5"/><circle cx="370" cy="224" r="4.5"/><circle cx="530" cy="200" r="4"/><circle cx="530" cy="224" r="4"/><circle cx="530" cy="248" r="4"/><circle cx="370" cy="296" r="4.5"/><circle cx="530" cy="272" r="4"/><circle cx="530" cy="296" r="4"/><circle cx="530" cy="320" r="4"/></g>
+        <circle cx="690" cy="50" r="5" fill="var(--text-faint)"/><circle cx="690" cy="62" r="5" fill="var(--text-faint)"/><circle cx="690" cy="74" r="5" fill="var(--text-faint)"/><circle cx="690" cy="86" r="5" fill="var(--text-faint)"/><circle cx="690" cy="98" r="5" fill="var(--text-faint)"/><circle cx="690" cy="110" r="5" fill="var(--text-faint)"/><circle cx="690" cy="122" r="5" fill="var(--text-faint)"/><circle cx="690" cy="134" r="5" fill="var(--text-faint)"/><circle cx="690" cy="146" r="5" fill="var(--text-faint)"/><circle cx="690" cy="158" r="5" fill="var(--text-faint)"/><circle cx="690" cy="170" r="5" fill="var(--text-faint)"/><circle cx="690" cy="182" r="5" fill="var(--text-faint)"/><circle cx="690" cy="194" r="5" fill="var(--c3)"/><circle cx="690" cy="206" r="5" fill="var(--text-faint)"/><circle cx="690" cy="218" r="5" fill="var(--c3)"/><circle cx="690" cy="230" r="5" fill="var(--c3)"/><circle cx="690" cy="242" r="5" fill="var(--text-faint)"/><circle cx="690" cy="254" r="5" fill="var(--text-faint)"/><circle cx="690" cy="266" r="5" fill="var(--text-faint)"/><circle cx="690" cy="278" r="5" fill="var(--text-faint)"/><circle cx="690" cy="290" r="5" fill="var(--text-faint)"/><circle cx="690" cy="302" r="5" fill="var(--c3)"/><circle cx="690" cy="314" r="5" fill="var(--text-faint)"/><circle cx="690" cy="326" r="5" fill="var(--text-faint)"/>
+        <g class="t-dim"><text x="210" y="104" text-anchor="middle">지표 1</text><text x="210" y="248" text-anchor="middle">지표 2</text></g>
+        <text x="400" y="358" text-anchor="middle" class="t-dim">오른쪽 끝의 주황색 점: 이번 자료에서 p ≤ 0.05인 경로(시뮬레이터의 처음 자료와 같다)</text>
+      </svg></div>
+      <figcaption><b>그림 12-3.</b> 선택이 네 번뿐인데도 분석 경로는 2 × 2 × 3 × 2 = 24개다. 진짜 효과가 없도록 만든 자료인데 이번에는 4개 경로에서 유의한 결과가 나왔다. 갈림길에서는 경로 하나만 걷지만, 자료에 따라 방향을 바꿨다면 거짓 양성이 나올 확률을 5%라고 할 수 없다.</figcaption>
+    </figure>
+    <p>시몬스, 넬슨, 시몬손은 2011년 논문에서 분석의 유연성이 거짓 양성을 얼마나 늘리는지 시뮬레이션했다. 결과 변수를 고르고, 유의하지 않으면 사람을 더 모으고, 성별을 분석에 활용하고, 일부 실험 조건만 보고하는 네 가지를 함께 쓰면 거짓 양성률이 5%에서 <b>약 61%</b>로 늘었다. 저자들은 분석의 유연성을 이용해 비틀스의 노래를 들으면 실제 나이가 어려진다는, 있을 수 없는 결론을 ‘통계적으로 유의하게’ 만들어 보이기도 했다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">효과가 없는 자료에서 그림 12-3의 24개 경로를 모두 분석하고, 하나라도 p ≤ 0.05면 ‘발견’이라고 하자. 거짓 양성률은 얼마쯤 될까? 여러 경로가 같은 자료의 일부를 함께 쓴다는 점도 생각해 보자.</p><p class="wi-hint">아래 시뮬레이터에서 네 갈림길을 모두 켜 놓고 확인하자.</p><div class="opts">
+      <button class="opt">약 5%</button><button class="opt" data-correct>약 35%</button><button class="opt">약 71%(독립인 검정 24개와 같다)</button>
+    </div><div class="quiz-exp">독립인 검정 24개라면 1 − 0.95²⁴ ≈ 71%다. 하지만 이 경로들은 같은 사람의 자료를 많이 나눠 쓰므로 p값끼리 상관이 있어 그보다 작은 35% 안팎이 된다. 그래도 5%라고 믿은 거짓 양성률의 약 일곱 배다.</div></div>
+
+    <div class="sim" id="sim-fork">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>갈림길을 열면 거짓 양성이 얼마나 늘까</h3></div>
+      <div class="sim-view"><canvas id="cv-fk"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>p ≤ 0.05인 경로</span><span><i style="background:var(--text-faint)"></i>유의하지 않은 경로</span><span><i style="background:var(--c1)"></i>미리 정한 경로(◇)</span></div>
+      <div class="sim-controls">
+        <label class="check"><input type="checkbox" id="fk-y" checked> 지표 두 개 중 고르기</label>
+        <label class="check"><input type="checkbox" id="fk-t" checked> 이상치를 넣거나 빼기</label>
+        <label class="check"><input type="checkbox" id="fk-s" checked> 전체·신규·기존 고객 중 고르기</label>
+        <label class="check"><input type="checkbox" id="fk-n" checked> 30명에서 멈추거나 40명까지 더 모으기</label>
+        <div class="btn-row"><button class="btn primary" id="fk-go">새 자료로 다시</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이번 자료에서 유의한 경로</span><span class="v" id="fk-o1">—</span></div>
+        <div class="stat"><span class="k">이번 자료에서 가장 작은 p값</span><span class="v" id="fk-o2">—</span></div>
+        <div class="stat"><span class="k">미리 정한 경로의 거짓 양성률</span><span class="v" id="fk-o3">—</span></div>
+        <div class="stat"><span class="k">하나라도 유의한 비율(자료 2,000개 중)</span><span class="v" id="fk-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 갈림길을 모두 끈 뒤 하나씩 켜 보자. 하나만 켜도 거짓 양성률이 7~12% 정도로 늘고, 모두 켜면 35% 안팎이 된다. ② 새 자료를 여러 번 뽑으면 유의한 경로가 매번 달라진다. 추정값의 방향까지 서로 다른 경우도 있다. ③ 어떤 갈림길을 켜든 미리 정한 경로(지표 1, 이상치 포함, 전체 고객, 30명)는 5% 안팎이다. 집단마다 최대 40명이며 두 집단은 모든 지표에서 차이가 없다. 두 지표의 상관은 0.5이고, 신규·기존 고객은 각각 절반의 확률로 정해지며, 이상치는 집단마다 평균에서 표준편차의 2.5배보다 멀리 떨어진 값이다. 모든 경로에서 실제로 웰치 t 검정을 한다. 이상치를 뺀 뒤 보통의 t 검정을 하면 표준오차가 작게 나와, 항상 빼기로 정해 두어도 거짓 양성률이 약 7%가 된다. 그래서 이상치를 뺄 때는 절사평균 검정처럼 값을 뺀 사실을 고려한 방법을 써야 한다.</div>
+    </div>
+
+    <h3>결과를 본 뒤 가설을 세우면</h3>
+    <p>신규 고객에게서만 차이가 난 것을 본 뒤, 보고서의 첫 줄에 “우리는 신규 고객에게 효과가 있을 것이라고 예상했다”고 쓰면 어떨까? 결과를 알고 나서 만든 가설을 처음부터 있었던 것처럼 보고하는 것을 <span class="term">HARKing</span><span class="en">(hypothesizing after the results are known)</span>이라고 한다. 커가 1998년에 이름 붙인 말이다. 표적에 총을 쏘는 대신, 벽에 총을 쏜 다음 총알 자국 둘레에 과녁을 그리는 것과 같다. 자료에서 새로운 가설을 발견하는 것은 과학의 중요한 과정이다. 문제는 <b>가설을 만든 자료로 그 가설을 확인했다고 주장하는 것</b>이다.</p>
+  </section>
+
+  <section id="publication">
+    <h2>발표된 연구만 모으면</h2>
+    <p>같은 질문을 연구한 논문을 모두 찾아 평균 내면 진실을 알 수 있을까? 유의한 연구는 논문이 되고, 유의하지 않은 연구는 서랍 속에 남는다면 우리는 전체의 일부만 보게 된다. 결과에 따라 발표될 가능성이 달라져서 생기는 편향을 <span class="term">출판 편향</span><span class="en">(publication bias)</span>이라고 한다. 사내 보고서에 성공한 실험만 남기는 것도 같은 문제다.</p>
+    <p>여러 연구의 추정값을 가로축에, 표준오차를 세로축에 놓아 보자. 정밀한 연구가 위로 가도록 세로축은 뒤집는다. 이런 그림을 <span class="term">깔때기 그림</span><span class="en">(funnel plot)</span>이라고 한다. 모든 연구가 같은 효과를 추정하고 편향이 없다면 작은 연구일수록 넓게 퍼지므로, 점들이 위쪽이 뾰족한 깔때기 모양으로 좌우 대칭을 이룬다. 작고 유의하지 않은 연구가 빠지면 한쪽 아래가 비고, 남은 연구의 평균은 부풀려진다. <a href="power.html">10장</a>에서 본 승자의 저주가 연구 전체로 번진 모습이다.</p>
+    <div class="sim" id="sim-funnel">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>출판 편향이 깔때기를 바꾸는 과정</h3></div>
+      <div class="sim-view"><canvas id="cv-fu"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>발표된 연구</span><span><i class="dot" style="background:var(--text-faint)"></i>서랍에 남은 연구(빈 점)</span><span><i style="background:var(--text)"></i>진짜 효과(실선)</span><span><i style="background:var(--c3)"></i>발표된 연구의 평균(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>진짜 효과 d <output id="fu-d-out"></output></span><input type="range" id="fu-d" min="0" max="0.6" step="0.05" value="0.2"></label>
+        <label class="ctrl"><span>유의하지 않은 연구의 발표 확률 <output id="fu-p-out"></output></span><input type="range" id="fu-p" min="0" max="1" step="0.05" value="0.05"></label>
+        <label class="check"><input type="checkbox" id="fu-h" checked> 서랍에 남은 연구도 보기</label>
+        <div class="btn-row"><button class="btn primary" id="fu-go">연구 300건 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">연구 300건의 가중평균</span><span class="v" id="fu-o1">—</span></div>
+        <div class="stat"><span class="k">발표된 연구의 가중평균</span><span class="v" id="fu-o2">—</span></div>
+        <div class="stat"><span class="k">발표된 연구</span><span class="v" id="fu-o3">—</span></div>
+        <div class="stat"><span class="k">발표된 연구 중 유의한 비율</span><span class="v" id="fu-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 처음 설정에서 ‘서랍에 남은 연구도 보기’를 끄면 깔때기의 왼쪽 아래가 비어 보인다. 발표된 연구의 평균은 진짜 효과보다 크다. ② 발표될 확률을 100%로 올리면 모두 발표되고, 두 평균이 같아진다. ③ 진짜 효과를 0으로 두고 발표될 확률을 0%로 낮추면 몇 안 되는 발표된 연구가 모두 유의하고, 한결같이 ‘효과가 있다’고 말한다. 연구마다 집단의 인원을 10~200명 사이에서 정했고 표준편차 1을 안다고 가정해 z 검정을 했다. 양(+)의 방향으로 유의한 연구는 모두 발표하고, 음(−)의 방향으로 유의한 연구는 유의하지 않은 연구와 똑같은 확률로 발표한다. 평균은 표준오차 제곱의 역수로 가중했고, 회색 선은 진짜 효과 ± 1.96 × 표준오차다.</div>
+    </div>
+    <div class="callout warn"><strong>대칭이 아니라고 모두 출판 편향은 아니다</strong><p>작은 연구에서 처치를 더 철저하게 했거나 효과가 큰 환자를 주로 모집했다면, 출판 편향이 없어도 효과가 더 크게 나올 수 있다. 연구마다 진짜 효과가 다르거나 효과와 표준오차가 계산식으로 얽혀 있어도 그림이 한쪽으로 기운다. 연구가 몇 건뿐이면 우연히 대칭이 깨지기도 쉽다. 깔때기 그림은 원인을 증명하지 않으며, <b>빠진 연구가 있는지 찾아보라는 신호</b>다.</p></div>
+
+    <h3>심리학 연구 100건을 다시 해 보니</h3>
+    <p>Open Science Collaboration은 2015년, 세 심리학 학술지에 실린 연구 100건을 다시 실험한 결과를 발표했다. 원래 연구는 <b>97%</b>가 통계적으로 유의했지만, 재현 연구는 <b>36%</b>만 유의했다. 재현 연구에서 나온 효과의 크기는 평균적으로 원래 연구의 절반 정도였다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 190" style="min-width:560px" role="img" aria-label="원래 연구의 97퍼센트와 재현 연구의 36퍼센트가 통계적으로 유의했다">
+        <text x="20" y="55" class="t" style="font-weight:700">원래 연구</text><rect x="130" y="30" width="600" height="42" class="f-surface"/><rect x="130" y="30" width="582" height="42" fill="var(--c1)"/><text x="700" y="56" text-anchor="end" class="t" style="font-weight:700;fill:var(--canvas-bg)">97%</text>
+        <text x="20" y="115" class="t" style="font-weight:700">재현 연구</text><rect x="130" y="90" width="600" height="42" class="f-surface"/><rect x="130" y="90" width="216" height="42" fill="var(--c2)"/><text x="358" y="116" class="t" style="font-weight:700">36%</text>
+        <path d="M130 144 H730" class="s-axis"/><g class="t-mono" text-anchor="middle"><text x="130" y="162">0%</text><text x="430" y="162">50%</text><text x="730" y="162">100%</text></g><text x="430" y="184" text-anchor="middle" class="t-dim">통계적으로 유의한 결과의 비율</text>
+      </svg></div>
+      <figcaption><b>그림 12-4.</b> Open Science Collaboration(2015)의 심리학 재현성 프로젝트. ‘재현되었다’고 판단하는 기준은 여러 가지이며 유의성은 그중 하나일 뿐이다.</figcaption>
+    </figure>
+    <p>이 결과를 ‘심리학 연구의 64%는 거짓’이라고 읽으면 안 된다. 진짜 효과가 있어도 재현 연구의 검정력이 100%가 아니라면 유의하지 않은 결과가 나올 수 있고, 실험한 사람이나 환경이 달라 효과의 크기가 바뀌었을 수도 있다. 하나는 유의하고 하나는 유의하지 않다고 해서 두 추정값이 다르다고 할 수도 없다(<a href="testing.html">9장</a>). 그렇더라도 유의한 비율과 효과의 크기가 함께 크게 줄었다는 것은, <b>유의한 결과 하나만으로 결론을 굳히지 말아야 한다</b>는 강력한 경고다. 재현을 살필 때는 유의성만 보지 말고 두 연구의 추정값과 구간, 설계의 차이를 함께 본다.</p>
+  </section>
+
+  <section id="practice">
+    <h2>탐색은 자유롭게, 확증은 미리 정한 대로</h2>
+    <p>그러면 자료를 이리저리 살펴보지 말아야 할까? 아니다. 열세 번째 지표가 움직인 것을 알아차린 분석가는 좋은 질문을 발견한 것이다. <b>가설을 찾는 탐색</b>과 <b>가설을 시험하는 확증</b>을 나누고, 각각 다른 자료로 하면 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:700px" role="img" aria-label="탐색 자료에서 가설을 찾고 계획을 고정한 뒤 새 자료로 확증하는 과정">
+        <rect x="10" y="30" width="230" height="150" rx="12" class="f-acc2-soft"/><rect x="285" y="30" width="230" height="150" rx="12" class="f-surface"/><rect x="560" y="30" width="230" height="150" rx="12" class="f-acc-soft"/>
+        <g text-anchor="middle"><g class="t" style="font-weight:700"><text x="125" y="58">① 탐색</text><text x="400" y="58">② 계획 고정</text><text x="675" y="58">③ 확증</text></g>
+        <g class="t"><text x="125" y="90">그래프와 여러 지표를</text><text x="125" y="110">자유롭게 살펴본다</text><text x="400" y="90">가설, 주 지표, 제외 기준,</text><text x="400" y="110">인원과 검정을 적어 둔다</text><text x="675" y="90">새 자료를 모아</text><text x="675" y="110">계획대로 한 번 시험한다</text></g>
+        <g class="t-dim"><text x="125" y="142">결과: 가설 후보</text><text x="125" y="162">여기서 구한 p값은 참고만 한다</text><text x="400" y="142">결과를 보기 전에 시각을 남긴다</text><text x="400" y="162">사전 등록</text><text x="675" y="142">결과: 유의하든 아니든 모두 보고</text><text x="675" y="162">계획과 달라진 점도 적는다</text></g></g>
+        <g class="s-acc"><path d="M242 105 H280 m-8 -6 l8 6 l-8 6"/><path d="M517 105 H555 m-8 -6 l8 6 l-8 6"/></g>
+        <path d="M675 182 V220 H125 V188" class="s-line" stroke-dasharray="5 4"/><path d="M119 194 l6 -8 l6 8" class="s-line"/><text x="400" y="240" text-anchor="middle" class="t-dim">확증 자료에서 새로 본 패턴은 다시 탐색으로 돌아간다</text>
+      </svg></div>
+      <figcaption><b>그림 12-5.</b> 탐색과 확증을 나누는 흐름. 탐색에 쓴 자료를 확증에 다시 쓰면, 가설을 고를 때 이용한 우연이 시험 결과에도 남는다.</figcaption>
+    </figure>
+    <ul>
+      <li><span class="term">사전 등록</span><span class="en">(preregistration)</span>: 결과를 보기 전에 가설과 분석 계획을 적고, 작성 시각을 확인할 수 있게 남긴다. 계획을 바꾸면 안 된다는 뜻이 아니다. <b>무엇을 언제, 왜 바꿨는지</b> 보이게 하면 된다. 등록만 하고 계획과 다른 결과를 감추면 소용이 없다. 자료를 모으기 전에 연구 계획을 심사하고, 결과와 관계없이 게재하기로 미리 정하는 <b>등록 보고서</b><span class="en">(registered report)</span>는 출판 편향을 줄이는 데도 도움이 된다.</li>
+      <li><span class="term">유보 표본</span><span class="en">(holdout sample)</span>: 자료가 충분하다면 무작위로 둘로 나누고, 한쪽에서 가설을 찾아 다른 쪽에서 한 번만 확인한다. 같은 사용자나 매장이 양쪽에 들어가지 않도록 <b>독립인 단위로</b> 나눈다. 자료를 나누면 확증에 쓸 표본이 줄어 검정력도 낮아진다. 유보 표본을 반복해서 들여다보며 계획을 고치면 그것도 탐색 자료가 된다. 시간에 따라 상황이 달라졌다면 나중에 모은 새 자료로 확인하는 편이 낫다.</li>
+      <li><span class="term">다중우주 분석</span><span class="en">(multiverse analysis)</span>: 합리적인 분석 경로를 모두 계산하고 결과를 나란히 보여 준다. 스테이건 등은 2016년 논문에서 이 방법을 제안했다. 결론이 어떤 선택에 따라 바뀌는지 알 수 있지만, 경로의 비율을 확률로 읽으면 안 된다. 서로 독립이 아닌 데다 모두 똑같이 틀린 가정을 할 수도 있기 때문이다. 앞의 갈림길 시뮬레이터 그림도 다중우주 분석의 작은 예다. 유의한 경로 하나가 아니라 <b>모든 경로</b>를 함께 보여 준다.</li>
+    </ul>
+
+    <h3>실험 대시보드의 지표에 역할 나누기</h3>
+    <p>다시 우리 서점의 지표 20개로 돌아가자. 모든 지표에 똑같은 기준을 적용할 필요는 없다. 실험을 시작하기 전에 지표마다 <b>결정에서 맡을 역할</b>을 정한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>역할</th><th>예</th><th>판정 규칙(실험 전에 정한다)</th></tr></thead>
+      <tbody>
+        <tr><td><b>주 지표</b>: 성공했는지 결정한다</td><td>방문자당 매출</td><td>하나면 α를 모두 쓴다. 여러 개이고 하나라도 좋아지면 성공이라고 한다면 홀름 등으로 FWER를 관리한다.</td></tr>
+        <tr><td><b>가드레일 지표</b>: 해로운지 확인한다</td><td>오류율, 환불률</td><td>허용할 악화 폭을 정하고 비열등성을 검정한다. 유의하지 않다는 이유만으로 안전하다고 하지 않는다(<a href="power.html">10장</a>).</td></tr>
+        <tr><td><b>보조 지표</b>: 왜 그런지 설명한다</td><td>장바구니 담기, 검색</td><td>미리 정한 묶음에 홀름이나 BH를 적용하고 보정했다고 적는다. 주 지표가 실패했을 때 성공의 근거로 대신 쓰지 않는다.</td></tr>
+        <tr><td><b>탐색 지표</b>: 다음 가설을 찾는다</td><td>나머지 지표, 하위집단</td><td>탐색 결과라고 밝히고 효과의 크기와 구간을 적는다. 중요한 패턴은 새 실험으로 확인한다.</td></tr>
+      </tbody>
+    </table></div>
+    <p>결정 규칙이 달라지면 보정 방법도 달라진다. 주 지표 세 개 중 <b>하나라도</b> 좋아지면 출시한다면 성공할 기회가 세 번이므로 보정해야 한다. 반대로 세 개가 <b>모두</b> 좋아져야만 출시한다면, 각 검정을 5% 수준으로 해도 잘못 출시할 확률은 5%를 넘지 않는다. 세 개 중 하나라도 실제로 좋아지지 않았다면, 그 지표가 거짓 양성이어야만 출시할 수 있기 때문이다. 대신 세 검정을 모두 통과해야 하므로 검정력을 더 높게 설계해야 한다. 가드레일이 늘어날 때도 한 곳에서 진짜로 안전한 변화를 탈락시킬 위험이 커진다.</p>
+    <p>statsmodels와 SciPy로 보정할 수 있다. 검정하지 않은 가설을 빼거나 유의한 p값만 모아 넣지 말고, <b>미리 정한 묶음의 p값을 모두</b> 넣는다.</p>
+<pre class="codebox"><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">from</span> statsmodels.stats.multitest <span class="k">import</span> multipletests
+
+p = np.array([<span class="n">0.001</span>, <span class="n">0.0053</span>, <span class="n">0.006</span>, <span class="n">0.0205</span>, <span class="n">0.024</span>,
+              <span class="n">0.041</span>, <span class="n">0.09</span>, <span class="n">0.21</span>, <span class="n">0.48</span>, <span class="n">0.77</span>])
+
+<span class="k">for</span> method <span class="k">in</span> [<span class="s">"bonferroni"</span>, <span class="s">"holm"</span>, <span class="s">"fdr_bh"</span>]:
+    reject, p_adj, _, _ = multipletests(p, alpha=<span class="n">0.05</span>, method=method)
+    print(method, reject.sum(), np.round(p_adj, <span class="n">4</span>))
+<span class="c"># bonferroni 1개, holm 3개, fdr_bh 5개 기각</span>
+
+<span class="c"># 어떤 의존 관계에서도 FDR을 보장하는 BY 방법은 method="fdr_by"</span>
+<span class="c"># SciPy 1.11부터는 scipy.stats.false_discovery_control(p, method="bh")도 쓸 수 있다</span></pre>
+    <ol class="steps-box">
+      <li><b>결정과 검정 묶음을 정한다.</b> 어떤 검정 결과를 함께 사용해 무슨 결정을 내리는지 적는다.</li>
+      <li><b>지표와 하위집단의 역할을 나눈다.</b> 주·가드레일·보조·탐색 중 하나를 정하고, 확증할 하위집단은 미리 적어 둔다.</li>
+      <li><b>관리할 오류를 고른다.</b> 거짓 발견 하나도 막아야 하면 홀름으로 FWER를, 다음에 확인할 후보를 고른다면 조건을 살핀 뒤 BH로 FDR을 관리한다.</li>
+      <li><b>분석 계획을 남긴다.</b> 제외할 자료, 결측값을 처리하는 방법, 검정, 표본 크기, 멈추는 규칙을 결과를 보기 전에 적는다.</li>
+      <li><b>해 본 분석을 빠짐없이 보고한다.</b> 유의하지 않은 결과와 계획에서 달라진 점, 보정 전후의 p값, 효과의 크기와 구간을 함께 싣는다.</li>
+      <li><b>탐색에서 나온 발견은 새 자료로 확인한다.</b> 유보 표본을 한 번 사용하거나, 충분한 검정력을 갖춘 새 실험을 한다.</li>
+    </ol>
+    <div class="callout tip"><strong>배경색 보고서를 다시 쓰면</strong><p>“주 지표인 전환율에서 개선이 있다고 판단할 근거를 찾지 못했다. 미리 정한 허용 범위를 기준으로 동등성이나 비열등성을 검정하지 않았으므로 영향이 없다고는 말할 수 없다. 리뷰 작성률은 탐색 지표 19개 중 하나였고 보정하지 않은 p값은 0.03이다. 이 묶음에 홀름 보정을 적용하면 유의하지 않다. 리뷰 작성률을 다음 실험의 가설로 남기고, 새 사용자에게서 미리 정한 방법으로 확인할 계획이다.”</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>효과가 없는 독립 검정 20개를 각각 5% 수준으로 하면 하나라도 유의할 확률은 <b>64.2%</b>다. 검정이 서로 독립이 아니면 이 확률은 달라지지만, 거짓 양성의 평균 개수는 1개로 같다.</li>
+    <li><b>FWER</b>는 거짓 발견이 하나라도 나올 확률이고, <b>FDR</b>은 발견 중 거짓인 비율의 기댓값이다. 잘못된 발견의 비용에 따라 관리할 오류를 고른다.</li>
+    <li>본페로니와 홀름은 어떤 의존 관계에서도 FWER를 관리하고, 홀름이 본페로니보다 같거나 더 많이 찾는다. BH는 독립이거나 PRDS 조건을 만족할 때 FDR을 관리하며, 꼴찌부터 처음 통과한 순위까지 모두 기각한다.</li>
+    <li>유의한 결과가 진짜일 비율은 <b>사전 비율, 검정력, α</b>에 달려 있다. 사전 비율 10%, 검정력 80%, α 5%이면 64%다.</li>
+    <li>자료를 보고 분석 경로를 바꾸면 실제로 검정을 한 번만 했어도 거짓 양성이 늘 수 있다(<b>갈림길의 정원</b>). 시뮬레이터의 네 갈림길을 모두 열면 거짓 양성률이 5%에서 35% 안팎으로 늘어난다.</li>
+    <li>유의한 연구만 발표하면 효과가 부풀려진다. 깔때기 그림이 기울었다고 출판 편향이 증명되는 것은 아니며, 재현 연구가 한 번 유의하지 않았다고 원래 결과가 거짓으로 밝혀지는 것도 아니다.</li>
+    <li><b>탐색과 확증을 다른 자료로 나눈다.</b> 주 지표와 판정 규칙, 분석 계획을 미리 정하고, 해 본 모든 분석을 공개한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>서로 독립인 하위집단 10개에서 각각 5% 수준으로 검정했다. 어느 하위집단에도 효과가 없고 가정이 모두 맞다면, 하나라도 유의하게 나올 확률은?</p><div class="opts">
+      <button class="opt">약 5%</button><button class="opt">정확히 50%</button><button class="opt" data-correct>약 40%</button><button class="opt">약 95%</button>
+    </div><div class="quiz-exp">하나도 유의하지 않을 확률은 0.95¹⁰ ≈ 59.9%이므로, 하나라도 유의할 확률은 약 40.1%다. 5% × 10 = 50%는 이 확률이 넘을 수 없는 상한이며, 독립일 때의 정확한 값이 아니다.</div></div>
+    <div class="quiz-q"><p>BH 방법으로 FDR을 10%로 관리해 후보 유전자 50개를 찾았다. 필요한 조건은 모두 만족한다. 바른 해석은?</p><div class="opts">
+      <button class="opt" data-correct>같은 절차를 되풀이하면 거짓 발견 비율의 평균이 10% 이하다</button><button class="opt">이번에 찾은 후보 중 정확히 5개가 거짓이다</button><button class="opt">후보마다 거짓일 확률이 정확히 10%다</button><button class="opt">거짓 발견이 하나라도 있을 확률이 10% 이하다</button>
+    </div><div class="quiz-exp">FDR은 거짓 발견 비율의 기댓값이다. 이번 목록에 있는 거짓의 개수나 후보 하나하나가 거짓일 확률을 알려 주지 않는다. 거짓 발견이 하나라도 있을 확률은 FWER이며, BH로 FDR을 10%로 관리해도 FWER는 10%를 넘을 수 있다.</div></div>
+    <div class="quiz-q"><p>p값 네 개가 0.010, 0.020, 0.030, 0.035이고 α = 0.05다. BH 방법은 몇 개를 기각할까?</p><div class="opts">
+      <button class="opt">0개</button><button class="opt">1개</button><button class="opt">2개</button><button class="opt" data-correct>4개</button>
+    </div><div class="quiz-exp">BH 기준은 0.0125, 0.025, 0.0375, 0.05다. 4위부터 확인하면 0.035 ≤ 0.05이므로 바로 통과하고, 1위부터 4위까지 모두 기각한다. 같은 p값에서 본페로니와 홀름은 1위만 기각한다. 홀름은 1위의 기준 0.0125를 통과하지만, 2위의 기준 0.0167을 넘지 못해 멈춘다.</div></div>
+    <div class="quiz-q"><p>새 기능 1,000개 중 10개만 실제로 효과가 있다고 하자. 기능마다 검정을 한 번씩만 하고 검정력은 80%, α는 5%다. 유의하게 나온 기능 중 진짜 효과가 있는 비율은 기댓값으로 계산하면 대략 얼마일까?</p><div class="opts">
+      <button class="opt">95%</button><button class="opt" data-correct>14%</button><button class="opt">80%</button><button class="opt">50%</button>
+    </div><div class="quiz-exp">진짜 효과 10개 중 8개와 효과 없는 990개 중 49.5개가 유의하게 나온다. 8 ÷ 57.5 ≈ 14%다. 좋은 아이디어가 드물면 검정을 올바르게 해도 유의한 결과의 대부분이 거짓일 수 있다. 1 − α나 검정력은 이 비율과 다르다.</div></div>
+    <div class="quiz-q"><p>분석가가 자료를 보고 이상치 기준을 정한 다음, 정확히 한 번만 t 검정을 했다. 자료가 달랐다면 다른 기준을 골랐을 것이다. 어떤 문제가 있을까?</p><div class="opts">
+      <button class="opt">p값을 한 번만 계산했으므로 다중 비교와 비슷한 문제는 없다</button><button class="opt">분석가가 속일 생각이 없었다면 문제가 없다</button><button class="opt" data-correct>자료에 따라 분석이 달라졌으므로 p값의 기준인 5%가 맞지 않을 수 있다</button><button class="opt">이상치를 제외하는 것은 어떤 경우에도 허용되지 않는다</button>
+    </div><div class="quiz-exp">갈림길의 정원이다. 실제로는 검정을 한 번 했어도 자료에 따라 분석이 바뀌면, 원래 기준으로는 1종 오류율이 5%임을 보장할 수 없다. 의도는 상관없다. 이상치 기준을 자료를 보기 전에 정했거나 기록이 잘못되었다는 근거가 있다면 값을 제외할 수 있다.</div></div>
+    <div class="quiz-q"><p>메타분석의 깔때기 그림을 보니 왼쪽 아래에 있어야 할 작은 연구가 거의 없다. 가장 알맞은 결론은?</p><div class="opts">
+      <button class="opt" data-correct>출판 편향일 수 있으니 다른 원인과 빠진 연구를 더 조사한다</button><button class="opt">출판 편향이 증명되었으므로 모든 연구를 믿지 않는다</button><button class="opt">작은 연구는 중요하지 않으므로 평균을 그대로 쓴다</button><button class="opt">점이 대칭이 되도록 가상의 연구를 추가해 실제 자료처럼 보고한다</button>
+    </div><div class="quiz-exp">한쪽이 빈 깔때기는 출판 편향을 의심할 신호지만, 작은 연구의 참여자나 처치가 달라도 생길 수 있다. 등록된 연구 중 발표되지 않은 것을 찾고 연구마다 다른 점을 조사해야 한다. 가상의 값을 넣는 민감도 분석을 할 수는 있지만, 실제 연구처럼 보고하면 안 된다.</div></div>
+    <div class="quiz-q"><p>주 지표 세 개를 정하고, 세 개가 <b>모두</b> 5% 수준에서 좋아져야만 출시하기로 실험 전에 정했다. 다른 조건으로는 출시하지 않는다. 바른 설명은?</p><div class="opts">
+      <button class="opt">세 번 검정하므로 잘못 출시할 확률은 항상 14.3%가 된다</button><button class="opt">반드시 0.05/3로 보정해야 잘못 출시할 확률이 5% 이하가 된다</button><button class="opt">셋 모두 좋아져야 하므로 검정력을 따로 고려할 필요가 없다</button><button class="opt" data-correct>α를 보정하지 않아도 되지만, 모두 통과할 검정력을 확인해야 한다</button>
+    </div><div class="quiz-exp">셋 중 하나라도 실제로 좋아지지 않았는데 출시하려면 그 지표의 검정이 잘못 유의해야 하므로, 잘못 출시할 확률은 5% 이하다. 14.3%는 효과가 없는 독립 검정 세 개 중 <b>하나라도</b> 유의할 확률이다. 다만 실제로 셋 다 좋아졌더라도 모든 검정을 통과하기는 더 어려우므로 표본을 충분히 잡아야 한다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const S = Stats, $ = (id) => document.getElementById(id), mns = (s) => String(s).replace("-", "−");
+
+  /* 효과가 없는 대시보드 */
+  {
+    let seed = 2, o = null, view = null;
+    const level = () => (b() === "raw" ? 0.05 : 0.05 / m());
+    const run = () => { o = dashSim(m(), rho(), seed, 4000, level()); view && view.redraw(); };
+    const m = ST.range("da-m", (v) => v + "개", () => run()), rho = ST.range("da-r", (v) => v.toFixed(2), () => run()), b = ST.seg("da-b", () => run());
+    run();
+    view = ST.canvas("#cv-da", (ctx, w, h) => {
+      const P = ST.palette(), cols = w < 480 ? 8 : 10, gap = 5, tw = (w - 24 - gap * (cols - 1)) / cols, th = w < 480 ? 34 : 42, n = m(), a = level();
+      o.first.forEach((p, i) => {
+        const x = 12 + (i % cols) * (tw + gap), y = 12 + Math.floor(i / cols) * (th + gap), hit = p <= a;
+        ST.rrect(ctx, x, y, tw, th, 6); ctx.fillStyle = hit ? P.c3 : P.surface; ctx.fill();
+        ST.text(ctx, w < 480 ? String(i + 1) : `지표 ${i + 1}`, x + tw / 2, y + th * 0.28, { align: "center", size: w < 480 ? 9 : 11, color: hit ? P.bg : P.dim });
+        ST.text(ctx, p < 0.001 ? "<.001" : p.toFixed(w < 480 ? 2 : 3), x + tw / 2, y + th * 0.68, { align: "center", size: w < 480 ? 10.5 : 13, bold: true, mono: true, color: hit ? P.bg : P.text });
+      });
+      const top = 12 + Math.ceil(n / cols) * (th + gap) + 10, K = 8, bars = S.range(K + 1, (k) => [k - 0.4, k + 0.4, (k < K ? o.hist[k] || 0 : S.sum(o.hist.slice(K))) / o.reps]);
+      const ch = ST.chart(ctx, { x: 58, y: top, w: w - 76, h: h - top - 46 }, { x: [-0.6, K + 0.6], y: [0, Math.max(...bars.map((q) => q[2])) * 1.2], xTicks: S.range(K + 1), xFmt: (v) => (v === K ? K + "+" : String(v)), xLabel: "한 대시보드에서 나온 거짓 양성의 개수", yLabel: "비율", yFmt: (v) => ST.pct(v, 0) });
+      ST.bars(ctx, ch, bars, { color: (i) => (i ? P.c3 : P.faint) });
+      const any = 1 - o.hist[0] / o.reps, mean = S.sum(o.hist.map((c, k) => c * k)) / o.reps;
+      ST.stat("da-o1", o.first.filter((p) => p <= a).length + `<small>/ ${n}개</small>`); ST.stat("da-o2", ST.pct(any)); ST.stat("da-o3", ST.pct(1 - (1 - a) ** n)); ST.stat("da-o4", mean.toFixed(2) + "<small>개</small>");
+    }, { height: 430 });
+    $("da-go").onclick = () => { seed++; run(); };
+  }
+  /* 귀무가설이 모두 참인 z 통계량 m개(모든 쌍의 상관 rho)를 reps번. hist[k]는 거짓 양성이 k개인 횟수, first는 첫 대시보드의 p값 */
+  function dashSim(m, rho, seed, reps, alpha) {
+    const r = Stats.rng(seed), z = Stats.norm.inv(1 - alpha / 2), a = Math.sqrt(rho), b = Math.sqrt(1 - rho), hist = new Array(m + 1).fill(0); let first = null;
+    for (let i = 0; i < reps; i++) {
+      const f = r.n(), x = new Array(m); let k = 0;
+      for (let j = 0; j < m; j++) { x[j] = a * f + b * r.n(); if (Math.abs(x[j]) >= z) k++; }
+      hist[k]++;
+      if (!first) first = x.map((v) => 2 * Stats.norm.sf(Math.abs(v)));
+    }
+    return { hist, first, reps };
+  }
+
+  /* 보정 방법 단계별 */
+  {
+    const BASE = [0.001, 0.0053, 0.006, 0.0205, 0.024, 0.041, 0.09, 0.21, 0.48, 0.77], TOP = 0.1, A = 0.05, M = BASE.length;
+    let ps = BASE.slice(), geo = null, view = null;
+    const draw = () => view && view.redraw(), method = ST.seg("bh-m", () => { step.set(step()); draw(); });
+    const step = ST.range("bh-s", (v) => { const n = mtSteps(ps, method(), A).steps.length; return v >= n ? `끝(${n}단계)` : `${v} / ${n}단계`; }, draw);
+    step.set(step());
+    const f4 = (v) => (v < 0.1 ? v.toFixed(4) : v.toFixed(2));
+    view = ST.canvas("#cv-bh", (ctx, w, h) => {
+      const P = ST.palette(), mt = method(), r = mtSteps(ps, mt, A), n = Math.min(step(), r.steps.length), shown = r.steps.slice(0, n), last = shown[n - 1];
+      const k = mt === "bh" ? (last.ok ? last.rank : 0) : shown.filter((s) => s.ok).length, thr = { bonf: () => A / M, holm: (q) => A / (M - q + 1), bh: (q) => (q * A) / M }, col = { bonf: P.c4, holm: P.c5, bh: P.c2 };
+      const ch = ST.chart(ctx, { x: 58, y: 34, w: w - 76, h: h - 34 - 46 }, { x: [0.5, M + 0.5], y: [0, TOP], xTicks: S.range(M, (i) => i + 1), xFmt: (v) => v + (w < 480 ? "" : "위"), xLabel: "p값이 작은 순위", yLabel: "p값", yTicks: [0, 0.02, 0.04, 0.06, 0.08, 0.1], series: ["bonf", "holm", "bh"].map((q) => ({ data: S.range(M, (i) => [i + 1, thr[q](i + 1)]), color: col[q], width: q === mt ? 4 : 1.5, dash: q === mt ? [] : [5, 4] })) });
+      geo = { ch, pts: [] };
+      r.order.forEach((id, i) => {
+        const p = ps[id], x = ch.X(i + 1), over = p > TOP, y = over ? ch.box.y - 4 : ch.Y(p), rej = i < k, now = last.rank === i + 1;
+        geo.pts.push([id, x, y]);
+        ctx.fillStyle = rej ? P.c3 : P.bg; ctx.strokeStyle = rej ? P.c3 : P.dim; ctx.lineWidth = 2.2;
+        ctx.beginPath(); if (over) { ctx.moveTo(x, y - 8); ctx.lineTo(x - 8, y + 6); ctx.lineTo(x + 8, y + 6); ctx.closePath(); } else ctx.arc(x, y, 7, 0, 7); ctx.fill(); ctx.stroke();
+        if (over) ST.text(ctx, w < 480 ? p.toFixed(2).slice(1) : p.toFixed(2), x, y - 18, { align: "center", size: w < 480 ? 10 : 11, mono: true, color: P.dim });
+        if (now) { ctx.strokeStyle = P.text; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 13, 0, 7); ctx.stroke(); }
+      });
+      const why = { bonf: () => (last.ok ? "기각한다." : "기각하지 않는다."), holm: () => (last.ok ? "기각하고 다음 순위로 간다." : "여기서 멈추고 남은 순위는 모두 기각하지 않는다."), bh: () => (last.ok ? `처음 통과했으므로 1위부터 ${last.rank}위까지 모두 기각한다.` : n === r.steps.length ? "모든 순위가 통과하지 못했으므로 하나도 기각하지 않는다." : "통과하지 못했으므로 위 순위로 올라간다.") };
+      ST.stat("bh-msg", `${last.rank}위의 p값 ${f4(last.p)} ${last.ok ? "≤" : "&gt;"} 기준 ${f4(last.thr)} → ${why[mt]()}`);
+      ST.stat("bh-o0", ps.filter((p) => p <= A).length + "<small>개</small>"); ["bonf", "holm", "bh"].forEach((q, i) => ST.stat(`bh-o${i + 1}`, mtSteps(ps, q, A).k + "<small>개 기각</small>"));
+    }, { height: 360 });
+    ST.drag("#cv-bh", {
+      hit: (x, y) => { let best = null, bd = 18; geo.pts.forEach(([id, px, py]) => { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = id; } }); return best; },
+      move: (id, x, y) => { const b = geo.ch.box, v = ((b.y + b.h - y) / b.h) * TOP; ps[id] = v > TOP ? 0.5 : Math.max(0.0001, v); step.set(step()); },
+    });
+    $("bh-reset").onclick = () => { ps = BASE.slice(); step.set(10); };
+  }
+  /* p값 목록에 방법을 한 단계씩 적용한다. order는 순위별 원래 번호, k는 기각한 개수 */
+  function mtSteps(ps, method, alpha) {
+    const m = ps.length, order = Stats.range(m).sort((a, b) => ps[a] - ps[b] || a - b), steps = [];
+    const add = (rank, thr) => { const p = ps[order[rank - 1]], ok = p <= thr + 1e-12; steps.push({ rank, p, thr, ok }); return ok; };
+    let k = 0;
+    if (method === "bonf") for (let i = 1; i <= m; i++) { if (add(i, alpha / m)) k++; }
+    if (method === "holm") for (let i = 1; i <= m && add(i, alpha / (m - i + 1)); i++) k++;
+    if (method === "bh") for (let i = m; i >= 1; i--) if (add(i, (i * alpha) / m)) { k = i; break; }
+    return { order, steps, k };
+  }
+
+  /* 네 방법 비교 */
+  {
+    const NAMES = ["보정 없음", "본페로니", "홀름", "BH"];
+    let seed = 1, res = null, view = null;
+    const run = () => { res = mtCompare(m(), Math.round(m() * f()), d(), seed, 1000); view && view.redraw(); };
+    const m = ST.range("mt-m", (v) => v + "개", () => run()), f = ST.range("mt-f", (v) => `${ST.pct(v, 0)}(${Math.round(m() * v)}개)`, () => run()), d = ST.range("mt-d", (v) => v.toFixed(1), () => run());
+    m.el.addEventListener("input", () => f.set(f()));
+    run();
+    view = ST.canvas("#cv-mt", (ctx, w, h) => {
+      const P = ST.palette(), ch = ST.chart(ctx, null, { x: [0, 4], y: [0, 1.08], xTicks: [0.5, 1.5, 2.5, 3.5], xFmt: (v) => NAMES[Math.floor(v)], yLabel: "비율", yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1], yFmt: (v) => ST.pct(v, 0) });
+      [["fwer", P.c3], ["fdr", P.c4], ["power", P.c2]].forEach(([key, c], j) => {
+        ST.bars(ctx, ch, res.map((q, i) => [i + 0.14 + j * 0.25, i + 0.36 + j * 0.25, q[key] || 0]), { color: c, gap: 0 });
+        if (w >= 560) res.forEach((q, i) => { if (q[key] != null) ST.text(ctx, ST.pct(q[key], 0), ch.X(i + 0.25 + j * 0.25), ch.Y(Math.max(q[key], 0.05)) - 10, { align: "center", size: 11.5, bold: true }); });
+      });
+      ctx.strokeStyle = P.text; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(ch.X(0), ch.Y(0.05)); ctx.lineTo(ch.X(4), ch.Y(0.05)); ctx.stroke(); ctx.setLineDash([]);
+      const c = (v) => `<td class="num">${v == null ? "—" : ST.pct(v)}</td>`;
+      $("mt-tab").innerHTML = `<thead><tr><th>방법</th><th>FWER</th><th>FDR</th><th>평균 검정력</th></tr></thead><tbody>${res.map((q, i) => `<tr><td>${NAMES[i]}</td>${c(q.fwer)}${c(q.fdr)}${c(q.power)}</tr>`).join("")}</tbody>`;
+    }, { aspect: 0.44, minHeight: 270, maxHeight: 350 });
+    $("mt-go").onclick = () => { seed++; run(); };
+  }
+  /* 독립인 양측 z 검정 m개(그중 m1개는 효과 delta). 반환 순서: 보정 없음, 본페로니, 홀름, BH. |z|의 순위별 기준과 비교한다 */
+  function mtCompare(m, m1, delta, seed, reps) {
+    const r = Stats.rng(seed), q = (a) => Stats.norm.inv(1 - a / 2), raw = q(0.05), bon = q(0.05 / m), holm = Stats.range(m, (i) => q(0.05 / (m - i))), bh = Stats.range(m, (i) => q((0.05 * (i + 1)) / m));
+    const sum = Stats.range(4, () => ({ any: 0, fdp: 0, tp: 0 }));
+    for (let t = 0; t < reps; t++) {
+      const z = new Array(m);
+      for (let j = 0; j < m; j++) z[j] = [Math.abs(r.n(j < m1 ? delta : 0)), j < m1];
+      z.sort((a, b) => b[0] - a[0]);
+      const ks = [0, 0, 0, 0];
+      while (ks[0] < m && z[ks[0]][0] >= raw) ks[0]++;
+      while (ks[1] < m && z[ks[1]][0] >= bon) ks[1]++;
+      while (ks[2] < m && z[ks[2]][0] >= holm[ks[2]]) ks[2]++;
+      for (let i = m; i >= 1; i--) if (z[i - 1][0] >= bh[i - 1]) { ks[3] = i; break; }
+      ks.forEach((k, g) => { let tp = 0; for (let i = 0; i < k; i++) if (z[i][1]) tp++; const fp = k - tp; if (fp) sum[g].any++; sum[g].fdp += k ? fp / k : 0; sum[g].tp += tp; });
+    }
+    return sum.map((s) => ({ fwer: s.any / reps, fdr: s.fdp / reps, power: m1 ? s.tp / (m1 * reps) : null }));
+  }
+
+  /* 갈림길 */
+  {
+    const REPS = 2000;
+    let seed = 14, paths = [], tally = null, view = null;
+    const on = (id) => $(id).checked, opt = () => ({ y: on("fk-y"), t: on("fk-t"), s: on("fk-s"), n: on("fk-n") });
+    const readout = () => {
+      const sig = paths.filter((q) => q.p <= 0.05).length;
+      ST.stat("fk-o1", `${sig}<small>/ ${paths.length}개</small>`); ST.stat("fk-o2", Math.min(...paths.map((q) => q.p)).toFixed(3));
+      ST.stat("fk-o3", ST.pct(tally.base / REPS)); ST.stat("fk-o4", ST.pct(tally.any / REPS));
+    };
+    const restart = () => { paths = forkPaths(forkData(S.rng(seed)), opt()); tally = forkSim(opt(), 700 + seed, REPS); view && view.redraw(); };
+    restart();
+    view = ST.canvas("#cv-fk", (ctx, w, h) => {
+      const P = ST.palette(), left = w < 480 ? 62 : 84, rowH = 15, mh = rowH * 9, list = paths.slice().sort((a, b) => a.d - b.d), n = list.length;
+      const ci = list.map((q) => { const e = S.t.inv(0.975, q.df) * q.se; return [q.d - e, q.d + e]; }), R = Math.max(1, Math.ceil(Math.max(...ci.flat().map(Math.abs)) * 5) / 5);
+      const ch = ST.chart(ctx, { x: left, y: 14, w: w - left - 14, h: h - mh - 50 }, { x: [0, n], y: [-R, R], xTicks: [], yTicks: [-R, -R / 2, 0, R / 2, R], yFmt: (v) => mns(v.toFixed(1)) });
+      ST.text(ctx, "차이(B − A)와 95% 구간", left + 6, 22, { size: 12, color: P.dim });
+      ctx.strokeStyle = P.axis; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(ch.X(0), ch.Y(0)); ctx.lineTo(ch.X(n), ch.Y(0)); ctx.stroke();
+      const rows = ["지표 1", "지표 2", "이상치 포함", "이상치 제외", "전체", "신규", "기존", "30명", "40명"], y0 = h - mh - 20, has = (q) => [q.y === 0, q.y === 1, q.t === 0, q.t === 1, q.s === 0, q.s === 1, q.s === 2, q.n === 30, q.n === 40];
+      rows.forEach((t, j) => ST.text(ctx, w < 480 ? t.replace("이상치 ", "이상치") : t, left - 8, y0 + (j + 0.5) * rowH, { align: "right", size: w < 480 ? 9.5 : 11.5, color: P.dim }));
+      [2, 4, 7].forEach((j) => { ctx.strokeStyle = P.grid; ctx.beginPath(); ctx.moveTo(left, y0 + j * rowH); ctx.lineTo(w - 14, y0 + j * rowH); ctx.stroke(); });
+      list.forEach((q, i) => {
+        const x = ch.X(i + 0.5), sig = q.p <= 0.05, c = sig ? P.c3 : P.faint, pre = q.y === 0 && q.t === 0 && q.s === 0 && q.n === 30;
+        ctx.strokeStyle = c; ctx.lineWidth = sig ? 3 : 2; ctx.beginPath(); ctx.moveTo(x, ch.Y(ci[i][0])); ctx.lineTo(x, ch.Y(ci[i][1])); ctx.stroke();
+        const py = ch.Y(q.d); ctx.fillStyle = pre ? P.c1 : c; ctx.beginPath();
+        if (pre) { ctx.moveTo(x, py - 8); ctx.lineTo(x + 7, py); ctx.lineTo(x, py + 8); ctx.lineTo(x - 7, py); ctx.closePath(); } else ctx.arc(x, py, 4, 0, 7);
+        ctx.fill();
+        has(q).forEach((v, j) => { if (!v) return; ctx.fillStyle = pre ? P.c1 : c; ctx.beginPath(); ctx.arc(x, y0 + (j + 0.5) * rowH, w < 480 ? 3 : 4, 0, 7); ctx.fill(); });
+      });
+      ST.text(ctx, "경로 하나가 세로줄 하나(추정값이 작은 순서)", left + (w - left) / 2, h - 8, { align: "center", size: 11.5, color: P.dim });
+      readout();
+    }, { height: 420 });
+    ["fk-y", "fk-t", "fk-s", "fk-n"].forEach((id) => $(id).addEventListener("change", restart));
+    $("fk-go").onclick = () => { seed++; restart(); };
+  }
+  /* 효과가 없는 자료: 두 집단에 40명씩, [지표 1, 지표 2(상관 0.5), 고객 종류(1 신규, 2 기존)] */
+  function forkData(r) {
+    return [0, 1].map(() => Stats.range(40, () => { const u = r.n(); return [u, 0.5 * u + Math.sqrt(0.75) * r.n(), 1 + r.bern(0.5)]; }));
+  }
+  /* 켜 놓은 갈림길의 모든 조합에서 웰치 t 검정. 첫 번째가 미리 정한 경로다 */
+  function forkPaths(data, o) {
+    const out = [], sum = (v) => { let m = 0, s = 0; for (const x of v) m += x; m /= v.length; for (const x of v) s += (x - m) * (x - m); return [v.length, m, s / (v.length - 1)]; };
+    for (const n of o.n ? [30, 40] : [30]) for (const s of o.s ? [0, 1, 2] : [0]) for (const y of o.y ? [0, 1] : [0]) {
+      const raw = data.map((g) => { const v = []; for (let i = 0; i < n; i++) if (!s || g[i][2] === s) v.push(g[i][y]); return v; });
+      for (const t of o.t ? [0, 1] : [0]) {
+        const [a, b] = raw.map((v) => { if (v.length < 3) return [0, 0, 0]; const q = sum(v); if (!t) return q; const lim = 2.5 * Math.sqrt(q[2]); return sum(v.filter((x) => Math.abs(x - q[1]) <= lim)); });
+        if (a[0] < 3 || b[0] < 3) continue;
+        const va = a[2] / a[0], vb = b[2] / b[0], se = Math.sqrt(va + vb), df = (va + vb) ** 2 / (va ** 2 / (a[0] - 1) + vb ** 2 / (b[0] - 1)), d = b[1] - a[1];
+        out.push({ n, s, y, t, d, se, df, p: Stats.t.p2(d / se, df) });
+      }
+    }
+    return out;
+  }
+  /* 자료를 reps번 새로 만들어 유의한 횟수를 센다(any: 하나라도, base: 미리 정한 경로) */
+  function forkSim(o, seed, reps) {
+    const r = Stats.rng(seed); let any = 0, base = 0;
+    for (let i = 0; i < reps; i++) { const q = forkPaths(forkData(r), o); if (q[0].p <= 0.05) base++; if (q.some((v) => v.p <= 0.05)) any++; }
+    return { any, base };
+  }
+
+  /* 출판 편향 */
+  {
+    let seed = 3, res = [], view = null;
+    const run = () => { res = funnelSim(d(), p(), seed, 300); view && view.redraw(); };
+    const d = ST.range("fu-d", (v) => v.toFixed(2), () => run()), p = ST.range("fu-p", (v) => ST.pct(v, 0), () => run());
+    $("fu-h").addEventListener("change", () => view.redraw());
+    run();
+    view = ST.canvas("#cv-fu", (ctx, w, h) => {
+      const P = ST.palette(), dd = d(), SE = 0.48, pub = res.filter((o) => o.pub), all = pooled(res), pm = pub.length ? pooled(pub) : null;
+      const ch = ST.chart(ctx, { x: 62, y: 30, w: w - 80, h: h - 30 - 46 }, { x: [-1.2, 1.8], y: [SE, 0], xTicks: [-1, -0.5, 0, 0.5, 1, 1.5], yTicks: [0, 0.1, 0.2, 0.3, 0.4], xLabel: "추정한 효과 d", yLabel: "표준오차(위로 갈수록 정밀)", xFmt: (v) => mns(v), series: [{ data: [[dd - 1.96 * SE, SE], [dd, 0], [dd + 1.96 * SE, SE]], color: P.faint, width: 1.6 }] });
+      ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip();
+      res.forEach((o) => {
+        if (!o.pub && !$("fu-h").checked) return;
+        ctx.beginPath(); ctx.arc(ch.X(o.est), ch.Y(o.se), 4, 0, 7);
+        if (o.pub) { ctx.fillStyle = P.c1; ctx.globalAlpha = 0.75; ctx.fill(); ctx.globalAlpha = 1; } else { ctx.strokeStyle = P.faint; ctx.lineWidth = 1.2; ctx.stroke(); }
+      });
+      ctx.restore();
+      const line = (v, c, dash) => { ctx.strokeStyle = c; ctx.lineWidth = 2.5; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(ch.X(v), ch.box.y - 4); ctx.lineTo(ch.X(v), ch.box.y + ch.box.h); ctx.stroke(); ctx.setLineDash([]); };
+      line(dd, P.text, []);
+      if (pm != null) line(pm, P.c3, [6, 4]);
+      ST.text(ctx, "진짜 효과", ch.X(dd) - 6, 14, { align: "right", size: 12, bold: true });
+      if (pm != null) ST.text(ctx, "발표된 연구의 평균", ch.X(pm) + 6, 14, { size: 12, bold: true });
+      ST.stat("fu-o1", mns(all.toFixed(2))); ST.stat("fu-o2", pm == null ? "—" : mns(pm.toFixed(2))); ST.stat("fu-o3", pub.length + "<small>/ 300건</small>"); ST.stat("fu-o4", pub.length ? ST.pct(pub.filter((o) => o.sig).length / pub.length, 0) : "—");
+    }, { height: 390 });
+    $("fu-go").onclick = () => { seed++; run(); };
+  }
+  /* 연구 k건: 집단 인원은 10~200명(로그 눈금에서 균등). 양의 방향으로 유의하면 발표하고, 나머지는 확률 prob로 발표한다 */
+  function funnelSim(d, prob, seed, k) {
+    const r = Stats.rng(seed), z = Stats.norm.inv(0.975), out = [];
+    for (let i = 0; i < k; i++) {
+      const n = Math.round(10 * Math.pow(20, r())), se = Math.sqrt(2 / n), est = r.n(d, se), u = r(), sig = Math.abs(est / se) >= z;
+      out.push({ n, se, est, sig, pub: (sig && est > 0) || u < prob });
+    }
+    return out;
+  }
+  /* 표준오차 제곱의 역수로 가중한 평균 */
+  function pooled(list) {
+    return Stats.weightedMean(list.map((o) => o.est), list.map((o) => 1 / (o.se * o.se)));
+  }
+})();
+</script>
+</body>
+</html>

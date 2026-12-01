@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>다중 회귀와 로지스틱 회귀 · StatBook</title>
+<meta name="description" content="다른 변수가 같을 때의 기울기가 뜻하는 것, 누락변수 편향과 통제하면 나빠지는 변수, 상호작용과 다중공선성, 오즈비의 해석, 과적합과 검증을 직접 실험하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/stats.js"></script>
+<style>.sim-view.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } @media (max-width: 640px) { .sim-view.pair { grid-template-columns: minmax(0, 1fr); } }</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="stat"></script>
+</head>
+<body data-chapter="multireg">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 15</div>
+    <h1>다중 회귀와 로지스틱 회귀</h1>
+    <p class="lead">우리 서점의 마케터가 앱 알림을 많이 받은 고객일수록 책을 적게 산다는 사실을 발견했다. 알림을 한 번 더 받은 고객은 구매 금액이 평균 1,740원 적었다. 알림을 줄여야 할까? 그런데 알림 담당자는 요즘 활동이 뜸한 고객에게 일부러 알림을 더 많이 보내고 있었다. 활동 수준이 비슷한 고객끼리 비교하자 방향이 뒤집혀, 알림이 한 번 많을 때 구매 금액이 1,450원 많았다. 이 장에서는 ‘다른 조건이 같다면’을 숫자로 계산하는 법과, 그 계산을 언제 믿으면 안 되는지 배운다.</p>
+    <ul class="objectives">
+      <li>다중회귀 계수의 뜻을 설명하고, 변수를 빠뜨렸을 때 계수가 어느 쪽으로 치우치는지 예측한다.</li>
+      <li>넣어야 하는 변수와 넣으면 오히려 나빠지는 변수를 구분한다.</li>
+      <li>범주형 변수의 기준 범주, 상호작용, 다중공선성이 계수의 해석에 미치는 영향을 안다.</li>
+      <li>로지스틱 회귀의 오즈비를 확률의 차이로 바꿔 설명한다.</li>
+      <li>훈련 오차와 검증 오차를 구분하고, 설명과 예측 중 어느 것이 목적인지에 따라 모형을 고른다.</li>
+    </ul>
+  </header>
+
+  <section id="hold">
+    <h2>‘다른 변수가 같다면’은 어떻게 계산할까</h2>
+    <p>앞의 이야기를 고객 열 명으로 줄여 보자(가상의 자료). x는 한 달에 받은 알림 수, y는 그달의 구매 금액(천 원), z는 활동이 활발한 고객인지(1 또는 0)를 나타낸다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>알림 수 x</th><th>구매 금액 y(천 원)</th></tr></thead>
+      <tbody>
+        <tr><td>활발한 고객(z = 1)</td><td>1 · 2 · 3 · 4 · 5</td><td>26 · 27 · 30 · 29 · 33</td></tr>
+        <tr><td>뜸한 고객(z = 0)</td><td>6 · 7 · 8 · 9 · 10</td><td>12 · 15 · 14 · 18 · 17</td></tr>
+      </tbody>
+    </table></div>
+    <p>열 명에게 직선 하나를 맞추면 기울기는 −1.74다. 그런데 어느 집단을 따로 보아도 알림이 많을수록 구매 금액이 크다. <span class="term">다중회귀</span><span class="en">(multiple regression)</span>는 두 변수를 식에 함께 넣어 이 차이를 나눈다.</p>
+    <div class="formula">\[ \hat{y} = 3.60 + 1.45\,x + 21.05\,z \]<div class="where">1.45는 <b>활동 수준 z가 같은 고객끼리</b> 비교했을 때, 알림 수가 1 많은 고객의 예측 구매 금액이 얼마나 많은지를 나타낸다. 21.05는 알림 수가 같을 때 활발한 고객과 뜸한 고객의 차이다.</div></div>
+    <p>계수 하나는 “식에 들어 있는 <b>다른 변수가 모두 같고 이 변수만 1 다른</b> 관측끼리 예측값이 얼마나 다른가”를 뜻한다. 어떤 변수를 함께 넣었는지에 따라 계수의 뜻이 바뀐다. 그래서 같은 변수의 계수라도 모형마다 다를 수 있다. 하나의 ‘진짜 계수’를 놓고 여러 모형이 경쟁하는 것이 아니라, 모형마다 <b>다른 질문</b>에 답하기도 한다.</p>
+    <h3>겹치는 부분을 빼고 남은 것끼리 비교한다</h3>
+    <p>알림 수와 활동 수준은 함께 움직인다. 다중회귀는 알림 수에서 활동 수준으로 설명되는 부분을 빼고, 남은 부분만으로 기울기를 구한다. 정확히는 다음 세 단계와 같다.</p>
+    <ol>
+      <li>y를 z로 회귀해 잔차를 구한다. 여기서는 구매 금액에서 각 집단의 평균을 뺀 값이다.</li>
+      <li>x를 z로 회귀해 잔차를 구한다. 여기서는 알림 수에서 각 집단의 평균을 뺀 값이다.</li>
+      <li>첫 번째 잔차를 두 번째 잔차로 회귀한다. 이 기울기가 다중회귀에서 x의 계수와 <b>정확히</b> 같다.</li>
+    </ol>
+    <p>이것을 <span class="term">프리시–워–러벨 정리</span><span class="en">(Frisch–Waugh–Lovell theorem, FWL)</span>라고 한다. 변수가 수십 개여도 원리는 같다. 이를 알면 “다른 변수가 같다면”이라는 말의 한계도 보인다. x의 거의 모든 변동이 다른 변수로 설명된다면 비교할 것이 거의 남지 않는다. 또 선형식으로 z를 뺐기 때문에, z와의 관계를 엉뚱한 모양으로 가정하면 조정이 부족할 수 있다.</p>
+    <figure class="diagram" id="fig-fwl">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 315" style="min-width:660px" role="img" aria-label="왼쪽은 전체 기울기는 음수지만 집단 안의 기울기는 양수인 산점도, 오른쪽은 집단 평균을 뺀 값의 기울기 1.45">
+        <path d="M60 20 V260 H385" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="120" y="279">2</text><text x="180" y="279">4</text><text x="240" y="279">6</text><text x="300" y="279">8</text><text x="360" y="279">10</text></g>
+        <g class="t-mono" text-anchor="end"><text x="52" y="246.8">10</text><text x="52" y="160.8">20</text><text x="52" y="74.8">30</text></g>
+        <path d="M78 65.4 L372 212" stroke="var(--text-dim)" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+        <path d="M78 109.3 L222 49.5" stroke="var(--c2)" stroke-width="2.5" fill="none"/><g fill="var(--c2)"><circle cx="90" cy="105.2" r="5.5"/><circle cx="120" cy="96.6" r="5.5"/><circle cx="150" cy="70.8" r="5.5"/><circle cx="180" cy="79.4" r="5.5"/><circle cx="210" cy="45" r="5.5"/></g>
+        <path d="M228 228 L372 168.2" stroke="var(--c1)" stroke-width="2.5" fill="none"/><g fill="var(--c1)"><circle cx="240" cy="225.6" r="5.5"/><circle cx="270" cy="199.8" r="5.5"/><circle cx="300" cy="208.4" r="5.5"/><circle cx="330" cy="174" r="5.5"/><circle cx="360" cy="182.6" r="5.5"/></g>
+        <path d="M450 20 V260 H760" class="s-axis" fill="none"/><path d="M600 20 V260 M450 140 H760" class="s-line" stroke-dasharray="3 5"/>
+        <g class="t-mono" text-anchor="middle"><text x="496" y="279">−2</text><text x="548" y="279">−1</text><text x="600" y="279">0</text><text x="652" y="279">1</text><text x="704" y="279">2</text></g>
+        <g class="t-mono" text-anchor="end"><text x="442" y="224">−4</text><text x="442" y="144">0</text><text x="442" y="64">4</text></g>
+        <path d="M470 212.5 L730 67.5" stroke="var(--c3)" stroke-width="2.5" fill="none"/>
+        <g fill="var(--c2)"><circle cx="496" cy="200" r="5.5"/><circle cx="548" cy="180" r="5.5"/><circle cx="600" cy="120" r="5.5"/><circle cx="652" cy="140" r="5.5"/><circle cx="704" cy="60" r="5.5"/></g>
+        <g fill="var(--c1)"><circle cx="496" cy="204" r="5.5"/><circle cx="548" cy="144" r="5.5"/><circle cx="600" cy="164" r="5.5"/><circle cx="652" cy="84" r="5.5"/><circle cx="704" cy="104" r="5.5"/></g>
+        <text x="222" y="304" text-anchor="middle" class="t-dim">알림 수 x</text><text x="606" y="304" text-anchor="middle" class="t-dim">알림 수에서 집단 평균을 뺀 값</text>
+        <text x="24" y="140" text-anchor="middle" class="t-dim" transform="rotate(-90 24 140)">구매 금액(천 원)</text>
+        <text x="236" y="44" class="t" style="font-weight:700">활발한 고객</text><text x="90" y="236" class="t" style="font-weight:700">뜸한 고객</text><text x="252" y="104" class="t-dim">전체 직선 −1.74</text>
+        <text x="612" y="36" class="t" style="font-weight:700">기울기 1.45</text><text x="612" y="250" class="t-dim">세로: 금액에서 집단 평균을 뺀 값</text>
+      </svg></div>
+      <figcaption><b>그림 15-1.</b> 왼쪽에서 점선은 모든 고객에게 맞춘 직선이고, 실선은 기울기가 같다고 둔 다중회귀의 직선이다. 오른쪽은 x와 y에서 집단 평균을 뺀 뒤 겹쳐 그린 그림이다. 두 집단의 차이가 없어지고, 남은 점의 기울기 1.45가 다중회귀의 계수가 된다.</figcaption>
+    </figure>
+    <h3>변수를 빠뜨리면 어느 쪽으로 치우칠까</h3>
+    <p>두 기울기의 차이는 우연이 아니다. 같은 표본에서 최소제곱으로 구하면 다음 식이 정확히 성립한다.</p>
+    <div class="formula">\[ \underbrace{b_{\text{짧은}}}_{-1.74} = \underbrace{b_{\text{긴}}}_{1.45} + \underbrace{g}_{21.05}\times\underbrace{d}_{-0.1515} \]<div class="where">\(b_{\text{짧은}}\)은 z를 뺀 회귀에서, \(b_{\text{긴}}\)은 z를 넣은 회귀에서 구한 x의 계수다. \(g\)는 긴 회귀에서 z의 계수, \(d\)는 z를 x로 회귀했을 때의 기울기다.</div></div>
+    <p>우리가 알고 싶은 것이 x의 효과인데 공통 원인 z를 빼서 생기는 차이를 <span class="term">누락변수 편향</span><span class="en">(omitted variable bias)</span>이라고 한다. 편향의 방향은 z와 두 변수의 관계로 예상할 수 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>z와 x가 양의 관계(d &gt; 0)</th><th>z와 x가 음의 관계(d &lt; 0)</th></tr></thead>
+      <tbody>
+        <tr><td><b>z가 클수록 y도 크다(g &gt; 0)</b></td><td>z를 빼면 x의 계수가 <b>커진다</b></td><td>z를 빼면 x의 계수가 <b>작아진다</b>(알림 예)</td></tr>
+        <tr><td><b>z가 클수록 y는 작다(g &lt; 0)</b></td><td>z를 빼면 x의 계수가 <b>작아진다</b></td><td>z를 빼면 x의 계수가 <b>커진다</b></td></tr>
+      </tbody>
+    </table></div>
+    <p>여기서 ‘커진다’와 ‘작아진다’는 절댓값이 아니라 수직선 위의 방향을 뜻한다. g나 d 중 하나가 0이면 기댓값에 편향이 없다. 측정하지 못한 변수도 이 표로 방향을 짐작하고, 결론이 뒤집히려면 얼마나 강한 관계가 필요한지 따져 볼 수 있다. 변수가 여럿 빠졌다면 편향이 함께 작용하므로 이렇게 간단히 정해지지 않는다.</p>
+  </section>
+
+  <section id="bad">
+    <h2>변수는 많이 넣을수록 좋을까</h2>
+    <p>그렇지 않다. 어떤 변수를 넣으면 편향이 줄고, 어떤 변수를 넣으면 없던 편향이 생긴다. 알림이 구매에 미치는 <b>전체 효과</b>를 알고 싶다고 하자. 가진 변수가 다음 세 구조 중 어디에 해당하는지에 따라 답이 다르다.</p>
+    <figure class="diagram" id="fig-roles">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 235" style="min-width:660px" role="img" aria-label="공통 원인은 넣고, 매개 변수와 충돌 변수는 전체 효과를 알고 싶을 때 넣지 않는다">
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="135" y="28">공통 원인(교란)</text><text x="400" y="28">중간 통로(매개)</text><text x="665" y="28">공통 결과(충돌)</text></g>
+        <path d="M268 18 V222 M532 18 V222" class="s-axis" stroke-dasharray="3 5"/>
+        <g class="s-acc" fill="none" style="stroke-width:2"><path d="M115 84 L84 120 m1 -10 l-1 10 l10 -2"/><path d="M155 84 L186 120 m-10 -2 l10 2 l-1 -10"/><path d="M102 138 H166 m-8 -5 l8 5 l-8 5"/><path d="M350 126 L378 92 m-10 2 l10 -2 l-1 10"/><path d="M422 92 L450 126 m-1 -10 l1 10 l-10 -2"/><path d="M370 138 H428 m-8 -5 l8 5 l-8 5"/><path d="M620 76 L644 108 m-10 -3 l10 3 l0 -10"/><path d="M710 76 L686 108 m0 -10 l0 10 l10 -3"/><path d="M632 60 H698 m-8 -5 l8 5 l-8 5"/></g>
+        <g class="f-surface" style="stroke:var(--border);stroke-width:1.5"><rect x="38" y="122" width="64" height="32" rx="8"/><rect x="168" y="122" width="64" height="32" rx="8"/><rect x="306" y="122" width="64" height="32" rx="8"/><rect x="430" y="122" width="64" height="32" rx="8"/><rect x="568" y="44" width="64" height="32" rx="8"/><rect x="700" y="44" width="64" height="32" rx="8"/></g>
+        <rect x="85" y="52" width="100" height="32" rx="8" class="f-ok-soft"/><rect x="354" y="60" width="92" height="32" rx="8" class="f-bad-soft"/><rect x="612" y="110" width="108" height="32" rx="8" class="f-bad-soft"/>
+        <g class="t" text-anchor="middle"><text x="70" y="143">알림</text><text x="200" y="143">구매</text><text x="338" y="143">알림</text><text x="462" y="143">구매</text><text x="600" y="65">알림</text><text x="732" y="65">구매</text><text x="135" y="73">활동 성향</text><text x="400" y="81">앱 방문</text><text x="666" y="131">고객센터 문의</text></g>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="135" y="186">○ 넣는다</text><text x="400" y="186">✕ 넣지 않는다</text><text x="665" y="186">✕ 넣지 않는다</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="135" y="208">섞인 차이를 걷어 낸다</text><text x="400" y="208">알고 싶은 효과를 지운다</text><text x="665" y="208">없던 관계를 만든다</text></g>
+      </svg></div>
+      <figcaption><b>그림 15-2.</b> 알림의 전체 효과를 추정할 때 세 변수를 어떻게 다룰지 정리한 그림. 화살표는 원인에서 결과로 향한다. 매개 변수를 빼고 남은 효과(직접 효과)가 궁금할 때도 있지만, 매개 변수와 결과에 함께 영향을 주는 다른 원인까지 고려해야 한다.</figcaption>
+    </figure>
+    <p>표본이 커도, p값이 작아도 어떤 구조인지는 알 수 없다. 변수가 <b>언제, 왜</b> 정해졌는지 알아야 한다. 알림보다 먼저 정해진 값(과거 구매, 가입 기간)은 공통 원인의 후보이고, 알림을 받은 뒤에 생긴 값(앱 방문, 장바구니, 문의)은 매개나 충돌 변수일 수 있다. 다만 먼저 정해진 변수라고 해서 모두 안전한 것은 아니다. 변수를 고르는 정확한 기준은 <a href="causal.html">17장</a>의 인과 그래프로 배운다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">x는 y를 조금 높인다. 그리고 x와 y는 모두 z를 높인다(충돌 구조). z를 모형에 넣으면 x의 계수는 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘충돌’을 고르고, z를 넣기 전과 후의 기울기를 비교하자.</p><div class="opts">
+      <button class="opt">변수를 더 통제했으므로 더 정확해진다</button><button class="opt">z는 결과일 뿐이므로 그대로다</button><button class="opt" data-correct>작아지고 부호가 바뀔 수도 있다</button>
+    </div><div class="quiz-exp">z가 같은 관측끼리 비교해 보자. x가 큰데도 z가 같으려면 y가 작은 편이어야 한다. 그래서 실제로 없던 음의 관계가 생기고, 관계가 강하면 원래의 작은 양의 효과를 뒤집는다.</div></div>
+
+    <div class="sim" id="sim-control">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>변수를 넣기 전과 넣은 뒤</h3></div>
+      <div class="sim-view pair"><div><canvas id="cv-ctl"></canvas></div><div><canvas id="cv-ctl2"></canvas></div></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>z가 낮은 관측</span><span><i class="dot" style="background:var(--text-faint)"></i>중간</span><span><i class="dot" style="background:var(--c2)"></i>z가 높은 관측</span><span><i style="background:var(--c3)"></i>맞춘 직선</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>z의 역할</span><div class="seg" id="ct-role"><button data-value="conf" class="on">교란</button><button data-value="med">매개</button><button data-value="col">충돌</button></div></div>
+        <label class="ctrl"><span>z와 이어진 관계의 강도 <output id="ct-k-out"></output></span><input type="range" id="ct-k" min="0" max="0.9" step="0.05" value="0.7"></label>
+        <div class="btn-row"><button class="btn primary" id="ct-go">300명 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">x의 진짜 전체 효과</span><span class="v" id="ct-o1">—</span></div>
+        <div class="stat"><span class="k">z를 넣지 않은 계수</span><span class="v" id="ct-o2">—</span></div>
+        <div class="stat"><span class="k">z를 넣은 계수</span><span class="v" id="ct-o3">—</span></div>
+        <div class="stat"><span class="k">전체 효과에 더 가까운 쪽</span><span class="v" id="ct-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 왼쪽은 원래 x와 y, 오른쪽은 x와 y에서 각각 z로 설명되는 부분을 뺀 잔차다. 오른쪽 직선의 기울기가 z를 넣은 다중회귀의 계수다. 강도를 0.7로 두고 세 역할을 비교해 보자. ‘교란’에서는 z를 넣어야 진짜 효과에 가까워지고, 나머지 두 경우에는 넣지 않아야 가깝다. ‘교란’에서는 강도를 0으로 낮추면 x와 z가 무관해지므로 두 계수 모두 진짜 효과 근처가 된다. ‘더 가까운 쪽’은 우리가 관계를 정해 자료를 만들었기 때문에 알 수 있다. 실제 자료만 보고는 알 수 없다. 모든 관계는 직선이고, 측정하지 못한 다른 교란 변수는 없다고 가정했다.</div>
+    </div>
+  </section>
+
+  <section id="inter">
+    <h2>범주형 변수와 상호작용</h2>
+    <p>방문 경로처럼 ‘검색, 앱, 제휴’ 중 하나인 변수는 1, 2, 3으로 바꿔 넣으면 안 된다. 그러면 세 경로가 순서대로 같은 간격만큼 떨어져 있다고 가정하게 된다. 대신 하나를 <span class="term">기준 범주</span><span class="en">(reference category)</span>로 정하고, 나머지는 해당하면 1, 아니면 0인 <span class="term">더미 변수</span><span class="en">(dummy variable)</span>로 만든다. 범주가 세 개라면 더미는 두 개면 된다. 절편이 있는 모형에 더미 세 개를 모두 넣으면 합이 항상 1이어서 계수를 하나로 정할 수 없다.</p>
+    <p>경로별 평균 주문 금액이 검색 26, 앱 31, 제휴 22(천 원)라고 하자. 다른 변수가 없는 회귀에서는 기준만 바꿔도 계수가 이렇게 달라진다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기준 범주</th><th class="num">절편</th><th>나머지 계수</th><th>앱의 예측값</th></tr></thead>
+      <tbody>
+        <tr><td>검색</td><td class="num">26</td><td>앱 +5, 제휴 −4</td><td>26 + 5 = 31</td></tr>
+        <tr><td>앱</td><td class="num">31</td><td>검색 −5, 제휴 −9</td><td>31</td></tr>
+      </tbody>
+    </table></div>
+    <p>예측값과 모형의 적합도는 같고, <b>무엇과 비교하는지</b>만 다르다. 그래서 더미 계수 하나의 p값으로 ‘방문 경로가 관련이 있는가’를 판단하면 기준을 어떻게 골랐는지에 따라 답이 달라진다. 변수 전체를 검정하려면 더미 계수를 한꺼번에 검정하는 F 검정을 쓴다. 기준은 비교하기 자연스럽고 관측이 충분한 범주로 정한다.</p>
+    <h3>기울기도 집단마다 다를 수 있다</h3>
+    <p>앱을 자주 방문하는 고객일수록 주문 금액이 큰데, 이 관계가 유료 회원에게서 더 강하다고 하자. 한 변수의 기울기가 다른 변수의 값에 따라 달라지는 것을 <span class="term">상호작용</span><span class="en">(interaction)</span>이라고 한다. 두 변수를 곱한 항을 넣어 나타낸다.</p>
+    <div class="formula">\[ \hat{y} = 20 + 1.0\,x + 2\,m + 1.5\,(x \times m) \]<div class="where">x는 방문 횟수, m은 유료 회원이면 1, 비회원이면 0이다. 비회원의 식은 \(20 + 1.0x\), 회원의 식은 \(22 + 2.5x\)다.</div></div>
+    <p>이 식에서 2는 ‘회원의 평균적인 효과’가 아니다. <b>방문 횟수가 0일 때</b> 회원과 비회원의 차이다. 방문이 4회라면 차이는 2 + 1.5 × 4 = 8이다. 마찬가지로 1.0은 전체 고객이 아니라 <b>비회원의</b> 기울기다. x에서 4를 빼고(<span class="term">중심화</span><span class="en">(centering)</span>) 다시 맞추면 회원 계수는 8로 바뀐다. 이때도 두 직선과 예측값, 상호작용 계수 1.5는 그대로다. 질문의 기준점을 옮긴 것이지 모형을 바꾼 것이 아니다. 그래서 “중심화했더니 회원 효과가 유의해졌다”는 말은 새로운 발견이 아닐 수 있다.</p>
+
+    <div class="sim" id="sim-inter">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>회원 계수는 어디에서 잰 차이일까</h3></div>
+      <div class="sim-view"><canvas id="cv-int"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>비회원</span><span><i style="background:var(--c2)"></i>회원</span><span><i style="background:var(--c3)"></i>회원 계수가 나타내는 차이</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>진짜 기울기의 차이 <output id="in-d-out"></output></span><input type="range" id="in-d" min="-2" max="3" step="0.5" value="1.5"></label>
+        <label class="ctrl"><span>방문 횟수에서 뺄 값 <output id="in-c-out"></output></span><input type="range" id="in-c" min="0" max="10" step="0.5" value="4"></label>
+        <div class="btn-row"><button class="btn primary" id="in-go">고객 120명 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">방문 계수(비회원의 기울기)</span><span class="v" id="in-o1">—</span></div>
+        <div class="stat"><span class="k">상호작용 계수(95% 구간)</span><span class="v" id="in-o2">—</span></div>
+        <div class="stat"><span class="k">회원 계수(95% 구간)</span><span class="v" id="in-o3">—</span></div>
+        <div class="stat"><span class="k">R²</span><span class="v" id="in-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ‘방문 횟수에서 뺄 값’을 0에서 10까지 옮겨 보자. 두 직선, 상호작용 계수, R²는 전혀 움직이지 않는다. 주황색 막대의 위치가 바뀌고, 그에 따라 회원 계수와 구간이 달라진다. 구간은 자료가 많은 가운데보다 0과 10 근처에서 넓다. 진짜 기울기의 차이를 0으로 두어도 표본에서 추정한 상호작용 계수는 정확히 0이 되지 않으므로, 회원 계수는 위치에 따라 달라진다. 그 변화만 보고 실제 상호작용이 있다고 판단하지 말고 <b>상호작용 계수의 구간</b>을 보자.</div>
+    </div>
+    <p>상호작용이 있는 모형에는 원칙적으로 각 변수의 주효과도 함께 넣는다. 주효과를 빼면 특별한 이유 없이 특정 지점에서 차이가 0이라고 가정하게 되고, 중심을 어디에 두느냐에 따라 예측까지 바뀐다. 또 “회원에서는 유의하고 비회원에서는 유의하지 않다”가 상호작용의 근거는 아니다. <b>두 기울기의 차이</b>, 즉 상호작용 계수와 그 신뢰구간을 봐야 한다.</p>
+  </section>
+
+  <section id="collinear">
+    <h2>함께 움직이는 변수들: 다중공선성</h2>
+    <p>광고 노출 수와 광고 클릭 수를 한 모형에 함께 넣었다. 두 변수 모두 매출과 강하게 연결되는데, 함께 넣으니 하나는 계수가 음수가 되고 둘 다 유의하지 않다. 노출이 많은 날에는 클릭도 많아서 “클릭이 같은데 노출만 다른 날”이 거의 없기 때문이다. 설명 변수들이 서로 거의 선형 관계를 이루는 상황을 <span class="term">다중공선성</span><span class="en">(multicollinearity)</span>이라고 한다.</p>
+    <div class="formula">\[ \operatorname{SE}(b_j) = \frac{\hat\sigma}{s_j\sqrt{n-1}}\sqrt{\text{VIF}_j}, \qquad \text{VIF}_j = \frac{1}{1-R_j^2} \]<div class="where">\(R_j^2\)는 변수 \(j\)를 나머지 설명 변수로 회귀했을 때의 결정계수다. <span class="term">분산팽창계수</span><span class="en">(variance inflation factor, VIF)</span>가 10이면, 나머지가 모두 같을 때 표준오차는 \(\sqrt{10} \approx 3.2\)배다.</div></div>
+    <p>식의 앞부분은 <a href="regression.html">14장</a>의 단순회귀에서 본 모양이다. 앞 절의 FWL을 떠올리면 VIF도 이해하기 쉽다. 다른 변수로 설명되는 부분을 빼면 x의 변동이 \(1-R_j^2\)배만 남고, 남은 변동이 적을수록 기울기는 크게 흔들린다. 완전히 같은 정보라면(예: cm와 m로 적은 키) 남는 것이 없어 계수를 하나로 정할 수 없다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">두 설명 변수의 상관을 0에서 0.95로 올리면, 두 변수가 예전처럼 함께 움직이는 새 자료에서의 예측은 어떻게 될까?(모형의 가정은 맞고 관측은 60개다.)</p><p class="wi-hint">아래 시뮬레이터에서 ‘새 자료의 예측 오차’를 보자.</p><div class="opts">
+      <button class="opt" data-correct>계수는 크게 흔들리지만 예측 오차는 거의 그대로다</button><button class="opt">계수와 예측 모두 세 배쯤 나빠진다</button><button class="opt">계수가 편향되므로 예측도 크게 편향된다</button>
+    </div><div class="quiz-exp">한 계수가 우연히 커지면 다른 계수는 작아져서, 두 변수가 함께 움직이는 곳의 예측에서는 상쇄된다. 다중공선성 자체가 계수를 편향되게 만드는 것도 아니다. 다만 두 변수가 예전과 달리 반대로 움직이는 새 자료에서는 예측이 크게 흔들린다.</div></div>
+
+    <div class="sim" id="sim-coll">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>상관이 커지면 계수가 어떻게 흔들릴까</h3></div>
+      <div class="sim-view"><canvas id="cv-coll"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>표본마다 추정한 두 계수</span><span><i class="dot" style="background:var(--c3)"></i>참값(1, 1)</span><span><i style="background:var(--text-dim)"></i>점선: 두 계수의 합이 2</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>두 설명 변수의 상관 ρ <output id="cl-r-out"></output></span><input type="range" id="cl-r" min="0" max="0.99" step="0.01" value="0.9"></label>
+        <label class="ctrl"><span>표본 크기 n <output id="cl-n-out"></output></span><input type="range" id="cl-n" min="20" max="200" step="10" value="60"></label>
+        <div class="btn-row"><button class="btn primary" id="cl-go">표본 400개 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">모집단의 VIF</span><span class="v" id="cl-o1">—</span></div>
+        <div class="stat"><span class="k">b₁의 표준편차</span><span class="v" id="cl-o2">—</span></div>
+        <div class="stat"><span class="k">b₁이 음수로 나온 표본</span><span class="v" id="cl-o3">—</span></div>
+        <div class="stat"><span class="k">b₁ + b₂의 표준편차</span><span class="v" id="cl-o4">—</span></div>
+        <div class="stat"><span class="k">새 자료의 예측 오차(RMSE)</span><span class="v" id="cl-o5">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ρ를 0에서 0.99까지 올리면 점들이 점선을 따라 길게 늘어난다. b₁만 보면 부호가 바뀌는 표본까지 나오지만 <b>두 계수의 합</b>은 오히려 안정적이고 예측 오차도 거의 변하지 않는다. n을 늘리면 점 구름 전체가 작아진다. 점들은 어느 설정에서나 참값(1, 1) 주위에 모여 있다. 두 변수의 분산은 1, 오차의 표준편차는 2다. 예측 오차는 두 변수가 같은 상관으로 움직이는 새 자료에서 계산한 값을 400개 표본에 대해 평균 낸 것이다. 화면 밖의 점도 계산에 넣는다.</div>
+    </div>
+    <p>VIF의 기준으로 5나 10을 쓰기도 하지만 넘었다고 무조건 변수를 뺄 일은 아니다. 교란 변수가 x와 강하게 연결된다고 빼면 <b>누락변수 편향</b>이 생긴다. 먼저 목적을 확인하자. 예측이 목적이면 두 변수의 관계가 앞으로도 유지될지 살핀다. 한 계수를 해석하고 싶다면 x의 값이 다른 변수와 따로 움직이는 자료를 더 모은다. 같은 개념을 여러 번 잰 변수라면 이론에 맞게 하나의 점수로 합치는 방법도 있다. 교란 변수를 조정하기 위해 넣었을 뿐이고 그 계수를 해석하지 않는다면, 교란 변수끼리의 VIF는 큰 문제가 아닐 수 있다.</p>
+    <div class="callout warn"><strong>표준화 계수로 변수의 중요도를 매길 수 있을까?</strong><p>x와 y를 표준편차로 나누면 단위가 다른 계수를 한 줄에 놓고 비교할 수 있다. 하지만 이 값은 <b>이번 자료에서 x가 얼마나 퍼져 있었는지</b>에 따라 달라진다. 광고비를 좁은 범위에서만 썼다면 1원의 효과가 커도 표준화 계수는 작다. 0과 1로 된 변수에서는 ‘표준편차 하나만큼 다르다’는 말도 자연스럽지 않다. 어떤 변수를 바꿀 수 있고 비용이 얼마나 드는지도 들어 있지 않다. 원래 단위의 계수와 실제로 가능한 변화량을 곱해 비교하는 편이 결정에 더 도움이 된다.</p></div>
+  </section>
+
+  <section id="logistic">
+    <h2>예와 아니요를 예측하는 로지스틱 회귀</h2>
+    <p>이번에는 고객이 구독을 해지할지 알고 싶다. 결과가 예(1) 또는 아니요(0)이면 평균은 곧 확률이다. 여기에 직선을 맞추면 0보다 작거나 1보다 큰 확률이 나올 수 있다. 좁은 범위에서 평균 확률의 차이를 추정할 때는 직선도 쓸 수 있지만, 확률을 0과 1 사이로 유지하려면 확률을 다른 척도로 바꾸는 편이 좋다.</p>
+    <p>확률 \(p\)를 일어나지 않을 확률 \(1-p\)로 나눈 값이 <span class="term">오즈</span><span class="en">(odds)</span>다. 확률이 20%면 오즈는 0.2 ÷ 0.8 = 0.25다. 오즈에 로그를 취하면 범위가 음의 무한대에서 양의 무한대까지로 넓어진다. 이 값에 직선을 맞추는 모형이 <span class="term">로지스틱 회귀</span><span class="en">(logistic regression)</span>다.</p>
+    <div class="formula">\[ \ln\frac{p}{1-p} = a + b\,x \quad\Longleftrightarrow\quad p = \frac{1}{1+e^{-(a+bx)}} \]<div class="where">왼쪽의 값을 <span class="term">로짓</span><span class="en">(logit)</span> 또는 로그오즈라고 한다. 계수는 최소제곱이 아니라, 관측한 결과가 나올 확률을 가장 크게 하는 <b>최대가능도법</b><span class="en">(maximum likelihood)</span>으로 구한다.</div></div>
+    <p>x가 1 크면 로그오즈가 b만큼 크고, 오즈는 \(e^b\)배다. 이 배율이 <span class="term">오즈비</span><span class="en">(odds ratio, OR)</span>다. 변수가 여러 개면 ‘식에 있는 다른 변수가 같을 때’라는 조건이 붙는다. 방문 횟수로 구매를 예측하는 \(a=-4,\ b=0.5\)인 모형에서는 방문이 한 번 많을 때마다 오즈가 \(e^{0.5}=1.65\)배다. 오즈비는 어디에서나 같지만 확률의 차이는 그렇지 않다.</p>
+    <figure class="diagram" id="fig-logit">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 305" style="min-width:600px" role="img" aria-label="S자 로지스틱 곡선에서 방문 4회에서 5회로 갈 때 확률은 6.3퍼센트포인트, 8회에서 9회로 갈 때 12.2퍼센트포인트 높아진다">
+        <path d="M70 20 V250 H760" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="70" y="270">0</text><text x="154" y="270">2</text><text x="238" y="270">4</text><text x="322" y="270">6</text><text x="406" y="270">8</text><text x="490" y="270">10</text><text x="574" y="270">12</text><text x="658" y="270">14</text><text x="742" y="270">16</text></g>
+        <g class="t-mono" text-anchor="end"><text x="62" y="254">0%</text><text x="62" y="144">50%</text><text x="62" y="34">100%</text></g>
+        <path d="M70 246 L84 245.3 L98 244.5 L112 243.6 L126 242.4 L140 241.1 L154 239.6 L168 237.8 L182 235.7 L196 233.3 L210 230.6 L224 227.4 L238 223.8 L252 219.7 L266 215 L280 209.9 L294 204.1 L308 197.8 L322 190.8 L336 183.4 L350 175.4 L364 166.9 L378 158.2 L392 149.1 L406 140 L420 130.9 L434 121.8 L448 113.1 L462 104.6 L476 96.6 L490 89.2 L504 82.2 L518 75.9 L532 70.1 L546 65 L560 60.3 L574 56.2 L588 52.6 L602 49.4 L616 46.7 L630 44.3 L644 42.2 L658 40.4 L672 38.9 L686 37.6 L700 36.4 L714 35.5 L728 34.7 L742 34" class="s-acc" style="stroke-width:2.5"/>
+        <path d="M238 223.8 H280 V209.9" stroke="var(--c3)" stroke-width="2.5" fill="none"/><circle cx="238" cy="223.8" r="5" fill="var(--c3)"/><circle cx="280" cy="209.9" r="5" fill="var(--c3)"/>
+        <path d="M406 140 H448 V113.1" stroke="var(--c3)" stroke-width="2.5" fill="none"/><circle cx="406" cy="140" r="5" fill="var(--c3)"/><circle cx="448" cy="113.1" r="5" fill="var(--c3)"/>
+        <text x="415" y="294" text-anchor="middle" class="t-dim">방문 횟수</text><text x="22" y="140" text-anchor="middle" class="t-dim" transform="rotate(-90 22 140)">구매 확률</text>
+        <text x="292" y="232" class="t">4회 → 5회: 11.9% → 18.2% (+6.3%p)</text>
+        <text x="462" y="146" class="t">8회 → 9회: 50.0% → 62.2% (+12.2%p)</text>
+      </svg></div>
+      <figcaption><b>그림 15-3.</b> 로그오즈로는 직선인 관계를 확률로 바꾸면 S자 곡선이 된다. 두 곳 모두 오즈비는 1.65로 같지만, 방문 한 번에 해당하는 확률 차이는 두 배쯤 다르다. 곡선은 확률 50%에서 가장 가파르다.</figcaption>
+    </figure>
+    <h3>오즈비는 위험비가 아니다</h3>
+    <p>“해지의 오즈비가 2”라는 결과를 “해지할 확률이 두 배”라고 쓰면 대개 틀린다. 확률의 배수는 <span class="term">위험비</span><span class="en">(risk ratio, RR)</span>다. 오즈비와 위험비는 결과가 드물 때만 비슷하고, 결과가 흔할수록 차이가 커진다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th class="num">비교 집단의 확률</th><th class="num">오즈비 2일 때의 확률</th><th class="num">위험비</th><th class="num">확률의 차이</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1%</td><td class="num">2.0%</td><td class="num">1.98</td><td class="num">+1.0%p</td></tr>
+        <tr><td class="num">10%</td><td class="num">18.2%</td><td class="num">1.82</td><td class="num">+8.2%p</td></tr>
+        <tr><td class="num">30%</td><td class="num">46.2%</td><td class="num">1.54</td><td class="num">+16.2%p</td></tr>
+        <tr><td class="num">50%</td><td class="num">66.7%</td><td class="num">1.33</td><td class="num">+16.7%p</td></tr>
+      </tbody>
+    </table></div>
+    <p>그래서 오즈비만 보고하지 말고 <b>확률의 차이</b>로 바꿔 함께 보고하자. 방법은 이렇다. 고객마다 다른 변수는 실제 값 그대로 두고, 관심 있는 변수만 한 번은 0, 한 번은 1로 놓고 확률을 예측한다. 두 예측값의 차이를 고객별로 구해 평균 낸다. 이렇게 하면 “이 모형에 따르면 이 고객들의 평균 해지 확률이 2.1%p 다르다”처럼 결정에 쓸 수 있는 말이 된다(2.1%p는 가상의 예). 이 차이를 조치의 효과로 읽으려면 앞에서 본 인과 조건을 여전히 만족해야 한다.</p>
+    <div class="callout deep"><strong>교란이 없어도 오즈비는 달라질 수 있다</strong><p>고객이 두 집단으로 절반씩 나뉘어 있고, 무작위로 절반에게 안내를 보냈다. 안내를 받으면 집단 A의 구매 확률은 20%에서 50%로, 집단 B는 50%에서 80%로 오른다. 두 집단의 오즈비는 모두 4다. 그런데 두 집단을 합친 확률은 35%에서 65%가 되어 오즈비는 3.45다. 무작위로 보냈으므로 교란이 없는데도 값이 다르다. 이런 성질을 <span class="term">비붕괴성</span><span class="en">(non-collapsibility)</span>이라고 한다. 확률의 차이는 세 경우 모두 30%p다. 그래서 변수를 넣었을 때 오즈비가 바뀌었다는 사실만으로 교란이 있었다고 결론 내릴 수 없다.</p></div>
+
+    <div class="sim" id="sim-logit">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>점을 옮겨 로지스틱 곡선 바꾸기</h3></div>
+      <div class="sim-view"><canvas id="cv-lgt"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c2)"></i>구매함(1)</span><span><i class="dot" style="background:var(--c1)"></i>구매하지 않음(0)</span><span><i style="background:var(--c3)"></i>예측한 구매 확률</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>처음 배치</span><div class="seg" id="lt-pre"><button data-value="mix" class="on">겹치는 자료</button><button data-value="weak">약한 관계</button><button data-value="sep">완전 분리</button></div></div>
+        <label class="check"><input type="checkbox" id="lt-ridge"> 큰 계수에 벌점 주기(L2)</label>
+        <div class="btn-row"><button class="btn" id="lt-del">점 하나 지우기</button><button class="btn" id="lt-reset">되돌리기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추정 상태</span><span class="v" id="lt-o1">—</span></div>
+        <div class="stat"><span class="k">계수 b</span><span class="v" id="lt-o2">—</span></div>
+        <div class="stat"><span class="k">오즈비(방문 1회)</span><span class="v" id="lt-o3">—</span></div>
+        <div class="stat"><span class="k">예측 확률(4회 → 5회)</span><span class="v" id="lt-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 점을 좌우로 끌면 방문 횟수가, 위아래로 끌면 구매 여부가 바뀐다. 빈 곳을 누르면 가까운 줄에 점이 생긴다(최대 40개). ‘완전 분리’에서는 방문 횟수 하나로 구매 여부가 완벽하게 나뉜다. 이때 계수를 키울수록 자료에 더 잘 맞으므로 최대가능도 추정값이 존재하지 않는다. 점 하나를 반대쪽 줄로 옮겨 겹치게 만들거나 벌점을 켜면 계수를 구할 수 있다. 벌점을 주면 유한한 값을 얻지만, 결과는 벌점의 크기에 따라 달라진다. 여기서는 방문 횟수의 단위를 바꾸지 않고 벌점의 세기를 1로 두었다.</div>
+    </div>
+    <p>이처럼 어떤 설명 변수나 그 조합이 0과 1을 완벽하게 나누는 상황을 <span class="term">완전 분리</span><span class="en">(complete separation)</span>라고 한다. 프로그램이 경고하거나, 계수와 표준오차가 터무니없이 큰 값으로 나오는 것이 신호다. 일부 관측만 경계에서 겹치는 ‘준완전 분리’에서도 비슷한 문제가 생긴다. 가장 먼저 변수에 <b>결과를 알고 나서야 생기는 정보</b>가 들어 있는지 확인하자. 해지 예측에 ‘해지 신청 페이지 방문’을 넣는 식이다. 표본이 작거나 결과가 드물어서 생긴 일이라면 자료를 더 모으거나, 피르트<span class="en">(Firth)</span> 방법처럼 벌점을 주는 추정을 쓴다.</p>
+    <h3>70%라고 했을 때 정말 70%인가</h3>
+    <p>고객을 위험한 순서로 잘 줄 세우는 것과 확률 자체를 맞히는 것은 다르다. 예측 확률이 비슷한 고객끼리 묶어, 실제로 결과가 일어난 비율과 비교해 보자. 10%로 예측한 고객들 중 실제로 약 10%가 해지했고 다른 구간도 그렇다면 확률이 잘 <span class="term">보정</span><span class="en">(calibration)</span>되었다고 말한다. 한 사람당 비용과 이익을 계산하려면 이 확인이 꼭 필요하다.</p>
+    <figure class="diagram" id="fig-cal">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 310" style="min-width:600px" role="img" aria-label="예측 확률과 실제 비율을 비교한 보정 그림. 너무 극단적으로 예측해 낮은 쪽은 과소, 높은 쪽은 과대 예측한다">
+        <path d="M80 30 V250 H380" class="s-axis" fill="none"/>
+        <g class="t-mono" text-anchor="middle"><text x="80" y="270">0%</text><text x="230" y="270">50%</text><text x="380" y="270">100%</text></g>
+        <g class="t-mono" text-anchor="end"><text x="72" y="254">0%</text><text x="72" y="144">50%</text><text x="72" y="34">100%</text></g>
+        <path d="M80 250 L380 30" class="s-line" stroke-dasharray="6 5"/>
+        <path d="M95 213.6 L125 188.8 L155 172.3 L185 158.5 L215 146.1 L245 133.9 L275 121.5 L305 107.7 L335 91.2 L365 66.4" class="s-acc"/><g class="f-acc"><circle cx="95" cy="213.6" r="5"/><circle cx="125" cy="188.8" r="5"/><circle cx="155" cy="172.3" r="5"/><circle cx="185" cy="158.5" r="5"/><circle cx="215" cy="146.1" r="5"/><circle cx="245" cy="133.9" r="5"/><circle cx="275" cy="121.5" r="5"/><circle cx="305" cy="107.7" r="5"/><circle cx="335" cy="91.2" r="5"/><circle cx="365" cy="66.4" r="5"/></g>
+        <text x="230" y="298" text-anchor="middle" class="t-dim">모형이 예측한 확률</text><text x="26" y="140" text-anchor="middle" class="t-dim" transform="rotate(-90 26 140)">실제로 일어난 비율</text>
+        <text x="430" y="70" class="t" style="font-weight:700">점선: 예측과 실제가 같다</text>
+        <text x="430" y="110" class="t">왼쪽 점들: 너무 낮게 예측했다</text><text x="430" y="132" class="t-dim">5%로 예측했지만 실제로는 16.5%</text>
+        <text x="430" y="172" class="t">오른쪽 점들: 너무 높게 예측했다</text><text x="430" y="194" class="t-dim">95%로 예측했지만 실제로는 83.5%</text>
+        <text x="430" y="234" class="t-dim">그래도 순서는 맞는다</text>
+      </svg></div>
+      <figcaption><b>그림 15-4.</b> 자신감이 지나친 가상의 모형. 예측 확률이 높을수록 실제 비율도 높아서 고객을 줄 세우는 데는 쓸 수 있지만, 확률을 그대로 믿으면 손익을 잘못 계산하게 된다. 과적합하면 흔히 이런 모양이 된다.</figcaption>
+    </figure>
+    <p>보정은 모형을 맞출 때 쓰지 않은 자료에서 확인해야 한다. 실제 비율도 표본에서 구한 값이므로 구간별 개수와 신뢰구간을 함께 표시한다. 예측할 집단의 해지율이 달라지면 잘 맞던 보정도 어긋날 수 있다.</p>
+  </section>
+
+  <section id="overfit">
+    <h2>외운 모형과 배운 모형</h2>
+    <p>설명 변수를 하나 더 넣으면 최소제곱의 잔차 제곱합은 줄거나 그대로다. <b>아무 의미 없는 난수를 넣어도</b> 커지지 않는다. 그러니 훈련에 쓴 자료의 R²만 보면 항상 큰 모형이 좋아 보인다. 변수의 수를 반영한 <b>수정된 R²</b>도 있지만, 새 자료에서 얼마나 잘 맞을지를 직접 재는 것은 아니다.</p>
+    <p>훈련에 쓴 자료의 우연한 잡음까지 따라간 나머지 새 자료에서 성능이 나빠지는 현상을 <span class="term">과적합</span><span class="en">(overfitting)</span>이라고 한다. 반대로 모형이 너무 단순해 실제 관계를 놓치는 것은 <span class="term">과소적합</span><span class="en">(underfitting)</span>이다. 모형이 복잡해질수록 실제 관계를 놓쳐 생기는 오차는 대체로 줄고, 표본에 따라 흔들려 생기는 오차는 대체로 커진다. 그래서 <b>훈련에 쓰지 않은 자료</b>에서 오차를 재야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">같은 관측 20개에 1차식부터 12차식까지 차례로 맞춘다. 훈련 자료의 오차는 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터의 오른쪽 그래프에서 훈련 오차의 선을 보자.</p><div class="opts">
+      <button class="opt">내려갔다가 다시 올라간다</button><button class="opt" data-correct>계속 줄거나 그대로다</button><button class="opt">참 관계의 차수에서 0이 되었다가 커진다</button>
+    </div><div class="quiz-exp">높은 차수의 식에는 낮은 차수의 식이 모두 포함된다. 따라서 최소제곱으로 맞춘 훈련 오차는 차수가 높아져도 커지지 않는다. 내려갔다가 다시 올라가기 쉬운 것은 새 자료에서 잰 검증 오차다.</div></div>
+
+    <div class="sim" id="sim-over">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>다항식의 차수와 과적합</h3></div>
+      <div class="sim-view pair"><div><canvas id="cv-ov"></canvas></div><div><canvas id="cv-ov2"></canvas></div></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>훈련 자료·훈련 오차</span><span><i style="background:var(--c2)"></i>맞춘 곡선·검증 오차</span><span><i style="background:var(--c3)"></i>참 관계(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>다항식의 차수 <output id="ov-d-out"></output></span><input type="range" id="ov-d" min="0" max="12" value="12"></label>
+        <label class="ctrl"><span>훈련 자료의 개수 <output id="ov-n-out"></output></span><input type="range" id="ov-n" min="15" max="100" step="5" value="20"></label>
+        <div class="btn-row"><button class="btn primary" id="ov-go">자료 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">훈련 오차(RMSE)</span><span class="v" id="ov-o1">—</span></div>
+        <div class="stat"><span class="k">검증 오차(RMSE)</span><span class="v" id="ov-o2">—</span></div>
+        <div class="stat"><span class="k">검증 오차가 가장 작은 차수</span><span class="v" id="ov-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 차수를 1, 3, 12로 바꿔 보자. 훈련 오차는 12차에서 가장 작지만, 관측이 20개면 검증 오차는 3차보다 커지고 곡선은 양 끝에서 크게 출렁인다. 차수를 12로 둔 채 자료를 100개로 늘리면 과적합은 대체로 크게 줄어든다. 검증 자료 500개는 훈련 자료와 같은 방법으로 따로 만들었다. 오차의 표준편차가 0.8이므로, 참 관계를 정확히 알아도 검증 RMSE는 약 0.8이다. 화면에서는 3보다 큰 검증 오차를 잘라서 그린다.</div>
+    </div>
+    <ul>
+      <li><b>자료를 나눈 뒤에 모든 것을 배운다.</b> 결측값을 채우거나 변수를 고르는 기준도 훈련 자료에서만 정한다. 전체 자료로 변수를 고른 뒤 나누면 검증 자료의 정보가 새어 들어온다.</li>
+      <li><b>한 고객이 두 쪽에 나뉘지 않게 한다.</b> 같은 고객의 관측이 여러 개면 고객 단위로 나눈다. 시간 순서가 있다면 과거로 훈련하고 미래로 검증한다(<a href="timeseries.html">16장</a>).</li>
+      <li><b>검증 자료를 보고 모형을 골랐다면 마지막 성능은 따로 남겨 둔 시험 자료에서 잰다.</b> 여러 모형 중 검증 오차가 가장 작은 것을 고르면, 그 오차는 실제보다 작게 나오기 쉽다.</li>
+    </ul>
+    <p>자료가 적으면 나누는 방법에 따라 결과가 크게 달라진다. 여러 번 나누어 검증하는 교차 검증과 계수의 크기에 벌점을 주는 정규화는 AIBook의 <a href="../../ai/chapters/ml.html">머신러닝 기초</a>에서 자세히 다룬다.</p>
+  </section>
+
+  <section id="purpose">
+    <h2>설명하려는 모형과 예측하려는 모형</h2>
+    <p>같은 회귀식이라도 목적에 따라 좋은 모형의 기준이 다르다. 갈릿 슈뮬리<span class="en">(Galit Shmueli)</span>는 2010년 논문 「설명할 것인가, 예측할 것인가」<span class="en">(To Explain or to Predict?)</span>에서 이 차이를 정리했다. 알림을 늘릴지 결정하려면 알림의 효과를 알아야 한다. 누구에게 전화할지 고르려면 해지 가능성을 잘 예측해야 한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>원인과 효과를 설명할 때</th><th>새로운 값을 예측할 때</th></tr></thead>
+      <tbody>
+        <tr><td><b>질문</b></td><td>x를 바꾸면 y가 얼마나 달라지는가?</td><td>새 관측의 y는 얼마인가?</td></tr>
+        <tr><td><b>변수를 고르는 기준</b></td><td>인과 구조, 정해진 순서, 이론</td><td>예측할 때 쓸 수 있고, 새 자료에서 오차를 줄이는가</td></tr>
+        <tr><td><b>매개 변수</b></td><td>전체 효과가 궁금하면 넣지 않는다</td><td>예측 시점에 알 수 있으면 넣어도 된다</td></tr>
+        <tr><td><b>평가</b></td><td>식별 가정, 신뢰구간, 민감도 분석</td><td>새 자료의 오차와 보정</td></tr>
+        <tr><td><b>다중공선성</b></td><td>관심 있는 계수가 불확실해질 수 있다</td><td>변수 사이의 관계가 유지되면 문제가 작을 수 있다</td></tr>
+      </tbody>
+    </table></div>
+    <p>그래서 예측 오차가 작다고 계수가 인과 효과인 것은 아니다. 계수를 올바르게 추정한 모형이 예측을 가장 잘하는 것도 아니다. 보고서의 첫 줄에 어느 질문에 답하려는지 쓰자.</p>
+    <h3>자료로 고른 변수의 p값은 믿기 어렵다</h3>
+    <p>후보 변수 20개 중에서 p값이 작은 것을 하나씩 넣거나 큰 것을 빼는 방법을 <span class="term">단계적 변수 선택</span><span class="en">(stepwise selection)</span>이라고 한다. 이렇게 고른 모형의 p값은 마치 처음부터 그 변수들만 조사한 것처럼 계산된다. 실제로는 여러 후보를 비교해 결과가 좋았던 변수만 남겼는데 말이다.</p>
+    <p>y와 아무 관계가 없고 서로 독립인 변수 20개를 하나씩 검정하면, p값이 0.05보다 작은 변수가 <b>하나 이상</b> 나올 확률은 \(1-0.95^{20}=64\%\)다. 첫 단계에서 가장 좋은 변수를 고른 뒤 그 변수만 넣은 회귀표를 보면, 세 번 중 거의 두 번은 ‘유의한 변수’를 발견한 것처럼 보인다. 이는 <a href="multiple.html">12장</a>의 다중 비교이며, 고른 계수의 크기도 <a href="power.html">10장</a>의 승자의 저주 때문에 부풀기 쉽다. 설명이 목적이면 이론과 설계로 변수를 미리 정한다. 변수를 탐색했다면 그 사실을 밝히고, <b>따로 남겨 둔 자료</b>에서 관계를 다시 추정한다.</p>
+    <h3>코드로 해 보기</h3>
+<pre class="codebox"><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">import</span> statsmodels.formula.api <span class="k">as</span> smf
+
+<span class="c"># customers: 고객 한 명이 한 행. channel은 범주형이고 기준은 "search"다</span>
+m1 = smf.ols(
+    <span class="s">"amount ~ push + activity + C(channel, Treatment(reference='search'))"</span>,
+    data=customers,
+).fit(cov_type=<span class="s">"HC3"</span>)
+
+<span class="c"># a * b는 a + b + a:b와 같다. I()는 식 안에서 계산할 때 쓴다</span>
+m2 = smf.ols(<span class="s">"amount ~ I(visits - 4) * member"</span>, data=customers).fit()
+
+<span class="c"># churn은 0 또는 1인 숫자, member도 0 또는 1인 숫자</span>
+logit = smf.logit(<span class="s">"churn ~ member + tenure + visits"</span>, data=train).fit()
+<span class="k">print</span>(np.exp(logit.params), np.exp(logit.conf_int()))     <span class="c"># 오즈비와 95% 구간</span>
+p1 = logit.predict(train.assign(member=<span class="n">1</span>))                <span class="c"># 모두 회원이라고 놓고 예측</span>
+p0 = logit.predict(train.assign(member=<span class="n">0</span>))
+<span class="k">print</span>((p1 - p0).mean())                                   <span class="c"># 예측 확률의 평균 차이</span>
+<span class="k">print</span>(logit.get_margeff(at=<span class="s">"overall"</span>, dummy=<span class="k">True</span>).summary())  <span class="c"># 평균 한계효과와 구간</span>
+
+p_new = logit.predict(valid)                              <span class="c"># 훈련에 쓰지 않은 고객</span>
+<span class="k">print</span>(np.mean((valid[<span class="s">"churn"</span>] - p_new) ** <span class="n">2</span>))             <span class="c"># 브라이어 점수: 작을수록 좋다</span></pre>
+    <p><code>predict()</code>에 여러 변수를 바꿔 넣어 비교하는 방법은 상호작용이 있어도 쓸 수 있다. 확률의 제곱 오차를 평균 낸 <span class="term">브라이어 점수</span><span class="en">(Brier score)</span>는 확률 예측을 평가하는 지표다. 해지율 같은 기준 비율에 따라 달라지므로, 모두에게 같은 평균 확률을 주는 단순한 모형과 비교한다.</p>
+    <ol class="steps-box">
+      <li><b>설명과 예측 중 무엇이 목적인지</b> 한 문장으로 쓴다.</li>
+      <li><b>변수가 정해진 시점을 적는다.</b> 조치 뒤에 생긴 변수와 예측할 때 알 수 없는 변수를 표시한다.</li>
+      <li><b>관계의 모양, 범주의 기준, 필요한 상호작용을 정한다.</b> 자료를 본 뒤 정했다면 탐색한 결과라고 밝힌다.</li>
+      <li><b>잔차, 영향이 큰 점, 다중공선성을 확인한다.</b> 로지스틱 회귀라면 분리와 보정도 확인한다.</li>
+      <li><b>예측이 목적이면 새 자료의 오차를,</b> 설명이 목적이면 변수 선택의 근거와 가정을 바꿨을 때의 결과를 보고한다.</li>
+      <li><b>결과를 원래 단위와 확률의 차이로 바꿔</b> 신뢰구간과 함께 쓴다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>다중회귀의 계수는 식에 있는 <b>다른 변수가 같을 때</b>의 차이다. x와 y에서 다른 변수로 설명되는 부분을 빼고 구한 기울기와 같다.</li>
+    <li>공통 원인을 빠뜨리면 계수가 치우친다. 치우치는 방향은 z가 x, y와 각각 어떤 방향으로 움직이는지를 보고 짐작한다.</li>
+    <li>변수를 더 넣는다고 항상 좋아지지는 않는다. 전체 효과를 알고 싶을 때 <b>매개·충돌 변수</b>를 넣으면 오히려 잘못될 수 있다.</li>
+    <li>더미 계수는 기준 범주와의 차이다. <b>상호작용</b>이 있으면 주효과 계수는 상대 변수가 0일 때의 값이므로, 중심화하면 달라질 수 있다.</li>
+    <li><b>다중공선성</b>은 개별 계수를 불안정하게 만들지만, 변수들의 관계가 유지되는 곳의 예측에는 영향이 작을 수 있다.</li>
+    <li><b>오즈비</b>는 위험비가 아니다. 결과가 흔할수록 차이가 커지므로 확률의 차이를 함께 보고하고 보정도 확인한다.</li>
+    <li>훈련 오차는 모형이 복잡할수록 작아지기 쉽다. 새 자료에서 오차를 재야 <b>과적합</b>을 찾을 수 있다.</li>
+    <li>자료를 보고 고른 변수의 p값은 선택 과정을 반영하지 않는다. 설명인지 예측인지 먼저 정하고, 새 자료에서 다시 확인한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>운동 시간(x)과 체력(y)의 관계에서 나이(z)를 빼고 회귀했다. 나이가 많을수록 운동 시간이 길고 체력은 낮다고 하자. 나이를 넣은 모형과 비교하면 운동 시간의 계수는 어떨까?</p><div class="opts">
+      <button class="opt">더 크다</button><button class="opt" data-correct>더 작다</button><button class="opt">항상 같다</button><button class="opt">항상 0이다</button>
+    </div><div class="quiz-exp">나이와 운동 시간은 양의 관계(d &gt; 0)이고, 나이의 계수는 음수(g &lt; 0)다. 둘의 곱이 음수이므로 나이를 빼면 운동 시간의 계수가 작아진다. 운동의 효과가 실제보다 작거나 해로운 것처럼 보일 수 있다.</div></div>
+    <div class="quiz-q"><p>할인 쿠폰이 구매에 미치는 전체 효과를 알고 싶다. 쿠폰을 받은 뒤 ‘장바구니에 담은 횟수’를 통제하려고 한다. 어떤 문제가 있을까?</p><div class="opts">
+      <button class="opt" data-correct>쿠폰이 장바구니를 거쳐 구매를 늘린 효과를 지울 수 있다</button><button class="opt">변수가 많아질수록 편향이 줄어들므로 문제가 없다</button><button class="opt">장바구니 횟수는 숫자이므로 더미 변수로만 넣을 수 있다</button><button class="opt">쿠폰을 받기 전의 구매 금액보다 더 중요한 교란 변수다</button>
+    </div><div class="quiz-exp">장바구니 횟수는 쿠폰이 구매를 늘리는 통로일 수 있다. 이 값을 고정하면 장바구니를 거친 효과가 빠진다. 쿠폰을 받기 전의 구매 금액은 공통 원인의 후보지만, 받은 뒤의 장바구니 횟수는 그렇지 않다.</div></div>
+    <div class="quiz-q"><p>‘매출 = 50 + 3·방문 + 10·회원 + 2·방문×회원’에서 방문이 5회일 때 회원과 비회원의 예측 매출은 얼마나 차이 나는가?(회원은 1, 비회원은 0)</p><div class="opts">
+      <button class="opt">2</button><button class="opt">10</button><button class="opt">15</button><button class="opt" data-correct>20</button>
+    </div><div class="quiz-exp">회원과 비회원의 차이는 10 + 2 × 방문 횟수다. 방문이 5회라면 10 + 2 × 5 = 20이다. 10은 방문이 0회일 때의 차이고, 2는 방문이 한 번 늘 때 두 집단의 차이가 얼마나 커지는지를 나타낸다.</div></div>
+    <div class="quiz-q"><p>교란 변수 z와 관심 변수 x의 VIF가 둘 다 12다. x의 인과 효과를 추정할 때 가장 알맞은 대응은?</p><div class="opts">
+      <button class="opt">VIF가 10을 넘었으므로 z를 무조건 뺀다</button><button class="opt">x를 더 많이 곱해 p값이 작아지게 만든다</button><button class="opt" data-correct>z를 빼면 생길 편향을 고려하고, x와 z가 따로 움직이는 자료를 찾는다</button><button class="opt">훈련 R²가 높으면 VIF를 무시하고 인과로 해석한다</button>
+    </div><div class="quiz-exp">VIF가 크면 x의 계수가 불확실해진다. 그렇다고 교란 변수를 빼면 편향이 생길 수 있다. 두 변수가 따로 움직이는 관측을 모으거나 설계를 바꾸는 것이 좋다. 단위를 바꿔도 검정의 p값은 변하지 않고, 훈련 R²가 높아도 인과관계가 증명되지 않는다.</div></div>
+    <div class="quiz-q"><p>비회원의 해지 확률은 50%이고, 회원의 해지 오즈비는 비회원의 0.5다. 회원의 해지 확률은 얼마일까?</p><div class="opts">
+      <button class="opt">25%</button><button class="opt" data-correct>약 33%</button><button class="opt">약 41%</button><button class="opt">50%</button>
+    </div><div class="quiz-exp">비회원의 오즈는 0.5 ÷ 0.5 = 1이고, 회원의 오즈는 0.5다. 확률로 되돌리면 0.5 ÷ 1.5 ≈ 33.3%다. 오즈비를 확률에 바로 곱해 25%라고 하면 오즈비와 위험비를 혼동한 것이다.</div></div>
+    <div class="quiz-q"><p>다항식의 차수를 높였더니 훈련 오차는 0.9에서 0.3으로 줄고 검증 오차는 1.0에서 2.4로 늘었다. 무엇을 뜻하는가?</p><div class="opts">
+      <button class="opt">모형이 너무 단순하므로 차수를 더 높인다</button><button class="opt">훈련 오차가 작아졌으므로 새 자료도 더 잘 맞힌다</button><button class="opt">검증 자료를 훈련에 넣으면 2.4가 진짜 성능이 된다</button><button class="opt" data-correct>훈련 자료의 잡음까지 따라간 과적합을 의심한다</button>
+    </div><div class="quiz-exp">훈련에 쓴 자료에서는 더 잘 맞지만 새 자료에서는 나빠졌으므로 과적합을 의심한다. 과소적합이라면 보통 훈련 오차도 크다. 검증 자료를 훈련에 넣으면 그 자료로 더는 새 자료에서의 성능을 잴 수 없다.</div></div>
+    <div class="quiz-q"><p>후보 변수 50개에서 p &lt; 0.05인 변수 세 개를 골랐다. 같은 자료로 이 세 개만 넣은 회귀표를 만들어 p값을 보고했다. 가장 큰 문제는?</p><div class="opts">
+      <button class="opt">변수가 세 개뿐이어서 R²를 계산할 수 없다</button><button class="opt">세 변수는 반드시 서로 독립이어야 한다</button><button class="opt" data-correct>50개 중에서 골랐다는 과정이 p값에 반영되지 않았다</button><button class="opt">p값을 쓰려면 변수를 모두 0과 1로 바꿔야 한다</button>
+    </div><div class="quiz-exp">같은 자료에서 결과가 좋았던 변수를 고른 뒤 처음부터 정한 변수처럼 검정했다. 관련이 없는 변수도 후보가 많으면 우연히 뽑힐 수 있고, 계수도 부풀기 쉽다. 새 자료에서 다시 확인하고 탐색한 과정을 보고해야 한다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const S = Stats, neg = (t) => t.replace("-", "−"), f2 = (v) => (v == null || !isFinite(v) ? "—" : neg((Math.abs(v) < 0.005 ? 0 : v).toFixed(2)));
+  const clip = (ctx, ch, draw) => { ctx.save(); ctx.beginPath(); ctx.rect(ch.box.x, ch.box.y, ch.box.w, ch.box.h); ctx.clip(); draw(); ctx.restore(); };
+  const dots = (ctx, ch, x, y, color, r, alpha) => clip(ctx, ch, () => { ctx.fillStyle = color; ctx.globalAlpha = alpha; ctx.beginPath(); x.forEach((v, i) => { const px = ch.X(v), py = ch.Y(y[i]); ctx.moveTo(px + r, py); ctx.arc(px, py, r, 0, 7); }); ctx.fill(); });
+  const line = (ctx, ch, pts, color, width, dash) => clip(ctx, ch, () => { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []); ctx.beginPath(); pts.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](ch.X(p[0]), ch.Y(p[1]))); ctx.stroke(); });
+
+  /* 변수를 넣기 전과 후 */
+  {
+    let seed = 1, o = null, left = null, right = null;
+    const role = ST.seg("ct-role", () => run()), k = ST.range("ct-k", (v) => v.toFixed(2), () => run());
+    const compute = () => { const d = roleData(S.rng(seed), 300, role(), k()); return Object.assign(d, controlFit(d.x, d.y, d.z)); };
+    function run() {
+      o = compute(); if (left) { left.redraw(); right.redraw(); }
+      const e0 = Math.abs(o.raw.b - o.truth), e1 = Math.abs(o.adj.b - o.truth);
+      ST.stat("ct-o1", f2(o.truth)); ST.stat("ct-o2", f2(o.raw.b)); ST.stat("ct-o3", f2(o.adj.b)); ST.stat("ct-o4", Math.abs(e0 - e1) < 0.1 ? "비슷함" : e0 < e1 ? "넣지 않은 쪽" : "넣은 쪽");
+    }
+    run();
+    const plot = (x, y, fit, xl, yl) => (ctx, w, h) => {
+      const P = ST.palette(), X = x(), Y = y(), m = fit(), q1 = S.quantile(o.z, 1 / 3), q2 = S.quantile(o.z, 2 / 3), lim = 4;
+      const ch = ST.chart(ctx, null, { x: [-lim, lim], y: [-lim - 1, lim + 1], xLabel: xl, yLabel: yl, xTicks: [-4, -2, 0, 2, 4], yTicks: [-4, -2, 0, 2, 4] });
+      [[(v) => v > q1 && v <= q2, P.faint], [(v) => v <= q1, P.c1], [(v) => v > q2, P.c2]].forEach(([t, c]) => { const ix = S.range(X.length).filter((i) => t(o.z[i])); dots(ctx, ch, ix.map((i) => X[i]), ix.map((i) => Y[i]), c, 3, 0.65); });
+      line(ctx, ch, [[-lim, m.a - lim * m.b], [lim, m.a + lim * m.b]], P.c3, 3);
+      ST.text(ctx, "기울기 " + f2(m.b), ch.box.x + 8, ch.box.y + 12, { size: 13, bold: true });
+    };
+    left = ST.canvas("#cv-ctl", plot(() => o.x, () => o.y, () => o.raw, "x", "y"), { aspect: 0.8, minHeight: 260, maxHeight: 340 });
+    right = ST.canvas("#cv-ctl2", plot(() => o.rx, () => o.ry, () => o.adj, "x의 잔차(z를 뺌)", "y의 잔차(z를 뺌)"), { aspect: 0.8, minHeight: 260, maxHeight: 340 });
+    document.getElementById("ct-go").onclick = () => { seed++; run(); };
+  }
+  function roleData(r, n, role, k) {
+    const x = [], y = [], z = [], q = Math.sqrt(1 - k * k);
+    for (let i = 0; i < n; i++) {
+      let a, b, c;
+      if (role === "conf") { c = r.n(); a = -k * c + q * r.n(); b = 0.5 * a + 1.2 * c + 0.8 * r.n(); }
+      else if (role === "med") { a = r.n(); c = k * a + q * r.n(); b = 0.1 * a + 0.8 * c + 0.8 * r.n(); }
+      else { a = r.n(); b = 0.3 * a + Math.sqrt(0.91) * r.n(); c = k * (a + b) + 0.6 * r.n(); }
+      x.push(a); y.push(b); z.push(c);
+    }
+    return { x, y, z, truth: role === "conf" ? 0.5 : role === "med" ? 0.1 + 0.8 * k : 0.3 };
+  }
+  function controlFit(x, y, z) {
+    const rx = S.line(z, x).resid, ry = S.line(z, y).resid;
+    return { raw: S.line(x, y), adj: S.line(rx, ry), rx, ry };
+  }
+
+  /* 상호작용과 중심화 */
+  {
+    let seed = 4, z = null, view = null;
+    const draw = () => view && view.redraw(), gen = () => { const r = S.rng(seed); z = S.range(120, (i) => [ST.clamp(5 + 2.2 * r.n(), 0, 10), i % 2, r.n()]); };
+    const d = ST.range("in-d", (v) => neg(v.toFixed(1)), draw), c = ST.range("in-c", (v) => v.toFixed(1) + "회", draw);
+    gen();
+    view = ST.canvas("#cv-int", (ctx, w, h) => {
+      const P = ST.palette(), x = z.map((v) => v[0]), g = z.map((v) => v[1]), y = z.map((v) => 20 + v[0] + 2 * v[1] + d() * v[0] * v[1] + 4 * v[2]), m = interFit(x, g, y, c());
+      const ch = ST.chart(ctx, null, { x: [0, 10], y: [-5, 75], xLabel: "앱 방문 횟수", yLabel: "주문 금액(천 원)", yTicks: [0, 20, 40, 60] });
+      const at = (v, q) => m.coef[0] + m.coef[1] * (v - c()) + q * (m.coef[2] + m.coef[3] * (v - c()));
+      [0, 1].forEach((q) => { const col = q ? P.c2 : P.c1, ix = S.range(120).filter((i) => g[i] === q); dots(ctx, ch, ix.map((i) => x[i]), ix.map((i) => y[i]), col, 3.4, 0.5); line(ctx, ch, [[0, at(0, q)], [10, at(10, q)]], col, 2.8); });
+      const px = ST.clamp(ch.X(c()), ch.box.x + 3, ch.box.x + ch.box.w - 3), lo = at(c(), 0), hi = at(c(), 1);
+      ctx.strokeStyle = P.c3; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(px, ch.Y(lo)); ctx.lineTo(px, ch.Y(hi)); ctx.stroke();
+      const right = c() > 5;
+      ST.text(ctx, "차이 " + f2(m.coef[2]), px + (right ? -10 : 10), ch.box.y + 14, { align: right ? "right" : "left", size: 13, bold: true });
+      const tc = S.t.inv(0.975, m.df), ci = (k, d) => `${neg(m.coef[k].toFixed(d))}<small>(${neg((m.coef[k] - tc * m.se[k]).toFixed(d))}~${neg((m.coef[k] + tc * m.se[k]).toFixed(d))})</small>`;
+      ST.stat("in-o1", f2(m.coef[1])); ST.stat("in-o2", ci(3, 2)); ST.stat("in-o3", ci(2, 1)); ST.stat("in-o4", m.r2.toFixed(3));
+    }, { aspect: 0.5, minHeight: 310, maxHeight: 420 });
+    document.getElementById("in-go").onclick = () => { seed++; gen(); draw(); };
+  }
+  function interFit(x, g, y, c) {
+    return S.ols(x.map((v, i) => [v - c, g[i], (v - c) * g[i]]), y);
+  }
+
+  /* 다중공선성 */
+  {
+    let seed = 1, o = null, view = null;
+    const rho = ST.range("cl-r", (v) => v.toFixed(2), () => run()), n = ST.range("cl-n", (v) => String(v), () => run());
+    function run() {
+      const r = S.rng(seed), p = rho(); o = S.range(400, () => collinearOnce(r, n(), p));
+      if (view) view.redraw();
+      ST.stat("cl-o1", (1 / (1 - p * p)).toFixed(1)); ST.stat("cl-o2", f2(S.sd(o.map((v) => v.b1)))); ST.stat("cl-o3", ST.pct(o.filter((v) => v.b1 < 0).length / o.length, 0)); ST.stat("cl-o4", f2(S.sd(o.map((v) => v.b1 + v.b2)))); ST.stat("cl-o5", f2(S.mean(o.map((v) => v.rmse))));
+    }
+    run();
+    view = ST.canvas("#cv-coll", (ctx, w, h) => {
+      const P = ST.palette(), ch = ST.chart(ctx, null, { x: [-4, 6], y: [-4, 6], xLabel: "b₁(첫째 변수의 계수)", yLabel: "b₂(둘째 변수의 계수)", xTicks: [-4, -2, 0, 2, 4, 6], yTicks: [-4, -2, 0, 2, 4, 6], vlines: [{ x: 0, color: P.faint, dash: [] }], hlines: [{ y: 0, color: P.faint, dash: [] }] });
+      line(ctx, ch, [[-4, 6], [6, -4]], P.dim, 1.5, [5, 5]);
+      dots(ctx, ch, o.map((v) => v.b1), o.map((v) => v.b2), P.c1, 3.2, 0.5); dots(ctx, ch, [1], [1], P.c3, 7, 1);
+    }, { aspect: 0.52, minHeight: 320, maxHeight: 430 });
+    document.getElementById("cl-go").onclick = () => { seed++; run(); };
+  }
+  function collinearOnce(r, n, rho) {
+    const x1 = [], x2 = [], y = [], q = Math.sqrt(1 - rho * rho);
+    for (let i = 0; i < n; i++) { const a = r.n(), b = rho * a + q * r.n(); x1.push(a); x2.push(b); y.push(a + b + 2 * r.n()); }
+    const m1 = S.mean(x1), m2 = S.mean(x2), my = S.mean(y); let a = 0, b = 0, c = 0, d = 0, e = 0;
+    for (let i = 0; i < n; i++) { const u = x1[i] - m1, v = x2[i] - m2, t = y[i] - my; a += u * u; b += u * v; c += v * v; d += u * t; e += v * t; }
+    const det = a * c - b * b, b1 = (c * d - b * e) / det, b2 = (a * e - b * d) / det, b0 = my - b1 * m1 - b2 * m2, p = b1 - 1, w = b2 - 1;
+    return { b0, b1, b2, rmse: Math.sqrt(4 + b0 * b0 + p * p + w * w + 2 * rho * p * w) };
+  }
+
+  /* 로지스틱 회귀 */
+  {
+    const PRE = {
+      mix: [[1, 0], [2, 0], [2.6, 0], [3.4, 0], [4.2, 0], [5.5, 0], [6.8, 0], [3, 1], [4.8, 1], [5.8, 1], [6.4, 1], [7.4, 1], [8.3, 1], [9.2, 1]],
+      weak: [[1, 0], [2, 0], [3.2, 0], [4.6, 0], [6, 0], [7.2, 0], [8.4, 0], [1.6, 1], [3.8, 1], [5.2, 1], [5.6, 1], [6.8, 1], [8, 1], [9.4, 1]],
+      sep: [[1, 0], [1.6, 0], [2.4, 0], [3, 0], [3.5, 0], [4, 0], [5.5, 1], [6, 1], [6.8, 1], [7.5, 1], [8.3, 1], [9.2, 1]],
+    };
+    const copy = (k) => PRE[k].map((p) => p.slice()), ridge = document.getElementById("lt-ridge"), MSG = { ok: "추정 완료", sep: "완전 분리", quasi: "준완전 분리", one: "결과가 한 종류뿐", same: "x가 모두 같음" };
+    let pts = copy("mix"), ch = null;
+    const view = ST.canvas("#cv-lgt", (ctx, w, h) => {
+      const P = ST.palette(), x = pts.map((p) => p[0]), y = pts.map((p) => p[1]), f = logisticState(x, y, ridge.checked ? 1 : 0);
+      ch = ST.chart(ctx, null, { x: [0, 10], y: [-0.12, 1.12], xLabel: "방문 횟수", yLabel: "구매 확률", yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: (v) => ST.pct(v, 0) });
+      if (f.prob) line(ctx, ch, S.linspace(0, 10, 101).map((v) => [v, f.prob(v)]), P.c3, 3);
+      else ST.text(ctx, f.state === "sep" || f.state === "quasi" ? "계수가 끝없이 커져 추정값이 없다" : "기울기를 구할 수 없다", ch.box.x + ch.box.w / 2, ch.Y(0.5), { align: "center", size: w < 480 ? 12 : 14, bold: true });
+      pts.forEach((p) => { ctx.beginPath(); ctx.arc(ch.X(p[0]), ch.Y(p[1]), 8, 0, 7); ctx.fillStyle = p[1] ? P.c2 : P.c1; ctx.fill(); ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.stroke(); });
+      ST.stat("lt-o1", MSG[f.state] + (f.prob && f.state !== "ok" ? "<small>(벌점 추정)</small>" : "")); ST.stat("lt-o2", f.prob ? f2(f.b) : "—"); ST.stat("lt-o3", f.prob ? f2(Math.exp(f.b)) : "—"); ST.stat("lt-o4", f.prob ? ST.pct(f.prob(4), 0) + " → " + ST.pct(f.prob(5), 0) : "—");
+    }, { aspect: 0.46, minHeight: 290, maxHeight: 380 });
+    const inv = (px, py) => [ST.clamp(((px - ch.box.x) / ch.box.w) * 10, 0, 10), py < ch.Y(0.5) ? 1 : 0];
+    ST.drag("#cv-lgt", {
+      hit: (px, py) => { let best = null, bd = 18; pts.forEach((p, i) => { const q = Math.hypot(ch.X(p[0]) - px, ch.Y(p[1]) - py); if (q < bd) { bd = q; best = i; } }); return best; },
+      move: (i, px, py) => { pts[i] = inv(px, py); view.redraw(); },
+      empty: (px, py) => { if (pts.length < 40) { pts.push(inv(px, py)); view.redraw(); } },
+    });
+    const pre = ST.seg("lt-pre", (v) => { pts = copy(v); view.redraw(); });
+    ridge.addEventListener("change", () => view.redraw());
+    document.getElementById("lt-del").onclick = () => { if (pts.length > 1) { pts.pop(); view.redraw(); } };
+    document.getElementById("lt-reset").onclick = () => { pts = copy(pre()); view.redraw(); };
+  }
+  function logisticState(x, y, ridge) {
+    const a = x.filter((_, i) => !y[i]), b = x.filter((_, i) => y[i]);
+    if (!a.length || !b.length) return { state: "one" };
+    const a0 = Math.min(...a), a1 = Math.max(...a), b0 = Math.min(...b), b1 = Math.max(...b);
+    if (Math.max(a1, b1) - Math.min(a0, b0) < 1e-6) return { state: "same" };
+    const state = a1 < b0 || b1 < a0 ? "sep" : a1 === b0 || b1 === a0 ? "quasi" : "ok";
+    if (state !== "ok" && !ridge) return { state };
+    const c = S.mean(x), m = S.logit(x.map((v) => [v - c]), y, { ridge });
+    return m.converged ? { state, b: m.coef[1], a: m.coef[0] - m.coef[1] * c, prob: (v) => m.prob([v - c]) } : { state };
+  }
+
+  /* 과적합 */
+  {
+    let seed = 1, o = null, left = null, right = null;
+    const d = ST.range("ov-d", (v) => v + "차", () => show()), n = ST.range("ov-n", (v) => v + "개", () => run());
+    function show() { if (left) { left.redraw(); right.redraw(); } ST.stat("ov-o1", f2(o.train[d()])); ST.stat("ov-o2", f2(o.valid[d()])); ST.stat("ov-o3", o.best + "<small>차</small>"); }
+    function run() { o = polySim(S.rng(seed), n(), 12); show(); }
+    run();
+    left = ST.canvas("#cv-ov", (ctx, w, h) => {
+      const P = ST.palette(), ch = ST.chart(ctx, null, { x: [-1, 1], y: [-1.5, 7.5], xLabel: "x", yLabel: "y", xTicks: [-1, -0.5, 0, 0.5, 1], yTicks: [0, 2, 4, 6] }), g = S.linspace(-1, 1, 161);
+      dots(ctx, ch, o.x, o.y, P.c1, 4, 0.8);
+      line(ctx, ch, g.map((v) => [v, 3 + 2 * Math.sin(3.2 * v + 0.3)]), P.c3, 2, [6, 5]);
+      line(ctx, ch, g.map((v) => [v, o.predict(v, d())]), P.c2, 2.8);
+    }, { aspect: 0.8, minHeight: 260, maxHeight: 340 });
+    right = ST.canvas("#cv-ov2", (ctx, w, h) => {
+      const P = ST.palette(), ch = ST.chart(ctx, null, { x: [0, 12], y: [0, 3], xLabel: "다항식의 차수", yLabel: "RMSE", xTicks: [0, 3, 6, 9, 12] });
+      line(ctx, ch, [[d(), 0], [d(), 3]], P.faint, 1.5, [4, 4]);
+      [[o.train, P.c1, "훈련"], [o.valid, P.c2, "검증"]].forEach(([v, c]) => { const pts = v.map((q, i) => [i, Math.min(q, 3)]); line(ctx, ch, pts, c, 2.5); [[d(), pts[d()][1]]].forEach((p) => { ctx.beginPath(); ctx.arc(ch.X(p[0]), ch.Y(p[1]), 6, 0, 7); ctx.fillStyle = c; ctx.fill(); }); });
+    }, { aspect: 0.8, minHeight: 260, maxHeight: 340 });
+    document.getElementById("ov-go").onclick = () => { seed++; run(); };
+  }
+  function polySim(r, n, maxD) {
+    const basis = (x, d) => { const b = []; let a = 1, c = x; for (let k = 0; k < d; k++) { b.push(c); const t = 2 * x * c - a; a = c; c = t; } return b; };
+    const truth = (v) => 3 + 2 * Math.sin(3.2 * v + 0.3), draw = (m) => { const x = S.range(m, () => 2 * r() - 1); return { x, y: x.map((v) => truth(v) + 0.8 * r.n()) }; };
+    const tr = draw(n), va = draw(500), coef = [], train = [], valid = [];
+    const predict = (x, d) => { let s = coef[d][0]; basis(x, d).forEach((v, i) => { s += v * coef[d][i + 1]; }); return s; };
+    const rmse = (q, d) => Math.sqrt(S.mean(q.x.map((v, i) => (q.y[i] - predict(v, d)) ** 2)));
+    for (let d = 0; d <= maxD; d++) { const m = S.ols(tr.x.map((v) => basis(v, d)), tr.y); coef.push(m ? m.coef : coef[d - 1].concat(0)); train.push(rmse(tr, d)); valid.push(rmse(va, d)); }
+    return { x: tr.x, y: tr.y, train, valid, predict, best: valid.indexOf(Math.min(...valid)) };
+  }
+})();
+</script>
+</body>
+</html>
