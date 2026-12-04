@@ -1,0 +1,783 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>최단 경로 · AlgoBook</title>
+<meta name="description" content="완화와 최단 경로 트리에서 출발해 다익스트라를 한 단계씩 돌리고 직접 확정해 본다. 음수 간선의 반례와 벨만-포드, 음수 사이클, 플로이드-워셜, A* 탐색과 휴리스틱, 양방향 탐색까지.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  #cv-neg, #cv-astar { touch-action: none; }
+  .qcells { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 14px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 13px; align-items: center; min-height: 40px; }
+  .qcells .cell { min-width: 40px; }
+  .qcells .k { color: var(--text-dim); margin-right: 6px; font-family: var(--font); }
+  .qcells .cell.stale { text-decoration: line-through; opacity: .55; }
+  .mtab td, .mtab th { text-align: center; font-family: var(--mono); min-width: 34px; }
+  .mtab td.chg { background: color-mix(in srgb, var(--ok) 22%, transparent); font-weight: 700; }
+  .mtab td.via, .mtab th.via { background: var(--accent-soft); }
+  .mtab td.bad { color: var(--bad); font-weight: 700; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="shortest">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 14</div>
+    <h1>최단 경로</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)에서 손님이 주문 버튼을 누르면, 앱은 가게에서 손님 집까지 걸리는 시간을 몇 밀리초 안에 보여 줘야 한다. 교차로 50,000곳과 도로 구간 130,000개 사이에서 가능한 길은 셀 수 없이 많다. 12장의 BFS는 지나는 도로의 <b>개수</b>가 가장 적은 길을 찾지만, 도로마다 걸리는 시간이 다르면 그 길이 가장 빠르다는 보장이 없다. 이 장에서는 간선에 길이가 있을 때 가장 짧은 길을 찾는 알고리즘들을 한 단계씩 돌려 본다. 어떤 것은 빠르고, 어떤 것은 음수 길이도 견디고, 어떤 것은 모든 쌍을 한꺼번에 구하며, 어떤 것은 목적지 쪽을 먼저 본다.</p>
+    <ul class="objectives">
+      <li>완화와 최단 경로 트리로 모든 최단 경로 알고리즘의 공통 구조를 설명한다.</li>
+      <li>다익스트라가 다음에 확정할 정점을 고르고, 그 선택이 왜 옳은지와 비용 O((V + E) log V)를 설명한다.</li>
+      <li>음수 간선에서 다익스트라가 틀리는 반례를 만들고, 벨만-포드로 바로잡고 음수 사이클을 찾는다.</li>
+      <li>플로이드-워셜로 모든 쌍의 최단 거리를 구하고, 경유 정점 k가 하는 일을 표에서 읽는다.</li>
+      <li>A*의 휴리스틱이 허용 가능해야 하는 이유와, 목적지에서 멈추기·양방향 탐색이 줄이는 일의 양을 숫자로 비교한다.</li>
+    </ul>
+  </header>
+
+  <section id="relax">
+    <h2>최단 경로와 완화</h2>
+    <p>가중치 그래프(<a href="graph.html">12장</a>)에서 경로의 길이는 지나는 간선 가중치의 합이다. 출발점 s에서 v까지 모든 경로의 길이 중 가장 작은 값을 s에서 v까지의 <span class="term">최단 거리</span><span class="en">(shortest-path distance)</span> δ(s, v)라고 하고, 길이가 δ(s, v)인 경로를 <span class="term">최단 경로</span><span class="en">(shortest path)</span>라고 한다. 경로가 없으면 δ(s, v) = ∞다. 이 장은 주로 출발점 하나에서 모든 정점까지의 거리를 구하는 <b>단일 출발점</b> 문제를 다루고, 끝에서 모든 쌍을 다룬다.</p>
+    <p>최단 경로에는 두 가지 성질이 있다. 첫째, <b>최단 경로의 일부도 최단 경로다.</b> s → … → u → … → v가 최단이라면 그 안의 s에서 u까지 부분도 최단이다. 더 짧은 길이 있으면 그 부분을 갈아 끼워 전체를 더 짧게 만들 수 있기 때문이다. 둘째, 간선 u → v(가중치 w)마다 δ(s, v) ≤ δ(s, u) + w다. u까지 가장 짧게 간 뒤 이 간선을 타는 것도 v로 가는 한 방법이기 때문이다. 이것을 <span class="term">삼각 부등식</span><span class="en">(triangle inequality)</span>이라고 한다.</p>
+    <p>이 장의 모든 알고리즘은 같은 부품 하나로 만든다. 정점마다 지금까지 찾은 가장 짧은 길이 d[v](처음에는 d[s] = 0, 나머지 ∞)를 두고, 간선 u → v를 보며 삼각 부등식이 깨져 있으면 고친다.</p>
+    <div class="formula">\[ \text{if } d[u] + w(u, v) \lt d[v]: \quad d[v] \leftarrow d[u] + w(u, v), \quad \text{parent}[v] \leftarrow u \]<div class="where">이 연산을 <span class="term">완화</span><span class="en">(relaxation)</span>라고 한다. d[v]는 언제나 실제로 있는 어떤 경로의 길이이므로 δ(s, v)보다 작아지지 않는다. 알고리즘들의 차이는 어떤 간선을 어떤 순서로 몇 번 완화하느냐뿐이다.</div></div>
+    <p>모든 d[v]가 δ(s, v)와 같아진 뒤 parent를 따라가면 최단 경로가 복원된다. 정점마다 parent 간선 하나씩을 모은 것은 s를 뿌리로 하는 트리가 되는데, 이것을 <span class="term">최단 경로 트리</span><span class="en">(shortest-path tree)</span>라고 한다. 아래 그림의 교과서 예(정점 5개, 방향 간선 10개)에서 s부터의 최단 거리는 s 0, y 5, z 7, t 8, x 9다. t로 가는 직통 간선은 길이 10이지만 y를 거치면 5 + 3 = 8로 더 짧다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 600 300" style="min-width:480px" role="img" aria-label="정점 다섯 개의 가중치 방향 그래프와 s에서의 최단 거리, 굵게 표시한 최단 경로 트리">
+<line x1="97.9" y1="141.1" x2="233.2" y2="73.4" class="s-line" stroke-width="1.6"/><polygon points="241.2,69.4 235.2,77.4 231.1,69.4" style="fill:var(--text-dim)"/><rect x="158" y="96" width="24" height="18" rx="4" class="f-surface s-line"/><text x="170" y="109.5" text-anchor="middle" class="t-mono" style="font-size:12px">10</text><line x1="97.9" y1="158.9" x2="233.2" y2="226.6" class="s-acc" stroke-width="3.2"/><polygon points="241.2,230.6 231.1,230.6 235.2,222.6" class="f-acc"/><rect x="161.5" y="186" width="17" height="18" rx="4" class="f-surface s-line"/><text x="170" y="199.5" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><line x1="280" y1="60" x2="450" y2="60" class="s-acc" stroke-width="3.2"/><polygon points="459,60 450,64.5 450,55.5" class="f-acc"/><rect x="361.5" y="51" width="17" height="18" rx="4" class="f-surface s-line"/><text x="370" y="64.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="253" y1="80" x2="253" y2="210" class="s-line" stroke-width="1.6"/><polygon points="253,219 248.5,210 257.5,210" style="fill:var(--text-dim)"/><rect x="233.3" y="126.6" width="17" height="18" rx="4" class="f-surface s-line"/><text x="241.8" y="140.1" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><line x1="473" y1="80" x2="473" y2="210" class="s-line" stroke-width="1.6"/><polygon points="473,219 468.5,210 477.5,210" style="fill:var(--text-dim)"/><rect x="453.3" y="126.6" width="17" height="18" rx="4" class="f-surface s-line"/><text x="461.8" y="140.1" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><line x1="267" y1="220" x2="267" y2="90" class="s-acc" stroke-width="3.2"/><polygon points="267,81 271.5,90 262.5,90" class="f-acc"/><rect x="269.7" y="155.4" width="17" height="18" rx="4" class="f-surface s-line"/><text x="278.2" y="168.9" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="275.5" y1="227.3" x2="456.7" y2="79" class="s-line" stroke-width="1.6"/><polygon points="463.7,73.3 459.6,82.5 453.9,75.5" style="fill:var(--text-dim)"/><rect x="361.5" y="141" width="17" height="18" rx="4" class="f-surface s-line"/><text x="370" y="154.5" text-anchor="middle" class="t-mono" style="font-size:12px">9</text><line x1="280" y1="240" x2="450" y2="240" class="s-acc" stroke-width="3.2"/><polygon points="459,240 450,244.5 450,235.5" class="f-acc"/><rect x="361.5" y="231" width="17" height="18" rx="4" class="f-surface s-line"/><text x="370" y="244.5" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><line x1="460.5" y1="235.6" x2="109.3" y2="156.6" class="s-line" stroke-width="1.6"/><polygon points="100.5,154.6 110.3,152.2 108.3,161" style="fill:var(--text-dim)"/><rect x="271.5" y="186" width="17" height="18" rx="4" class="f-surface s-line"/><text x="280" y="199.5" text-anchor="middle" class="t-mono" style="font-size:12px">7</text><line x1="487" y1="220" x2="487" y2="90" class="s-line" stroke-width="1.6"/><polygon points="487,81 491.5,90 482.5,90" style="fill:var(--text-dim)"/><rect x="489.7" y="155.4" width="17" height="18" rx="4" class="f-surface s-line"/><text x="498.2" y="168.9" text-anchor="middle" class="t-mono" style="font-size:12px">6</text><circle cx="80" cy="150" r="20" class="f-acc-soft s-acc"/><text x="80" y="155" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">s</text><text x="80" y="190" text-anchor="middle" class="t-acc t-mono" style="font-size:14px;font-weight:700">d = 0</text><circle cx="260" cy="60" r="20" class="f-ok-soft s-line"/><text x="260" y="65" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">t</text><text x="260" y="30" text-anchor="middle" class="t-acc t-mono" style="font-size:14px;font-weight:700">d = 8</text><circle cx="480" cy="60" r="20" class="f-ok-soft s-line"/><text x="480" y="65" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">x</text><text x="480" y="30" text-anchor="middle" class="t-acc t-mono" style="font-size:14px;font-weight:700">d = 9</text><circle cx="260" cy="240" r="20" class="f-ok-soft s-line"/><text x="260" y="245" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">y</text><text x="260" y="280" text-anchor="middle" class="t-acc t-mono" style="font-size:14px;font-weight:700">d = 5</text><circle cx="480" cy="240" r="20" class="f-ok-soft s-line"/><text x="480" y="245" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">z</text><text x="480" y="280" text-anchor="middle" class="t-acc t-mono" style="font-size:14px;font-weight:700">d = 7</text>
+      </svg></div>
+      <figcaption><b>그림 14-1.</b> 교과서 예. 정점 옆 숫자는 s에서의 최단 거리, 굵은 화살표는 최단 경로 트리다. 직통 간선 s → t(10)보다 s → y → t(5 + 3 = 8)가 짧고, x까지는 s → y → t → x(9)가 가장 짧다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="dijkstra">
+    <h2>다익스트라 알고리즘</h2>
+    <p>가중치가 모두 0 이상이라면 좋은 순서가 있다. 아직 확정하지 않은 정점 중 d가 가장 작은 정점은 이미 최단 거리에 도달했다고 믿고 <b>확정</b>한 뒤, 그 정점에서 나가는 간선을 모두 완화한다. 이것을 정점이 다 확정될 때까지 되풀이한다. 1959년에 발표된 <span class="term">다익스트라 알고리즘</span><span class="en">(Dijkstra's algorithm)</span>이다. BFS가 레벨 순서로 정점을 방문하듯, 다익스트라는 거리 순서로 정점을 확정한다. 가중치가 모두 1이면 BFS와 같은 순서가 된다.</p>
+    <p>“d가 가장 작은 정점”을 매번 빨리 찾는 데는 우선순위 큐(<a href="heap.html">10장</a>의 최소 힙)를 쓴다. 완화로 d[v]가 줄면 (새 d[v], v)를 큐에 한 번 더 넣고, 나중에 낡은 항목을 꺼내면 이미 확정된 정점이므로 버린다. 이 방식을 지연 삭제라고 한다.</p>
+<pre class="codebox"><span class="k">import</span> heapq
+
+<span class="k">def</span> dijkstra(adj, s):                  <span class="c"># adj[u] = [(v, w), ...], w &gt;= 0</span>
+    dist = [float(<span class="s">"inf"</span>)] * len(adj)
+    dist[s] = <span class="n">0</span>
+    pq = [(<span class="n">0</span>, s)]
+    done = [<span class="k">False</span>] * len(adj)
+    <span class="k">while</span> pq:
+        d, u = heapq.heappop(pq)
+        <span class="k">if</span> done[u]:                       <span class="c"># 낡은 항목은 버린다</span>
+            <span class="k">continue</span>
+        done[u] = <span class="k">True</span>                    <span class="c"># u를 확정한다</span>
+        <span class="k">for</span> v, w <span class="k">in</span> adj[u]:
+            <span class="k">if</span> d + w &lt; dist[v]:              <span class="c"># 완화</span>
+                dist[v] = d + w
+                heapq.heappush(pq, (dist[v], v))
+    <span class="k">return</span> dist</pre>
+    <h3>왜 확정해도 되는가</h3>
+    <p>불변식은 “확정된 정점의 d는 진짜 최단 거리다”이다. 확정되지 않은 정점 중 d가 가장 작은 u를 꺼냈는데, 실제로는 d[u]보다 짧은 경로 P가 있다고 해 보자. P는 확정된 영역에서 출발해 언젠가 처음으로 확정되지 않은 정점 y를 밟는다. y 바로 앞 정점 x는 확정되어 있고 그때 간선 x → y를 완화했으므로 d[y] ≤ δ(s, x) + w(x, y) ≤ (P의 길이)다. P의 나머지 부분은 가중치가 0 이상이라 길이를 줄이지 못하므로 (P의 길이) &lt; d[u]이고, 결국 d[y] &lt; d[u]가 되어 u가 가장 작다는 선택과 어긋난다. 이 논증에서 <b>“나머지 부분이 길이를 줄이지 못한다”</b>가 가중치 0 이상이라는 가정이 쓰인 곳이다. 음수 간선이 있으면 바로 여기가 무너진다.</p>
+    <p>비용을 세 보자. 정점은 한 번씩 확정되고, 간선은 확정된 쪽에서 한 번씩 완화된다. 큐에는 최대 E + 1개 항목이 들어가고 넣기·꺼내기가 각각 O(log E) = O(log V)이므로 전체는 <b>O((V + E) log V)</b>다. 골목지도는 양방향 도로를 방향 간선 두 개로 보면 간선이 260,000개다. (50,000 + 260,000) × log₂ 50,000(≈ 15.6) ≈ 480만이므로, 간단한 연산을 1초에 10⁹번 한다고 가정하면 약 5 ms다. 상수가 붙으니 실제 시간은 이보다 몇 배 길 수 있지만 자릿수는 이 정도다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">교과서 예에서 s 다음으로 확정되는 정점은? (s → t는 10, s → y는 5다.)</p><p class="wi-hint">아래 재생기에서 ‘교과서 예’를 한 단계씩 넘겨 보자.</p><div class="opts">
+      <button class="opt">t. s와 처음 이어진 간선 순서대로다</button><button class="opt" data-correct>y. 임시 거리가 5로 가장 작다</button><button class="opt">x. 가장 먼 정점부터 확정한다</button>
+    </div><div class="quiz-exp">s를 확정하며 완화하면 d[t] = 10, d[y] = 5가 된다. 다익스트라는 확정하지 않은 정점 중 d가 가장 작은 y를 확정한다. y에서 완화하면 d[t]가 10에서 8로 줄어든다. 확정 순서는 s, y, z, t, x로, 거리 0, 5, 7, 8, 9의 순서와 같다.</div></div>
+
+    <div class="sim" id="sim-dj">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>다익스트라를 한 단계씩: 우선순위 큐와 확정</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-dj"></canvas></div>
+        <pre class="codebox trace" id="dj-code"><span class="ln">dist[s] ← 0; 큐에 (0, s)</span><span class="ln">while 큐가 비지 않음:</span><span class="ln">  (d, u) ← 큐에서 가장 작은 것</span><span class="ln">  if u 확정됨: 건너뜀</span><span class="ln">  u를 확정</span><span class="ln">  for (v, w) in 나가는 간선(u):</span><span class="ln">    if d + w &lt; dist[v]:</span><span class="ln">      dist[v] ← d + w; 큐에 (dist[v], v)</span></pre>
+      </div>
+      <div class="vars" id="dj-vars"></div>
+      <div class="qcells" id="dj-q"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 확정한 u · 완화 중인 간선</span><span><i style="background:var(--c2)"></i>큐에 있음(임시 거리)</span><span><i style="background:var(--ok)"></i>확정 · 최단 경로 트리</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="dj-g"><button data-value="book" class="on">교과서 예</button><button data-value="rand">무작위 도로망</button></div></div>
+        <div class="btn-row"><button class="btn" id="dj-new">도로망 다시 뽑기</button></div>
+        <div class="stepper" id="dj-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">확정 순서</span><span class="v" id="dj-o1">—</span></div>
+        <div class="stat"><span class="k">완화 시도 / 성공</span><span class="v" id="dj-o2">—</span></div>
+        <div class="stat"><span class="k">큐에 넣은 횟수</span><span class="v" id="dj-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점을 누르면 출발점이 바뀐다. ① 큐 줄에서 줄 그은 항목은 더 짧은 거리가 나중에 들어와 낡은 것이다. 꺼내도 이미 확정된 정점이라 버린다. ② 확정되는 거리가 0, 5, 7, 8, 9처럼 줄지 않는 순서로 나오는지 보자. 다익스트라의 핵심 성질이다. ③ 무작위 도로망(무방향, 가중치는 거리에 비례)에서 ‘완화 성공’이 ‘큐에 넣은 횟수’보다 하나 적은 이유를 생각해 보자(출발점을 넣은 한 번).</div>
+    </div>
+
+    <p>다익스트라의 규칙은 한 줄이지만 손으로 하면 자주 틀린다. 가장 흔한 실수는 방금 확정한 정점의 이웃 중 가까운 것을 고르는 것이다. 확정할 정점은 지금까지 발견한 <b>모든</b> 후보 중 임시 거리가 가장 작은 것이다.</p>
+    <div class="sim" id="sim-pick">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>다익스트라가 다음에 확정할 정점을 골라라</h3></div>
+      <div class="sim-view"><canvas id="cv-pick"></canvas></div>
+      <div class="practice-msg" id="pick-msg">A가 출발점이다. 먼저 A를 확정하자.</div>
+      <div class="sim-controls">
+        <label class="check"><input type="checkbox" id="pick-hide"> 임시 거리 숨기기(머리로 계산하기)</label>
+        <div class="btn-row"><button class="btn" id="pick-hint">힌트</button><button class="btn primary" id="pick-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="pick-o1">—</span></div>
+        <div class="stat"><span class="k">확정한 정점</span><span class="v" id="pick-o2">—</span></div>
+        <div class="stat"><span class="k">확정 순서(거리)</span><span class="v" id="pick-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 무방향 도로망이고 간선의 숫자는 가중치다. 확정한 정점(초록, 아래 숫자가 최단 거리)의 간선은 이미 완화되어 있고, 파란 정점 아래 숫자가 임시 거리다. 아직 확정하지 않은 정점 중 임시 거리가 가장 작은 정점을 누른다. 같은 값이 둘 이상이면 어느 것을 골라도 정답이다. 틀리면 왜 틀렸는지 알려 주고, 힌트는 정답 정점을 점선으로 표시한다. 익숙해지면 임시 거리를 숨기고 해 보자.</div>
+    </div>
+  </section>
+
+  <section id="negative">
+    <h2>음수 간선과 벨만-포드</h2>
+    <p>가중치가 음수일 수 있을까? 거리나 시간은 음수가 아니지만, 비용·이익을 다루면 생긴다. 지나가면 적립금을 주는 길, 환율을 로그로 바꾼 그래프(이익이 음수 비용이 된다), 시간 제약을 부등식으로 쓴 그래프가 그 예다. 다익스트라는 음수 간선이 있으면 틀릴 수 있다. 아래 그림에서 s → a(2), s → b(5), b → a(−4)를 보자. 다익스트라는 d가 가장 작은 a를 2로 확정한다. 그런데 실제 최단 거리는 s → b → a = 5 − 4 = 1이다. b를 확정할 때는 a가 이미 확정되어 있어 고칠 기회가 없다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 640 230" style="min-width:480px" role="img" aria-label="음수 간선 하나 때문에 다익스트라가 틀린 거리를 확정하는 세 정점 반례">
+<line x1="88.6" y1="107.8" x2="222" y2="55.9" class="s-line" stroke-width="1.6"/><polygon points="230.4,52.6 223.6,60.1 220.4,51.7" style="fill:var(--text-dim)"/><rect x="151.5" y="71" width="17" height="18" rx="4" class="f-surface s-line"/><text x="160" y="84.5" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><line x1="88.6" y1="122.2" x2="222" y2="174.1" class="s-line" stroke-width="1.6"/><polygon points="230.4,177.4 220.4,178.3 223.6,169.9" style="fill:var(--text-dim)"/><rect x="151.5" y="141" width="17" height="18" rx="4" class="f-surface s-line"/><text x="160" y="154.5" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><line x1="250" y1="165" x2="250" y2="75" class="s-line" stroke-width="1.6"/><polygon points="250,66 254.5,75 245.5,75" style="fill:var(--text-dim)"/><rect x="238" y="106" width="24" height="18" rx="4" class="f-surface s-line"/><text x="250" y="119.5" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--bad)">−4</text><circle cx="70" cy="115" r="20" class="f-surface s-line"/><text x="70" y="120" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">s</text><circle cx="250" cy="45" r="20" class="f-surface s-line"/><text x="250" y="50" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">a</text><circle cx="250" cy="185" r="20" class="f-surface s-line"/><text x="250" y="190" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">b</text><text x="340" y="70" class="t" style="font-weight:700">다익스트라</text><text x="470" y="70" text-anchor="middle" class="t-mono " style="font-size:14px;font-weight:700">s = 0</text><text x="526" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:14px;font-weight:700">a = 2</text><text x="582" y="70" text-anchor="middle" class="t-mono " style="font-size:14px;font-weight:700">b = 5</text><text x="340" y="94" class="t-dim" style="font-size:12px">확정 순서 s → a → b</text><text x="340" y="150" class="t" style="font-weight:700">벨만-포드</text><text x="470" y="150" text-anchor="middle" class="t-mono " style="font-size:14px;font-weight:700">s = 0</text><text x="526" y="150" text-anchor="middle" class="t-mono " style="font-size:14px;font-weight:700">a = 1</text><text x="582" y="150" text-anchor="middle" class="t-mono " style="font-size:14px;font-weight:700">b = 5</text><text x="340" y="174" class="t-dim" style="font-size:12px">s → b → a = 5 + (−4) = 1</text>
+      </svg></div>
+      <figcaption><b>그림 14-2.</b> 음수 간선의 반례. 다익스트라는 a를 먼저 확정해 거리 2를 내놓지만, 음수 간선 b → a를 거치는 길이 1로 더 짧다. 확정의 근거(“나머지 경로가 길이를 줄이지 못한다”)가 음수 간선 때문에 깨졌다.</figcaption>
+    </figure>
+    <p>모든 가중치에 같은 수를 더해 음수를 없애면 되지 않을까? 안 된다. 간선이 많은 경로일수록 더 많이 더해지므로 경로들의 순위가 바뀐다. 해결책은 확정이라는 생각을 버리는 것이다. 1958년에 발표된 <span class="term">벨만-포드 알고리즘</span><span class="en">(Bellman-Ford algorithm)</span>은 <b>모든 간선을 한 번씩 완화하는 라운드</b>를 V − 1번 되풀이한다.</p>
+<pre class="codebox"><span class="k">def</span> bellman_ford(n, edges, s):         <span class="c"># edges = [(u, v, w), ...], w는 음수여도 된다</span>
+    dist = [float(<span class="s">"inf"</span>)] * n
+    dist[s] = <span class="n">0</span>
+    <span class="k">for</span> _ <span class="k">in</span> range(n - <span class="n">1</span>):
+        changed = <span class="k">False</span>
+        <span class="k">for</span> u, v, w <span class="k">in</span> edges:
+            <span class="k">if</span> dist[u] + w &lt; dist[v]:
+                dist[v] = dist[u] + w
+                changed = <span class="k">True</span>
+        <span class="k">if not</span> changed:                  <span class="c"># 한 라운드 동안 아무것도 안 바뀌면 끝</span>
+            <span class="k">break</span>
+    <span class="k">for</span> u, v, w <span class="k">in</span> edges:                 <span class="c"># 그래도 줄어들면 음수 사이클</span>
+        <span class="k">if</span> dist[u] + w &lt; dist[v]:
+            <span class="k">raise</span> ValueError(<span class="s">"음수 사이클"</span>)
+    <span class="k">return</span> dist</pre>
+    <p>왜 V − 1번이면 충분할까? 음수 사이클이 없으면 최단 경로 중에 간선이 V − 1개 이하인 단순 경로가 있다. 그 경로를 s = v₀, v₁, …, vₖ라 하면 첫 라운드가 끝날 때 v₁의 d가 맞고(간선 v₀ → v₁을 완화했으므로), 두 번째 라운드가 끝날 때 v₂가 맞는 식으로, i번째 라운드가 끝나면 간선 i개짜리 최단 경로가 반영된다. 라운드 안에서 간선을 보는 순서는 상관없다. 비용은 O(VE)다. 골목지도에 쓰면 50,000 × 260,000 = 1.3 × 10¹⁰번, 1초에 10⁹번을 가정해도 13초로 다익스트라의 약 5 ms와 비교가 안 된다. 그래서 음수 간선이 없으면 다익스트라를 쓴다. 다만 DAG라면 위상 순서로 간선을 한 번씩만 완화해도 되므로 음수 간선이 있어도 O(V + E)다(<a href="dag.html">13장</a>).</p>
+    <h3>음수 사이클</h3>
+    <p>길이의 합이 음수인 사이클이 출발점에서 닿는 곳에 있으면 최단 거리가 정의되지 않는다. 사이클을 한 바퀴 돌 때마다 더 짧아지기 때문이다. 이런 사이클을 <span class="term">음수 사이클</span><span class="en">(negative cycle)</span>이라고 한다. 벨만-포드는 이것을 찾아낸다. V − 1 라운드 뒤에도 완화되는 간선이 있다면 간선 V개 이상의 경로가 더 짧다는 뜻이고, 그런 경로는 정점을 반복하므로 음수 사이클을 품고 있다. 완화된 정점에서 parent를 V번 따라가면 사이클 위에 도착하므로 사이클을 꺼낼 수도 있다. 환율 그래프에서 음수 사이클은 돈을 계속 불리는 차익 거래 기회다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아래 시뮬레이터의 기본 그래프(s, a, b, c, d)에는 b → a = −4라는 음수 간선 하나가 있다. 다익스트라가 틀린 거리를 내는 정점은 몇 개일까?</p><p class="wi-hint">아래 시뮬레이터에서 두 알고리즘의 거리를 비교해 보자.</p><div class="opts">
+      <button class="opt">a 하나</button><button class="opt" data-correct>a, c, d 세 개</button><button class="opt">하나도 없다</button>
+    </div><div class="quiz-exp">다익스트라는 a를 2로 확정한 뒤 그 값으로 a → c를 완화해 c = 5, c → d로 d = 7을 확정한다. 실제로는 a = 1, c = 4, d = 6이다. 하나의 잘못된 확정이 그 뒤로 이어진 정점들에 그대로 번진다. b는 음수 간선의 출발점이라 영향을 받지 않는다.</div></div>
+
+    <div class="sim" id="sim-neg">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>가중치를 바꿔 다익스트라의 반례 만들기</h3></div>
+      <div class="sim-view"><canvas id="cv-neg"></canvas></div>
+      <div class="practice-msg" id="neg-msg">간선의 가중치 숫자를 눌러 고른 뒤 아래 버튼으로 바꾸자.</div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>다익스트라의 거리</span><span><i style="background:var(--c2)"></i>벨만-포드의 거리(정답)</span><span><i style="background:var(--bad)"></i>둘이 다름</span></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="neg-m5">−5</button><button class="btn" id="neg-m1">−1</button><button class="btn" id="neg-p1">+1</button><button class="btn" id="neg-p5">+5</button></div>
+        <div class="btn-row"><button class="btn primary" id="neg-reset">처음 그래프로</button><button class="btn" id="neg-pos">모두 양수로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">고른 간선</span><span class="v" id="neg-o1">—</span></div>
+        <div class="stat"><span class="k">다익스트라가 틀린 정점</span><span class="v" id="neg-o2">—</span></div>
+        <div class="stat"><span class="k">벨만-포드 판정</span><span class="v" id="neg-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점 옆의 두 숫자는 다익스트라(위)와 벨만-포드(아래)의 거리다. ① ‘모두 양수로’를 누르면 두 알고리즘이 언제나 같다. ② b → a를 −4에서 −2, −1로 올려 보자. 언제 다익스트라가 맞게 되는가? (s → b → a가 s → a보다 길어질 때다.) ③ d → b를 −2 이하로 내리면 b → a → c → d → b(−4 + 3 + 2 + w)가 음수 사이클이 된다. 벨만-포드는 사이클을 알려 주고, 다익스트라는 아무 경고 없이 숫자를 낸다. 가중치는 −9부터 9까지 바꿀 수 있다.</div>
+    </div>
+
+    <div class="sim" id="sim-bf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>벨만-포드의 라운드별 거리 표</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bf"></canvas></div>
+        <pre class="codebox trace" id="bf-code"><span class="ln">dist[s] ← 0, 나머지 ∞</span><span class="ln">for 라운드 = 1 … V − 1:</span><span class="ln">  for (u, v, w) in 모든 간선:</span><span class="ln">    if dist[u] + w &lt; dist[v]: dist[v] ← dist[u] + w</span><span class="ln">  if 바뀐 것 없음: 끝</span><span class="ln">한 번 더 돌아 줄어들면: 음수 사이클</span></pre>
+      </div>
+      <div class="vars" id="bf-vars"></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="mtab" id="bf-tab"></table></div></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="bf-g"><button data-value="neg" class="on">음수 간선 예</button><button data-value="cyc">음수 사이클(d → b = −5)</button><button data-value="slow">나쁜 간선 순서</button></div></div>
+        <div class="stepper" id="bf-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">라운드</span><span class="v" id="bf-o1">—</span></div>
+        <div class="stat"><span class="k">완화 시도</span><span class="v" id="bf-o2">—</span></div>
+        <div class="stat"><span class="k">판정</span><span class="v" id="bf-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 단계는 간선 하나의 완화다. 표의 줄은 각 라운드가 끝난 뒤의 거리이고, 초록 칸은 그 라운드에서 줄어든 값이다. ① ‘음수 간선 예’는 간선이 마침 좋은 순서로 적혀 있어 1라운드 만에 값이 다 맞고, 2라운드에서 아무것도 안 바뀌어 일찍 끝난다. ② ‘나쁜 간선 순서’는 같은 사슬 s → a → b → c → d의 간선을 거꾸로 적어 두어, 한 라운드에 한 칸씩만 정답이 퍼진다. V − 1 = 4라운드가 다 필요하다. ③ ‘음수 사이클’에서는 V − 1 라운드 뒤의 검사 라운드에서도 값이 줄어 사이클이 드러난다.</div>
+    </div>
+  </section>
+
+  <section id="floyd">
+    <h2>모든 쌍: 플로이드-워셜</h2>
+    <p>배달 기사 배정처럼 여러 출발점과 여러 도착점 사이의 거리가 모두 필요할 때가 있다. 정점마다 다익스트라를 돌려도 되지만, 정점이 수백 개 이하이고 빽빽하면 더 단순한 방법이 있다. <span class="term">플로이드-워셜 알고리즘</span><span class="en">(Floyd-Warshall algorithm)</span>은 V × V 표 D를 놓고 “경유해도 되는 정점”을 하나씩 늘린다. D⁽ᵏ⁾[i][j]를 i에서 j까지, 중간에 정점 1…k만 거쳐도 되는 경로 중 가장 짧은 길이라고 하자. 정점 k를 새로 허락하면 k를 거치지 않는 길(이전 값)과 k를 한 번 거치는 길(i → k와 k → j를 이어 붙임) 중 짧은 쪽이 새 값이다.</p>
+    <div class="formula">\[ D^{(k)}[i][j] = \min\left( D^{(k-1)}[i][j],\ D^{(k-1)}[i][k] + D^{(k-1)}[k][j] \right) \]<div class="where">D⁽⁰⁾은 간선 가중치(같은 정점은 0, 간선이 없으면 ∞)다. k를 1부터 V까지 늘리면 D⁽ⱽ⁾가 모든 쌍의 최단 거리다. 이 k를 <span class="term">경유 정점</span><span class="en">(intermediate vertex)</span>이라고 한다. 같은 표 하나를 덮어써도 결과가 같다.</div></div>
+<pre class="codebox"><span class="k">def</span> floyd_warshall(D):                  <span class="c"># D[i][j] = 가중치, 없으면 inf, D[i][i] = 0</span>
+    n = len(D)
+    <span class="k">for</span> k <span class="k">in</span> range(n):                   <span class="c"># k가 맨 바깥 루프여야 한다</span>
+        <span class="k">for</span> i <span class="k">in</span> range(n):
+            <span class="k">for</span> j <span class="k">in</span> range(n):
+                <span class="k">if</span> D[i][k] + D[k][j] &lt; D[i][j]:
+                    D[i][j] = D[i][k] + D[k][j]
+    <span class="k">return</span> D                              <span class="c"># D[i][i] &lt; 0이면 음수 사이클</span></pre>
+    <p>세 겹 루프이므로 O(V³) 시간, O(V²) 공간이다. 음수 간선이 있어도 되고(음수 사이클이 있으면 D[i][i] &lt; 0이 된다), 코드가 짧아 실수할 곳이 적다. 흔한 버그는 k를 안쪽 루프에 두는 것이다. 그러면 D[i][k]가 아직 완성되지 않은 값으로 계산되어 틀린다. 골목지도에 쓰면 V³ = 1.25 × 10¹⁴번이라 1초에 10⁹번을 가정해도 약 35시간이 걸리고, 표만 해도 25억 칸이다. 모든 쌍이 필요한 큰 희소 그래프에서는 정점마다 다익스트라를 돌린다(V × O((V + E) log V)).</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="교과서 예의 플로이드-워셜 처음 거리 표와 마지막 거리 표, 바뀐 칸 강조">
+<text x="10" y="22" class="t" style="font-weight:700">D⁽⁰⁾ 간선 가중치</text><text x="75" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">s</text><text x="125" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">t</text><text x="175" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">x</text><text x="225" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">y</text><text x="275" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">z</text><text x="28" y="80" text-anchor="middle" class="t-dim" style="font-weight:700">s</text><rect x="50" y="60" width="50" height="30" class="f-surface s-line"/><text x="75" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="100" y="60" width="50" height="30" class="f-surface s-line"/><text x="125" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">10</text><rect x="150" y="60" width="50" height="30" class="f-surface s-line"/><text x="175" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="200" y="60" width="50" height="30" class="f-surface s-line"/><text x="225" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="250" y="60" width="50" height="30" class="f-surface s-line"/><text x="275" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><text x="28" y="110" text-anchor="middle" class="t-dim" style="font-weight:700">t</text><rect x="50" y="90" width="50" height="30" class="f-surface s-line"/><text x="75" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="100" y="90" width="50" height="30" class="f-surface s-line"/><text x="125" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="150" y="90" width="50" height="30" class="f-surface s-line"/><text x="175" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="200" y="90" width="50" height="30" class="f-surface s-line"/><text x="225" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="250" y="90" width="50" height="30" class="f-surface s-line"/><text x="275" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><text x="28" y="140" text-anchor="middle" class="t-dim" style="font-weight:700">x</text><rect x="50" y="120" width="50" height="30" class="f-surface s-line"/><text x="75" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="100" y="120" width="50" height="30" class="f-surface s-line"/><text x="125" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="150" y="120" width="50" height="30" class="f-surface s-line"/><text x="175" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="200" y="120" width="50" height="30" class="f-surface s-line"/><text x="225" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="250" y="120" width="50" height="30" class="f-surface s-line"/><text x="275" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><text x="28" y="170" text-anchor="middle" class="t-dim" style="font-weight:700">y</text><rect x="50" y="150" width="50" height="30" class="f-surface s-line"/><text x="75" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="100" y="150" width="50" height="30" class="f-surface s-line"/><text x="125" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="150" y="150" width="50" height="30" class="f-surface s-line"/><text x="175" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">9</text><rect x="200" y="150" width="50" height="30" class="f-surface s-line"/><text x="225" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="250" y="150" width="50" height="30" class="f-surface s-line"/><text x="275" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><text x="28" y="200" text-anchor="middle" class="t-dim" style="font-weight:700">z</text><rect x="50" y="180" width="50" height="30" class="f-surface s-line"/><text x="75" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="100" y="180" width="50" height="30" class="f-surface s-line"/><text x="125" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="150" y="180" width="50" height="30" class="f-surface s-line"/><text x="175" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="200" y="180" width="50" height="30" class="f-surface s-line"/><text x="225" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">∞</text><rect x="250" y="180" width="50" height="30" class="f-surface s-line"/><text x="275" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><text x="420" y="22" class="t" style="font-weight:700">D⁽⁵⁾ 모든 쌍의 최단 거리</text><text x="485" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">s</text><text x="535" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">t</text><text x="585" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">x</text><text x="635" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">y</text><text x="685" y="52" text-anchor="middle" class="t-dim" style="font-weight:700">z</text><text x="438" y="80" text-anchor="middle" class="t-dim" style="font-weight:700">s</text><rect x="460" y="60" width="50" height="30" class="f-surface s-line"/><text x="485" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="510" y="60" width="50" height="30" class="f-ok-soft s-line"/><text x="535" y="80" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">8</text><rect x="560" y="60" width="50" height="30" class="f-ok-soft s-line"/><text x="585" y="80" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">9</text><rect x="610" y="60" width="50" height="30" class="f-surface s-line"/><text x="635" y="80" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="660" y="60" width="50" height="30" class="f-ok-soft s-line"/><text x="685" y="80" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">7</text><text x="438" y="110" text-anchor="middle" class="t-dim" style="font-weight:700">t</text><rect x="460" y="90" width="50" height="30" class="f-ok-soft s-line"/><text x="485" y="110" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">11</text><rect x="510" y="90" width="50" height="30" class="f-surface s-line"/><text x="535" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="560" y="90" width="50" height="30" class="f-surface s-line"/><text x="585" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="610" y="90" width="50" height="30" class="f-surface s-line"/><text x="635" y="110" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="660" y="90" width="50" height="30" class="f-ok-soft s-line"/><text x="685" y="110" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">4</text><text x="438" y="140" text-anchor="middle" class="t-dim" style="font-weight:700">x</text><rect x="460" y="120" width="50" height="30" class="f-ok-soft s-line"/><text x="485" y="140" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">11</text><rect x="510" y="120" width="50" height="30" class="f-ok-soft s-line"/><text x="535" y="140" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">19</text><rect x="560" y="120" width="50" height="30" class="f-surface s-line"/><text x="585" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="610" y="120" width="50" height="30" class="f-ok-soft s-line"/><text x="635" y="140" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">16</text><rect x="660" y="120" width="50" height="30" class="f-surface s-line"/><text x="685" y="140" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><text x="438" y="170" text-anchor="middle" class="t-dim" style="font-weight:700">y</text><rect x="460" y="150" width="50" height="30" class="f-ok-soft s-line"/><text x="485" y="170" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">9</text><rect x="510" y="150" width="50" height="30" class="f-surface s-line"/><text x="535" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="560" y="150" width="50" height="30" class="f-ok-soft s-line"/><text x="585" y="170" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">4</text><rect x="610" y="150" width="50" height="30" class="f-surface s-line"/><text x="635" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><rect x="660" y="150" width="50" height="30" class="f-surface s-line"/><text x="685" y="170" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><text x="438" y="200" text-anchor="middle" class="t-dim" style="font-weight:700">z</text><rect x="460" y="180" width="50" height="30" class="f-surface s-line"/><text x="485" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="510" y="180" width="50" height="30" class="f-ok-soft s-line"/><text x="535" y="200" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">15</text><rect x="560" y="180" width="50" height="30" class="f-surface s-line"/><text x="585" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="610" y="180" width="50" height="30" class="f-ok-soft s-line"/><text x="635" y="200" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">12</text><rect x="660" y="180" width="50" height="30" class="f-surface s-line"/><text x="685" y="200" text-anchor="middle" class="t-mono" style="font-size:13px">0</text><line x1="320" y1="135" x2="391" y2="135" class="s-acc" stroke-width="2.5"/><polygon points="400,135 391,139.5 391,130.5" class="f-acc"/><text x="360" y="122" text-anchor="middle" class="t-dim" style="font-size:12px">k = s…z</text>
+      </svg></div>
+      <figcaption><b>그림 14-3.</b> 교과서 예의 D⁽⁰⁾(간선 가중치)과 D⁽⁵⁾(모든 쌍의 최단 거리). 초록 칸은 경유 정점을 허락하면서 값이 줄어든 칸이다. s 줄은 그림 14-1의 거리와 같다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-fw">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>플로이드-워셜: 경유 정점을 하나씩 늘리기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-fw"></canvas></div>
+        <div class="sim-panel"><div class="table-wrap"><table class="mtab" id="fw-tab"></table></div></div>
+      </div>
+      <div class="vars" id="fw-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="fw-g"><button data-value="book" class="on">교과서 예</button><button data-value="rand">무작위(정점 6개)</button></div></div>
+        <div class="btn-row"><button class="btn" id="fw-new">다시 뽑기</button></div>
+        <div class="stepper" id="fw-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">허락한 경유 정점</span><span class="v" id="fw-o1">—</span></div>
+        <div class="stat"><span class="k">이번에 바뀐 칸</span><span class="v" id="fw-o2">—</span></div>
+        <div class="stat"><span class="k">아직 ∞인 칸</span><span class="v" id="fw-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 단계마다 경유 정점 k를 하나 더 허락한다. 표에서 k의 줄과 칸(분홍)을 이어 붙인 값 D[i][k] + D[k][j]가 원래 값보다 작은 칸이 초록으로 바뀐다. ① 교과서 예에서 y를 허락하는 단계에 가장 많은 칸이 바뀐다. y가 여러 길의 지름길이기 때문이다. ② 그림에서 굵은 간선은 지금 단계에 바뀐 칸 하나(맨 앞)의 경로 i → k → j다. ③ k의 줄과 칸 자체는 그 단계에서 절대 바뀌지 않는다. D[k][k] = 0이므로 k를 거쳐도 그대로이기 때문이다.</div>
+    </div>
+  </section>
+
+  <section id="astar">
+    <h2>목적지 쪽을 먼저: A* 탐색</h2>
+    <p>다익스트라는 출발점에서 동심원처럼 퍼진다. 서울에서 부산으로 가는 길을 찾는데 반대편 강원도 쪽까지 똑같이 살핀다. 목적지가 하나뿐이라면 목적지 쪽을 먼저 보는 것이 낫다. <span class="term">A* 탐색</span><span class="en">(A* search)</span>은 다익스트라가 d[v]가 가장 작은 정점을 고르던 자리에 f(v) = d[v] + h(v)가 가장 작은 정점을 고른다. h(v)는 v에서 목적지까지 남은 거리의 어림값으로, <span class="term">휴리스틱</span><span class="en">(heuristic)</span>이라고 부른다. 1968년 하트, 닐슨, 라파엘이 발표했다. 지도라면 직선거리, 상하좌우로만 움직이는 격자라면 맨해튼 거리(가로 차 + 세로 차)가 자연스러운 휴리스틱이다. h = 0이면 A*는 다익스트라와 같다.</p>
+    <p>A*가 최단 경로를 보장하려면 휴리스틱이 남은 거리를 <b>부풀리지 않아야</b> 한다. 모든 v에서 h(v) ≤ δ(v, 목적지)인 휴리스틱을 <span class="term">허용 가능한 휴리스틱</span><span class="en">(admissible heuristic)</span>이라고 한다. 직선거리는 실제 도로 거리보다 길 수 없으니 허용 가능하다. 여기에 간선마다 h(u) ≤ w(u, v) + h(v)가 성립하면 <span class="term">일관된 휴리스틱</span><span class="en">(consistent heuristic)</span>이라고 하는데, 이때는 다익스트라처럼 한 번 확정한 정점을 다시 볼 필요가 없다. 일관된 h로 A*를 돌리는 것은 가중치를 w′(u, v) = w(u, v) − h(u) + h(v) ≥ 0으로 바꾼 그래프에서 다익스트라를 돌리는 것과 같기 때문이다.</p>
+    <p>휴리스틱을 부풀리면 어떻게 될까? h에 1보다 큰 수 c를 곱하면 목적지 쪽으로 더 과감하게 달려 살피는 정점이 줄지만, 허용 가능성이 깨져 찾은 길이 최단보다 길 수 있다. 일관된 h에 c를 곱한 경우 찾은 길은 최단의 c배를 넘지 않는다는 것이 알려져 있다. 게임처럼 “빠르게, 대충 짧게”가 필요할 때는 이 거래를 일부러 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아래 격자의 기본 지도에서 다익스트라는 목적지를 확정하기까지 칸을 수백 개 살핀다. 맨해튼 거리를 휴리스틱으로 쓰는 A*(가중치 1)는 어떨까?</p><p class="wi-hint">아래 시뮬레이터에서 가중치 슬라이더를 0과 1로 바꿔 보자.</p><div class="opts">
+      <button class="opt">비슷하게 살피고 경로는 더 짧다</button><button class="opt" data-correct>훨씬 적게 살피고 경로 길이는 같다</button><button class="opt">훨씬 적게 살피지만 경로가 조금 길다</button>
+    </div><div class="quiz-exp">맨해튼 거리는 벽을 무시한 거리라 실제로 남은 거리보다 길지 않다(허용 가능하고 일관된다). 그래서 A*의 경로는 다익스트라와 똑같이 최단이다. 기본 지도에서 다익스트라는 253칸, A*는 121칸을 살핀다. 경로가 길어지는 것은 가중치를 1보다 크게 해 휴리스틱을 부풀렸을 때다.</div></div>
+
+    <div class="sim" id="sim-astar">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>A* vs 다익스트라: 벽을 그리고 휴리스틱을 부풀리기</h3></div>
+      <div class="sim-view"><canvas id="cv-astar"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>다익스트라가 살핀 칸</span><span><i style="background:var(--c2)"></i>A*가 살핀 칸</span><span><i style="background:var(--accent)"></i>찾은 경로</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>보기</span><div class="seg" id="as-view"><button data-value="dj">다익스트라</button><button data-value="as" class="on">A*</button></div></div>
+        <label class="ctrl"><span>휴리스틱 가중치 c (h = c × 맨해튼) <output id="as-w-out"></output></span><input type="range" id="as-w" min="0" max="10" value="2"></label>
+        <div class="ctrl"><span>누르면</span><div class="seg" id="as-tool"><button data-value="wall" class="on">벽 그리기·지우기</button><button data-value="s">S 옮기기</button><button data-value="t">T 옮기기</button></div></div>
+        <div class="btn-row"><button class="btn" id="as-scatter">흩어진 벽</button><button class="btn" id="as-trap">ㄷ자 함정</button><button class="btn" id="as-empty">빈 방</button></div>
+        <div class="stepper" id="as-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">살핀(확정한) 칸 다익스트라 / A*</span><span class="v" id="as-o1">—</span></div>
+        <div class="stat"><span class="k">경로 길이 최단 / A*</span><span class="v" id="as-o2">—</span></div>
+        <div class="stat"><span class="k">A*의 경로</span><span class="v" id="as-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 칸을 누르거나 끌어 벽을 그린다. 바꾸면 결과가 바로 보이고 ‘처음’을 누르면 탐색을 다시 재생한다. ① c = 0(다익스트라)과 c = 1을 비교하자. 살핀 칸이 크게 줄고 경로 길이는 같다. ② c를 2, 3, 5로 올리면 살핀 칸이 더 줄지만 기본 지도에서는 경로가 최단보다 길어진다. c = 1이면 121칸을 살펴 길이 30을 찾고, c = 2면 67칸에 길이 34, c = 5면 46칸에 길이 36이다(‘최단 아님’). ③ ‘ㄷ자 함정’에서는 휴리스틱이 함정 안으로 끌어들여 A*도 많이 헤맨다. 휴리스틱이 벽을 모르기 때문이다. 같은 f 값이면 h가 작은 칸(목적지에 가까운 칸)을 먼저 본다.</div>
+    </div>
+  </section>
+
+  <section id="road">
+    <h2>골목지도의 길 찾기</h2>
+    <p>앱이 실제로 묻는 질문은 “가게에서 <b>이</b> 손님 집까지”다. 그렇다면 모든 정점까지의 거리를 구할 필요가 없다. 다익스트라는 정점을 거리 순서로 확정하므로, 목적지를 확정하는 순간 멈춰도 그 거리는 맞다. 목적지가 가까우면 확정하는 정점이 크게 준다.</p>
+    <p>한 걸음 더 나아가 출발점과 목적지 양쪽에서 동시에 다익스트라를 돌릴 수 있다. 이것을 <span class="term">양방향 탐색</span><span class="en">(bidirectional search)</span>이라고 한다. 반지름 r인 원 하나 대신 반지름 r/2인 원 두 개를 칠하는 셈이라, 평면 같은 도로망에서는 살피는 정점이 대략 절반으로 준다. 멈추는 조건은 조심해야 한다. 두 탐색이 처음 만난 정점을 지나는 길이 최단이라는 보장은 없다. 지금까지 찾은 가장 짧은 연결 길이 μ를 기록하고, 두 큐의 맨 앞 값의 합이 μ 이상이 될 때 멈춰야 맞다.</p>
+    <p>아래 시뮬레이터는 무작위 도로망을 크기별로 만들어 무작위 출발·도착 쌍마다 네 방법이 확정한 정점 수를 센다. 정점 400개짜리 도로망(시드 1, 쌍 8개 평균)에서 전체 다익스트라는 400개를 모두 확정하고, 목적지에서 멈추면 평균 228.3개, 양방향 탐색은 144.8개, 직선거리 휴리스틱의 A*는 90.1개를 확정했다. 실제 지도 서비스는 여기에 도로망을 미리 처리해 두는 기법들을 더해 대륙 규모 도로망에서도 밀리초 안에 답한다. 미리 처리하는 기법은 이 책의 범위를 넘는다.</p>
+
+    <div class="sim" id="sim-scale">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>도로망이 커질 때 확정한 정점 수</h3></div>
+      <div class="sim-view"><canvas id="cv-scale"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>전체 다익스트라</span><span><i style="background:var(--c2)"></i>목적지에서 멈춤</span><span><i style="background:var(--c3)"></i>양방향 탐색</span><span><i style="background:var(--c4)"></i>A*(h = 0.75 × 직선거리)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>읽을 크기 <output id="sc-n-out"></output></span><input type="range" id="sc-n" min="0" max="4" value="3"></label>
+        <div class="btn-row"><button class="btn primary" id="sc-go">다른 도로망으로 다시 재기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">전체</span><span class="v" id="sc-o1">—</span></div>
+        <div class="stat"><span class="k">목적지에서 멈춤</span><span class="v" id="sc-o2">—</span></div>
+        <div class="stat"><span class="k">양방향</span><span class="v" id="sc-o3">—</span></div>
+        <div class="stat"><span class="k">A*</span><span class="v" id="sc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점 50개부터 800개까지 <code>AL.geoGraph</code>로 연결된 무작위 도로망(점마다 가까운 세 점과 이음, 가중치는 거리 × 100의 정수)을 만들고, 무작위 출발·도착 쌍 8개의 평균을 냈다. 두 축은 로그 눈금이다. 큰 도로망은 계산에 시간이 걸려 크기마다 차례로 그린다. ① 네 방법 모두 같은 거리를 내는지 검사하고, 다르면 ‘불일치’를 표시한다. ② 크기가 커질수록 전체 다익스트라와 다른 방법의 차이가 벌어진다. ③ A*의 휴리스틱은 직선거리에 0.75를 곱했다. 가중치를 정수로 반올림해서 직선거리 그대로는 실제 거리보다 조금 클 수 있기 때문이다(허용 가능성을 지키기 위함).</div>
+    </div>
+  </section>
+
+  <section id="choose">
+    <h2>최단 경로 알고리즘 고르기</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>상황</th><th>알고리즘</th><th>시간</th></tr></thead>
+      <tbody>
+        <tr><td>가중치 없음(모두 같음)</td><td>BFS(<a href="graph.html">12장</a>)</td><td>O(V + E)</td></tr>
+        <tr><td>가중치 0 또는 1</td><td>0-1 BFS</td><td>O(V + E)</td></tr>
+        <tr><td>DAG(음수 가능)</td><td>위상 순서로 완화(<a href="dag.html">13장</a>)</td><td>O(V + E)</td></tr>
+        <tr><td>가중치 0 이상, 출발점 하나</td><td>다익스트라</td><td>O((V + E) log V)</td></tr>
+        <tr><td>가중치 0 이상, 도착점 하나, 좌표 있음</td><td>A*(허용 가능한 h), 양방향 탐색</td><td>최악은 다익스트라와 같다</td></tr>
+        <tr><td>음수 간선, 음수 사이클 검사</td><td>벨만-포드</td><td>O(VE)</td></tr>
+        <tr><td>모든 쌍, 작은 V</td><td>플로이드-워셜</td><td>O(V³)</td></tr>
+        <tr><td>모든 쌍, 큰 희소 그래프</td><td>정점마다 다익스트라</td><td>O(V(V + E) log V)</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="steps-box">
+      <li><b>가중치의 모양을 먼저 본다.</b> 모두 같으면 BFS, 0과 1뿐이면 0-1 BFS로 충분하다. 다익스트라는 필요할 때만 쓴다.</li>
+      <li><b>음수가 있는지 확인한다.</b> 하나라도 있으면 다익스트라는 틀릴 수 있다. 그래프가 DAG이면 위상 순서로, 아니면 벨만-포드로 간다.</li>
+      <li><b>질문이 몇 쌍인지 센다.</b> 출발·도착이 하나씩이면 목적지에서 멈추고, 좌표가 있으면 A*나 양방향 탐색을 쓴다. 모든 쌍이면 V의 크기로 플로이드-워셜과 반복 다익스트라 중에 고른다.</li>
+      <li><b>무한대와 넘침을 다룬다.</b> ∞를 아주 큰 정수로 두면 ∞ + w가 넘칠 수 있다. 완화 전에 d[u]가 ∞인지 확인한다.</li>
+      <li><b>경로가 필요하면 parent를 남긴다.</b> 거리만 구하고 경로를 다시 찾지 않도록 완화할 때 parent를 함께 기록한다.</li>
+    </ol>
+    <p>최단 경로 트리는 출발점 하나에서 각 정점까지 가장 짧게 가는 길들을 모은 것이다. 모든 정점을 가장 싸게 잇는 트리는 이와 다른 문제이며, <a href="mst.html">15장</a>의 최소 신장 트리에서 다룬다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>모든 최단 경로 알고리즘은 완화(d[u] + w &lt; d[v]이면 고치기)를 어떤 순서로 몇 번 하느냐의 차이다. parent를 모으면 최단 경로 트리가 된다.</li>
+    <li>다익스트라는 가중치가 0 이상일 때 임시 거리가 가장 작은 정점을 확정하며, 확정 거리는 줄지 않는 순서로 나온다. 이진 힙으로 O((V + E) log V)이고 골목지도에서는 1초에 10⁹번 가정으로 약 5 ms다.</li>
+    <li>음수 간선이 있으면 다익스트라는 틀릴 수 있고, 틀린 확정은 뒤의 정점으로 번진다. 모든 가중치에 같은 수를 더하는 것은 해결책이 아니다.</li>
+    <li>벨만-포드는 모든 간선 완화를 V − 1 라운드 되풀이해 O(VE)에 음수 간선을 처리하고, 한 라운드 더 돌려 음수 사이클을 찾는다.</li>
+    <li>플로이드-워셜은 경유 정점 k를 하나씩 늘리며 O(V³)에 모든 쌍의 거리를 구한다. k는 맨 바깥 루프여야 한다.</li>
+    <li>A*는 d + h가 가장 작은 정점을 고른다. h가 허용 가능하면 최단 경로를 보장하고, 부풀리면 빨라지는 대신 최단이 깨질 수 있다.</li>
+    <li>목적지가 하나면 목적지를 확정할 때 멈추고, 양방향 탐색은 두 큐의 맨 앞 합이 지금까지 찾은 연결 길이 이상일 때 멈춘다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>다익스트라 진행 중 확정된 정점은 s(0), a(3)이고, 확정되지 않은 정점의 임시 거리는 b 7, c 5, d ∞다. 방금 a를 확정하며 a → b(4)를 완화했다. 다음에 확정할 정점은?</p><div class="opts">
+      <button class="opt">b. 방금 완화한 이웃이다</button><button class="opt">d. 아직 방문하지 않았다</button><button class="opt" data-correct>c. 임시 거리 5가 가장 작다</button><button class="opt">a를 한 번 더 확정한다</button>
+    </div><div class="quiz-exp">다익스트라는 방금 확정한 정점의 이웃이 아니라, 확정되지 않은 모든 정점 중 임시 거리가 가장 작은 정점을 고른다. c(5) &lt; b(7)이다. d는 아직 ∞라 후보가 아니고, 확정된 정점은 다시 확정하지 않는다.</div></div>
+    <div class="quiz-q"><p>모든 간선 가중치에 같은 수 10을 더하면 최단 경로는 어떻게 되나?</p><div class="opts">
+      <button class="opt" data-correct>바뀔 수 있다. 간선이 많은 경로가 더 많이 늘어나기 때문이다</button><button class="opt">언제나 그대로다. 모든 경로가 똑같이 늘어난다</button><button class="opt">언제나 간선 수가 가장 많은 경로가 된다</button><button class="opt">음수 간선이 있을 때만 바뀐다</button>
+    </div><div class="quiz-exp">간선 k개짜리 경로는 10k만큼 늘어난다. 간선 1개로 길이 10인 길과 간선 3개로 길이 6인 길을 비교하면 원래는 뒤쪽이 짧지만, 10을 더하면 20 대 36으로 뒤집힌다. 그래서 음수 간선을 없애려고 상수를 더하는 방법은 틀리며, 간선 수가 많은 쪽이 불리해진다.</div></div>
+    <div class="quiz-q"><p>정점 6개인 그래프에 벨만-포드를 돌린다. 음수 사이클이 없다면 많아야 몇 라운드 뒤에 모든 거리가 확정되는가?</p><div class="opts">
+      <button class="opt">2라운드</button><button class="opt">6라운드</button><button class="opt">36라운드</button><button class="opt" data-correct>5라운드</button>
+    </div><div class="quiz-exp">음수 사이클이 없으면 간선 V − 1 = 5개 이하인 최단 경로가 있고, i번째 라운드 뒤에는 간선 i개짜리 최단 경로가 반영된다. 그래서 5라운드면 충분하다. 6번째 라운드는 음수 사이클을 검사하는 데 쓴다.</div></div>
+    <div class="quiz-q"><p>플로이드-워셜을 다음처럼 짰다. <code>for i: for j: for k: D[i][j] = min(D[i][j], D[i][k] + D[k][j])</code> 무엇이 문제인가?</p><div class="opts">
+      <button class="opt">문제없다. 루프 순서는 결과에 영향이 없다</button><button class="opt" data-correct>k가 맨 안쪽이라 D[i][k]와 D[k][j]가 아직 완성되지 않은 값일 수 있어 틀린다</button><button class="opt">시간이 O(V⁴)가 된다</button><button class="opt">음수 간선이 있을 때만 틀린다</button>
+    </div><div class="quiz-exp">점화식은 “경유 정점 1…k−1까지 허락한 값”이 모든 i, j에 대해 다 계산된 뒤에 k를 허락해야 성립한다. k가 안쪽이면 D[i][j]를 정하는 순간 D[i][k]가 아직 짧은 길을 반영하지 못했을 수 있다. 시간은 여전히 O(V³)이고, 음수 간선과 상관없이 틀릴 수 있다.</div></div>
+    <div class="quiz-q"><p>격자에서 A*의 휴리스틱으로 맨해튼 거리의 2배를 썼다. 무엇을 예상할 수 있나?</p><div class="opts">
+      <button class="opt">살피는 칸도, 경로 길이도 다익스트라와 같다</button><button class="opt">살피는 칸이 늘고 경로는 최단이다</button><button class="opt" data-correct>살피는 칸은 대개 줄지만 경로가 최단이 아닐 수 있다</button><button class="opt">목적지를 찾지 못할 수 있다</button>
+    </div><div class="quiz-exp">2배로 부풀린 휴리스틱은 남은 거리를 넘겨 어림할 수 있어 허용 가능하지 않다. 목적지 쪽으로 더 과감히 나아가니 살피는 칸은 대개 줄지만 최단 보장이 사라진다(일관된 h를 2배 하면 최단의 2배 이내). 길이 있으면 결국 찾기는 한다.</div></div>
+    <div class="quiz-q"><p>양방향 다익스트라에서 두 탐색이 처음으로 같은 정점 m을 확정했다. 지금 바로 s → m → t를 답으로 내도 되는가?</p><div class="opts">
+      <button class="opt">된다. 처음 만난 곳이 가운데이므로 최단이다</button><button class="opt" data-correct>안 된다. 지금까지 찾은 가장 짧은 연결 길이 μ를 따로 기록하고, 두 큐 맨 앞의 합이 μ 이상일 때 멈춰야 한다</button><button class="opt">안 된다. 한쪽 탐색이 모든 정점을 확정할 때까지 기다려야 한다</button><button class="opt">음수 간선이 없으면 된다</button>
+    </div><div class="quiz-exp">최단 경로가 m을 지나지 않고, 한쪽은 확정됐지만 다른 쪽은 아직 임시 거리인 정점 둘을 잇는 간선으로 연결될 수 있다. 그래서 간선을 완화할 때마다 d_s[u] + w + d_t[v]로 μ를 갱신하고, 더 짧은 연결이 나올 수 없을 때(두 큐 맨 앞의 합 ≥ μ) 멈춘다. 한쪽이 끝까지 갈 필요는 없다.</div></div>
+    <div class="quiz-q"><p>정점 2,000개, 간선 8,000개의 희소 그래프에서 모든 쌍의 최단 거리가 필요하다(가중치 0 이상). 1초에 10⁹번을 가정할 때 더 나은 선택은?</p><div class="opts">
+      <button class="opt">플로이드-워셜. 코드가 짧고 V³ = 8 × 10⁹번이면 충분히 빠르다</button><button class="opt">벨만-포드를 정점마다</button><button class="opt">BFS를 정점마다</button><button class="opt" data-correct>다익스트라를 정점마다. 약 2,000 × 10,000 × 11 ≈ 2.2 × 10⁸번</button>
+    </div><div class="quiz-exp">플로이드-워셜은 8 × 10⁹번으로 약 8초, 정점마다 다익스트라는 2,000 × (2,000 + 8,000) × log₂ 2,000(≈ 11) ≈ 2.2 × 10⁸번으로 약 0.2초다. 정점마다 벨만-포드는 2,000 × 2,000 × 8,000으로 훨씬 느리고, BFS는 가중치를 무시해 틀린다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const LB = (v) => (v < 26 ? String.fromCharCode(65 + v) : "#" + v);
+  const PAD = 28;
+  const toPx = (xy, w, h) => xy.map(([x, y]) => [PAD + x * (w - 2 * PAD), PAD + y * (h - 2 * PAD)]);
+  const nodeAt = (pos, x, y, r) => { let best = null, bd = r; pos.forEach(([a, b], i) => { const d = Math.hypot(a - x, b - y); if (d <= bd) { bd = d; best = i; } }); return best; };
+  const fmtD = (d) => (d === Infinity ? "∞" : d === -Infinity ? "−∞" : String(d).replace("-", "−"));
+  const BOOK_L = ["s", "t", "x", "y", "z"];
+  const BOOK = { n: 5, edges: [[0, 1, 10], [0, 3, 5], [1, 2, 1], [1, 3, 2], [2, 4, 4], [3, 1, 3], [3, 2, 9], [3, 4, 2], [4, 0, 7], [4, 2, 6]], directed: true, xy: [[0, 0.5], [0.45, 0], [1, 0], [0.45, 1], [1, 1]] };
+  const NEG_L = ["s", "a", "b", "c", "d"];
+  const NEG = { n: 5, edges: [[0, 1, 2], [0, 2, 5], [2, 1, -4], [1, 3, 3], [3, 4, 2], [2, 4, 4], [4, 2, 3]], directed: true, xy: [[0, 0.5], [0.4, 0.05], [0.4, 0.95], [0.85, 0.05], [0.85, 0.95]] };
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+
+  // 가중치 그래프 그리기: 양방향 간선은 옆으로 비켜 그린다
+  function drawW(ctx, g, pos, labels, o) {
+    const P = ST.palette(), r = o.r || 15, has = new Set(g.edges.map(([u, v]) => u + "," + v)), lab = [];
+    g.edges.forEach((e, i) => {
+      const [u, v, w] = e, st = (o.edge && o.edge(i, e)) || {}, a = pos[u], b = pos[v], dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+      const off = g.directed && has.has(v + "," + u) ? 6 : 0, ox = -uy * off, oy = ux * off;
+      const x1 = a[0] + ux * r + ox, y1 = a[1] + uy * r + oy, x2 = b[0] - ux * (r + 1) + ox, y2 = b[1] - uy * (r + 1) + oy;
+      if (g.directed) ST.arrow(ctx, x1, y1, x2, y2, { color: st.color || P.faint, lw: st.lw || 1.6, dash: st.dash, head: 8 });
+      else { ctx.strokeStyle = st.color || P.faint; ctx.lineWidth = st.lw || 1.6; ctx.setLineDash(st.dash || []); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]); }
+      const t = off ? 0.4 : 0.5, lx = a[0] + dx * t + ox * 2.4, ly = a[1] + dy * t + oy * 2.4;
+      lab.push([lx, ly, w == null ? 1 : w, st]);
+    });
+    if (o.weights !== false) lab.forEach(([x, y, w, st], i) => {
+      const txt = fmtD(w), tw = Math.max(16, txt.length * 7 + 6);
+      ctx.fillStyle = st.labelFill || P.bg; ctx.strokeStyle = st.labelStroke || P.border; ctx.lineWidth = st.labelStroke ? 2 : 1;
+      ctx.beginPath(); ctx.rect(x - tw / 2, y - 8, tw, 16); ctx.fill(); ctx.stroke();
+      ST.text(ctx, txt, x, y + 0.5, { align: "center", size: 11, mono: true, bold: !!st.labelStroke, color: w < 0 ? P.bad : P.text });
+    });
+    for (let v = 0; v < g.n; v++) {
+      const [x, y] = pos[v], st = (o.node && o.node(v)) || {};
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = st.fill || P.surface; ctx.fill();
+      ctx.lineWidth = st.lw || 1.5; ctx.strokeStyle = st.stroke || P.border; ctx.setLineDash(st.dash || []); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, labels[v], x, y + 0.5, { align: "center", size: 12.5, bold: true, color: st.text || P.text });
+      if (st.sub != null && st.sub !== "") ST.text(ctx, String(st.sub), x + (st.subDx || 0), y + (st.subDy || r + 10), { align: "center", size: 11.5, mono: true, bold: true, color: st.subColor || P.dim });
+    }
+    return lab;
+  }
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function dijkstraStates(g, s) {
+    const r = AL.dijkstra(g, s), n = g.n, dist = new Array(n).fill(Infinity), parent = new Array(n).fill(-1), done = [], pq = [[0, s]];
+    dist[s] = 0;
+    const snap = (line, u, v, extra) => Object.assign({ line, u, v, dist: dist.slice(), parent: parent.slice(), done: done.slice(), pq: pq.map((e) => e.slice()) }, extra || {});
+    const states = [snap(0, -1, -1)];
+    let relax = 0, ok = 0;
+    r.trace.forEach((t) => {
+      if (t[0] === "settle") {
+        const u = t[1];
+        for (let i = pq.length - 1; i >= 0; i--) if (pq[i][1] === u) pq.splice(i, 1);
+        done.push(u); states.push(snap(4, u, -1, { relax, ok }));
+      } else {
+        const [, u, v, nd, good] = t; relax++;
+        if (good) { ok++; dist[v] = nd; parent[v] = u; pq.push([nd, v]); }
+        states.push(snap(good ? 7 : 6, u, v, { nd, good, relax, ok }));
+      }
+    });
+    states.push(snap(1, -1, -1, { relax, ok, end: true }));
+    return { states, res: r };
+  }
+  function settleState(g, s, settled) {
+    const A = AL.adj(g), dist = new Array(g.n).fill(Infinity), done = new Set();
+    dist[s] = 0;
+    settled.forEach((u) => { done.add(u); A[u].forEach(({ to, w }) => { if (!done.has(to) && dist[u] + w < dist[to]) dist[to] = dist[u] + w; }); });
+    return { dist, done };
+  }
+  function judgeSettle(g, s, settled, v) {
+    const nm = (x) => String.fromCharCode(65 + x), st = settleState(g, s, settled);
+    const cand = AL.range(g.n).filter((x) => !st.done.has(x) && st.dist[x] < Infinity);
+    if (!cand.length) return { ok: false, want: [], why: "더 확정할 정점이 없다." };
+    const best = Math.min(...cand.map((x) => st.dist[x])), want = cand.filter((x) => st.dist[x] === best), bad = (why) => ({ ok: false, want, why });
+    if (st.done.has(v)) return bad(`${nm(v)}는 이미 확정했다. 확정한 정점의 거리는 다시 바뀌지 않는다.`);
+    if (st.dist[v] === Infinity) return bad(`${nm(v)}는 임시 거리가 아직 ∞다. 확정한 정점과 이어진 정점만 후보가 된다.`);
+    if (st.dist[v] > best) return bad(`${nm(v)}의 임시 거리 ${st.dist[v]}보다 작은 ${nm(want[0])}(${best})가 있다. 임시 거리가 가장 작은 정점을 확정한다.`);
+    return { ok: true, want, why: "" };
+  }
+  function bellmanRounds(g, s) {
+    const n = g.n, dist = new Array(n).fill(Infinity), parent = new Array(n).fill(-1), rows = [], trace = [];
+    dist[s] = 0; rows.push(dist.slice());
+    let early = false, last = -1;
+    for (let k = 1; k <= n; k++) {
+      let changed = false; last = -1;
+      g.edges.forEach(([u, v, w], i) => {
+        const can = dist[u] !== Infinity && dist[u] + w < dist[v];
+        if (can) { dist[v] = dist[u] + w; parent[v] = u; changed = true; last = v; }
+        trace.push([k, i, can, dist[v]]);
+      });
+      rows.push(dist.slice());
+      if (!changed) { early = k < n; break; }
+    }
+    const neg = !early && last !== -1;
+    let cycle = null;
+    if (neg) { let v = last; for (let i = 0; i < n; i++) v = parent[v]; cycle = [v]; for (let x = parent[v]; x !== v; x = parent[x]) cycle.push(x); cycle.reverse(); }
+    return { dist, rows, trace, negCycle: neg, cycle };
+  }
+  function floydSnapshots(g) {
+    const n = g.n, D = AL.range(n, (i) => AL.range(n, (j) => (i === j ? 0 : Infinity)));
+    g.edges.forEach(([u, v, w]) => { D[u][v] = Math.min(D[u][v], w); if (!g.directed) D[v][u] = Math.min(D[v][u], w); });
+    const snaps = [D.map((r) => r.slice())], via = [];
+    for (let k = 0; k < n; k++) {
+      const ch = [];
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (D[i][k] + D[k][j] < D[i][j]) { D[i][j] = D[i][k] + D[k][j]; ch.push([i, j]); }
+      snaps.push(D.map((r) => r.slice())); via.push(ch);
+    }
+    return { snaps, changed: via };
+  }
+  function makeWalls(R, C, kind, seed) {
+    const r = AL.rng(seed), N = R * C, w = new Array(N).fill(0);
+    if (kind === "scatter") for (let i = 0; i < N; i++) w[i] = r() < 0.28 ? 1 : 0;
+    if (kind === "trap") { const top = 3, bot = R - 4, x = Math.floor(C * 0.62); for (let i = top; i <= bot; i++) w[i * C + x] = 1; for (let j = x - 7; j <= x; j++) { w[top * C + j] = 1; w[bot * C + j] = 1; } }
+    return w;
+  }
+  function astarGrid(wall, R, C, s, t, c) {
+    const N = R * C, g = new Array(N).fill(Infinity), parent = new Array(N).fill(-1), done = new Uint8Array(N), order = [], D4 = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+    const h = (v) => c * (Math.abs(Math.floor(v / C) - Math.floor(t / C)) + Math.abs((v % C) - (t % C)));
+    if (wall[s] || wall[t]) return { order, path: [], cost: Infinity, found: false };
+    const q = AL.PQ((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    g[s] = 0; q.push([h(s), h(s), s]);
+    let found = false;
+    while (q.size()) {
+      const u = q.pop()[2]; if (done[u]) continue;
+      done[u] = 1; order.push(u);
+      if (u === t) { found = true; break; }
+      const r = Math.floor(u / C), cc = u % C;
+      for (const [dr, dc] of D4) {
+        const y = r + dr, x = cc + dc; if (y < 0 || y >= R || x < 0 || x >= C) continue;
+        const v = y * C + x; if (wall[v] || done[v]) continue;
+        if (g[u] + 1 < g[v]) { g[v] = g[u] + 1; parent[v] = u; q.push([g[v] + h(v), h(v), v]); }
+      }
+    }
+    const path = [];
+    if (found) for (let v = t; v !== -1; v = parent[v]) path.unshift(v);
+    return { order, path, cost: found ? g[t] : Infinity, found };
+  }
+  function bidirDijkstra(g, s, t) {
+    const A = AL.adj(g), n = g.n, cmp = (a, b) => a[0] - b[0] || a[1] - b[1];
+    const d = [new Array(n).fill(Infinity), new Array(n).fill(Infinity)], done = [new Uint8Array(n), new Uint8Array(n)], q = [AL.PQ(cmp), AL.PQ(cmp)];
+    d[0][s] = 0; d[1][t] = 0; q[0].push([0, s]); q[1].push([0, t]);
+    let best = s === t ? 0 : Infinity, settled = 0;
+    while (q[0].size() && q[1].size()) {
+      if (q[0].peek()[0] + q[1].peek()[0] >= best) break;
+      const side = q[0].peek()[0] <= q[1].peek()[0] ? 0 : 1, [du, u] = q[side].pop();
+      if (done[side][u]) continue;
+      done[side][u] = 1; settled++;
+      for (const { to, w } of A[u]) {
+        if (du + w < d[side][to]) { d[side][to] = du + w; q[side].push([du + w, to]); }
+        if (d[1 - side][to] < Infinity) best = Math.min(best, du + w + d[1 - side][to]);
+      }
+    }
+    return { dist: best, settled };
+  }
+  function astarGraph(g, s, t, factor) {
+    const A = AL.adj(g), n = g.n, dist = new Array(n).fill(Infinity), done = new Uint8Array(n);
+    const h = (v) => factor * 100 * Math.hypot(g.xy[v][0] - g.xy[t][0], g.xy[v][1] - g.xy[t][1]);
+    const q = AL.PQ((a, b) => a[0] - b[0] || a[1] - b[1]);
+    dist[s] = 0; q.push([h(s), s]);
+    let settled = 0;
+    while (q.size()) {
+      const u = q.pop()[1]; if (done[u]) continue;
+      done[u] = 1; settled++;
+      if (u === t) break;
+      for (const { to, w } of A[u]) if (!done[to] && dist[u] + w < dist[to]) { dist[to] = dist[u] + w; q.push([dist[to] + h(to), to]); }
+    }
+    return { dist: dist[t], settled };
+  }
+  function scaleMeasure(n, seed, pairs) {
+    const g = AL.geoGraph(n, seed), r = AL.rng(seed + 7), sum = { full: 0, early: 0, bidir: 0, astar: 0 };
+    let ok = true;
+    for (let p = 0; p < pairs; p++) {
+      const s = r.int(n); let t = r.int(n); if (t === s) t = (s + 1) % n;
+      const full = AL.dijkstra(g, s), early = AL.dijkstra(g, s, { target: t }), bi = bidirDijkstra(g, s, t), as = astarGraph(g, s, t, 0.75);
+      sum.full += full.settled.length; sum.early += early.settled.length; sum.bidir += bi.settled; sum.astar += as.settled;
+      if (bi.dist !== full.dist[t] || as.dist !== full.dist[t] || early.dist[t] !== full.dist[t]) ok = false;
+    }
+    return { n, full: sum.full / pairs, early: sum.early / pairs, bidir: sum.bidir / pairs, astar: sum.astar / pairs, ok };
+  }
+
+  /* ---------- 다익스트라 재생기 ---------- */
+  {
+    let seed = 1, g = BOOK, labels = BOOK_L, s = 0, S = dijkstraStates(g, s), sp = null, view = null, pos = [];
+    const gk = ST.seg("dj-g", (v) => { if (v === "book") { g = BOOK; labels = BOOK_L; } else { g = AL.geoGraph(11, seed, { scale: 20 }); labels = AL.range(g.n).map(LB); } s = 0; S = dijkstraStates(g, s); sp.reset(); });
+    const show = (k) => {
+      const st = S.states[Math.min(k, S.states.length - 1)];
+      setCode("dj-code", st.line);
+      $("dj-vars").innerHTML = `u = <b>${st.u >= 0 ? labels[st.u] : "—"}</b> &nbsp; ${st.v >= 0 ? `v = <b>${labels[st.v]}</b> &nbsp; d + w = <b>${fmtD(st.nd)}</b> ${st.good ? "&lt;" : "≥"} 이전 dist → <b>${st.good ? "완화" : "그대로"}</b>` : st.u >= 0 ? `d = <b>${fmtD(st.dist[st.u])}</b>로 확정` : ""}${st.end ? " &nbsp; <b>큐가 비어 끝</b>" : ""}`;
+      const best = (v) => st.dist[v];
+      $("dj-q").innerHTML = `<span class="k">우선순위 큐</span>` + (st.pq.length ? st.pq.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([d, v]) => `<span class="cell hot2${d > best(v) ? " stale" : ""}">(${d}, ${labels[v]})</span>`).join("") : `<span class="k">(비어 있음)</span>`);
+      ST.stat("dj-o1", st.done.map((v) => labels[v]).join(" ") || "—"); ST.stat("dj-o2", `${st.relax || 0} / ${st.ok || 0}`); ST.stat("dj-o3", (1 + (st.ok || 0)) + "<small>번</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("dj-step", { total: () => S.states.length - 1, onStep: show, speed: 2.5 });
+    view = ST.canvas("#cv-dj", (ctx, w, h) => {
+      const P = ST.palette(), st = S.states[Math.min(sp.k(), S.states.length - 1)], done = new Set(st.done), inQ = new Set(st.pq.map((e) => e[1]));
+      pos = toPx(g.xy, w, h);
+      drawW(ctx, g, pos, labels, {
+        r: w < 420 ? 13 : 15, weights: true,
+        edge: (i, [a, b]) => (a === st.u && b === st.v || (!g.directed && b === st.u && a === st.v) ? { color: P.accent, lw: 3.5 } : st.parent[b] === a || (!g.directed && st.parent[a] === b) ? { color: P.ok, lw: 3 } : { color: P.faint, lw: 1.4 }),
+        node: (v) => {
+          const sub = fmtD(st.dist[v]);
+          if (v === st.u && st.line === 4) return { fill: P.accent, stroke: P.accent, text: P.onAccent, sub, subColor: P.accent };
+          if (done.has(v)) return { fill: P.ok, stroke: v === st.u ? P.accent : P.ok, lw: v === st.u ? 3 : 1.5, text: P.onAccent, sub, subColor: P.ok };
+          if (inQ.has(v)) return { fill: P.c2, stroke: v === st.v ? P.accent : P.c2, lw: v === st.v ? 3 : 1.5, text: P.onAccent, sub };
+          return { sub: st.dist[v] === Infinity ? "∞" : sub };
+        },
+      });
+    }, { aspect: 0.62, minHeight: 250, maxHeight: 340 });
+    show(0);
+    ST.drag("#cv-dj", { hit: (x, y) => nodeAt(pos, x, y, 20), move: () => {}, end: (v) => { s = v; S = dijkstraStates(g, s); sp.reset(); } });
+    $("dj-new").onclick = () => { seed++; gk.set("rand"); };
+  }
+
+  /* ---------- 직접 해보기: 다음 확정 ---------- */
+  {
+    let seed = 2, g = null, settled = [], right = 0, tries = 0, hint = [], view = null, pos = [];
+    const msg = (t, cls) => { const el = $("pick-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const upd = () => {
+      const st = settleState(g, 0, settled);
+      ST.stat("pick-o1", `${right} / ${tries}`); ST.stat("pick-o2", `${settled.length} / ${g.n}`);
+      ST.stat("pick-o3", settled.length ? settled.map((v) => `${LB(v)}(${st.dist[v]})`).join(" ") : "—");
+      if (view) view.redraw();
+    };
+    const fresh = () => { g = AL.geoGraph(9, seed, { scale: 20 }); settled = []; hint = []; msg("A가 출발점이다(거리 0). 먼저 A를 확정하자."); upd(); };
+    view = ST.canvas("#cv-pick", (ctx, w, h) => {
+      if (!g) return;
+      const P = ST.palette(), st = settleState(g, 0, settled), hide = $("pick-hide").checked, ref = AL.dijkstra(g, 0);
+      pos = toPx(g.xy, w, h);
+      drawW(ctx, g, pos, AL.range(g.n).map(LB), {
+        r: w < 420 ? 13 : 15,
+        edge: (i, [a, b]) => (st.done.has(a) && st.done.has(b) && (ref.parent[b] === a || ref.parent[a] === b) && st.dist[b] === ref.dist[b] && st.dist[a] === ref.dist[a] ? { color: P.ok, lw: 3 } : st.done.has(a) || st.done.has(b) ? { color: P.dim, lw: 1.8 } : { color: P.faint, lw: 1.4 }),
+        node: (v) => {
+          if (hint.includes(v)) return { stroke: P.accent, lw: 3, dash: [4, 3], fill: st.dist[v] < Infinity ? P.c2 : P.surface, text: st.dist[v] < Infinity ? P.onAccent : P.text, sub: hide ? "" : fmtD(st.dist[v]) };
+          if (st.done.has(v)) return { fill: P.ok, stroke: P.ok, text: P.onAccent, sub: st.dist[v], subColor: P.ok };
+          if (st.dist[v] < Infinity) return { fill: P.c2, stroke: P.c2, text: P.onAccent, sub: hide ? "?" : st.dist[v] };
+          return { sub: hide ? "" : "∞" };
+        },
+      });
+    }, { aspect: 0.58, minHeight: 250, maxHeight: 340 });
+    fresh();
+    $("pick-hide").addEventListener("change", () => view.redraw());
+    ST.drag("#cv-pick", {
+      hit: (x, y) => nodeAt(pos, x, y, 22), move: () => {},
+      end: (v) => {
+        if (settled.length >= g.n) { msg("모두 확정했다. ‘새 문제’를 누르자."); return; }
+        tries++;
+        const j = judgeSettle(g, 0, settled, v);
+        if (j.ok) { const d = settleState(g, 0, settled).dist[v]; settled.push(v); right++; hint = []; msg(settled.length === g.n ? `완성! 모든 정점을 확정했다. 확정 거리가 줄지 않는 순서로 나온 것을 확인하자.` : `정답. ${LB(v)}를 거리 ${d}로 확정하고 이웃을 완화했다.`, "ok"); }
+        else msg("아니다. " + j.why, "bad");
+        upd();
+      },
+    });
+    $("pick-hint").onclick = () => { if (settled.length < g.n) { hint = judgeSettle(g, 0, settled, -1).want; msg(`점선으로 표시한 ${hint.map(LB).join(", ")}의 임시 거리가 가장 작다.`); upd(); } };
+    $("pick-new").onclick = () => { seed++; fresh(); };
+  }
+
+  /* ---------- 음수 간선 반례 ---------- */
+  {
+    const clone = (g) => ({ n: g.n, edges: g.edges.map((e) => e.slice()), directed: true, xy: g.xy });
+    let g = clone(NEG), sel = 2, view = null, labs = [];
+    const msg = (t, cls) => { const el = $("neg-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const calc = () => {
+      const dj = AL.dijkstra(g, 0).dist, bf = AL.bellmanFord(g, 0), wrong = AL.range(g.n).filter((v) => !bf.negCycle && dj[v] !== bf.dist[v]);
+      const [u, v, w] = g.edges[sel];
+      ST.stat("neg-o1", `${NEG_L[u]} → ${NEG_L[v]} = ${fmtD(w)}`);
+      ST.stat("neg-o2", bf.negCycle ? "비교 불가(음수 사이클)" : wrong.length ? wrong.map((x) => NEG_L[x]).join(", ") : "없음");
+      ST.stat("neg-o3", bf.negCycle ? "음수 사이클 " + bf.cycle.concat([bf.cycle[0]]).map((x) => NEG_L[x]).join("→") : "음수 사이클 없음");
+      return { dj, bf, wrong };
+    };
+    view = ST.canvas("#cv-neg", (ctx, w, h) => {
+      const P = ST.palette(), R = calc(), pos = toPx(g.xy, w, h).map(([x, y]) => [x, y]);
+      labs = drawW(ctx, g, pos, NEG_L, {
+        r: 15,
+        edge: (i, [a, b, wt]) => (i === sel ? { color: P.accent, lw: 3, labelStroke: P.accent } : { color: wt < 0 ? P.bad : P.dim, lw: 1.8 }),
+        node: (v) => ({ stroke: R.wrong.includes(v) ? P.bad : P.border, lw: R.wrong.includes(v) ? 3 : 1.5 }),
+      });
+      pos.forEach(([x, y], v) => {
+        const top = v === 1 || v === 3, dy = top ? -30 : 30, dj = fmtD(R.dj[v]), bf = R.bf.negCycle ? "?" : fmtD(R.bf.dist[v]);
+        ST.text(ctx, dj, x - 14, y + dy, { align: "center", size: 12, mono: true, bold: true, color: R.wrong.includes(v) ? P.bad : P.c1 });
+        ST.text(ctx, bf, x + 14, y + dy, { align: "center", size: 12, mono: true, bold: true, color: P.c2 });
+      });
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 320 });
+    ST.drag("#cv-neg", {
+      hit: (x, y) => { let best = null, bd = 18; labs.forEach(([lx, ly], i) => { const d = Math.hypot(lx - x, ly - y); if (d < bd) { bd = d; best = i; } }); return best; }, move: () => {},
+      end: (i) => { sel = i; msg(`간선 ${NEG_L[g.edges[i][0]]} → ${NEG_L[g.edges[i][1]]}를 골랐다. 버튼으로 가중치를 바꾸자.`); view.redraw(); },
+    });
+    const bump = (d) => { const e = g.edges[sel]; e[2] = ST.clamp(e[2] + d, -9, 9); view.redraw(); };
+    $("neg-m5").onclick = () => bump(-5); $("neg-m1").onclick = () => bump(-1); $("neg-p1").onclick = () => bump(1); $("neg-p5").onclick = () => bump(5);
+    $("neg-reset").onclick = () => { g = clone(NEG); sel = 2; msg("처음 그래프로 돌아왔다."); view.redraw(); };
+    $("neg-pos").onclick = () => { g.edges.forEach((e) => { e[2] = Math.abs(e[2]) || 1; }); msg("모든 가중치를 양수로 바꿨다."); view.redraw(); };
+  }
+
+  /* ---------- 벨만-포드 표 ---------- */
+  {
+    const SLOW = { n: 5, edges: [[3, 4, 2], [2, 3, 1], [1, 2, 3], [0, 1, 2]], directed: true, xy: [[0, 0.5], [0.25, 0.1], [0.5, 0.9], [0.75, 0.1], [1, 0.5]] };
+    let g = NEG, B = null, sp = null, view = null;
+    const load = (k) => {
+      if (k === "neg") g = NEG; else if (k === "cyc") g = { n: 5, edges: NEG.edges.map((e, i) => (i === 6 ? [4, 2, -5] : e.slice())), directed: true, xy: NEG.xy }; else g = SLOW;
+      B = bellmanRounds(g, 0); if (sp) sp.reset();
+    };
+    const gk = ST.seg("bf-g", load);
+    load("neg");
+    const state = (k) => {
+      const n = g.n, rows = [B.rows[0].slice()], dist = B.rows[0].slice(); let cur = null, changed = [];
+      for (let i = 0; i < k; i++) {
+        const [rd, ei, can, nd] = B.trace[i], v = g.edges[ei][1];
+        if (rows.length <= rd) { rows.push(null); changed.push([]); }
+        if (can) { dist[v] = nd; changed[rd - 1].push(v); }
+        rows[rd] = dist.slice(); cur = [rd, ei, can];
+      }
+      return { rows, dist, cur, changed, end: k >= B.trace.length, n };
+    };
+    const show = (k) => {
+      const st = state(k), cur = st.cur, n = g.n, line = !cur ? 0 : st.end ? (B.negCycle ? 5 : 4) : cur[2] ? 3 : 2;
+      setCode("bf-code", line);
+      const e = cur ? g.edges[cur[1]] : null;
+      $("bf-vars").innerHTML = cur ? `라운드 <b>${cur[0] <= n - 1 ? cur[0] : "검사"}</b> &nbsp; 간선 <b>${NEG_L[e[0]]} → ${NEG_L[e[1]]}</b> (${fmtD(e[2])}) &nbsp; ${cur[2] ? "<b>완화</b>" : "그대로"}` : "dist[s] = <b>0</b>, 나머지 ∞";
+      $("bf-tab").innerHTML = `<tr><th>라운드</th>${NEG_L.slice(0, n).map((x) => `<th>${x}</th>`).join("")}</tr>` + st.rows.map((row, r) => `<tr><th>${r === 0 ? "처음" : r <= n - 1 ? r : "검사"}</th>${row.map((d, v) => `<td class="${r > 0 && st.changed[r - 1] && st.changed[r - 1].includes(v) ? (r === n ? "bad" : "chg") : ""}">${fmtD(d)}</td>`).join("")}</tr>`).join("");
+      ST.stat("bf-o1", cur ? (cur[0] <= n - 1 ? cur[0] + "<small> / " + (n - 1) + "</small>" : "검사") : "0");
+      ST.stat("bf-o2", k + "<small>번</small>");
+      ST.stat("bf-o3", !st.end ? "진행 중" : B.negCycle ? "음수 사이클 " + B.cycle.concat([B.cycle[0]]).map((x) => NEG_L[x]).join("→") : `${B.rows.length - 1}라운드에 끝(바뀐 것 없음)`);
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("bf-step", { total: () => B.trace.length, onStep: show, speed: 4 });
+    view = ST.canvas("#cv-bf", (ctx, w, h) => {
+      const P = ST.palette(), st = state(sp.k()), ce = st.cur ? st.cur[1] : -1;
+      drawW(ctx, g, toPx(g.xy, w, h), NEG_L, { r: 14, edge: (i) => (i === ce ? { color: P.accent, lw: 3.5 } : { color: P.dim, lw: 1.6 }), node: (v) => ({ sub: fmtD(st.dist[v]) }) });
+    }, { aspect: 0.62, minHeight: 230, maxHeight: 300 });
+    show(0);
+  }
+
+  /* ---------- 플로이드-워셜 ---------- */
+  {
+    let seed = 1, g = BOOK, labels = BOOK_L, F = floydSnapshots(g), sp = null, view = null;
+    const randG = (sd) => { const r = AL.rng(sd), n = 6, edges = []; for (let u = 0; u < n; u++) for (let v = 0; v < n; v++) if (u !== v && r() < 0.3) edges.push([u, v, 1 + r.int(9)]); return { n, edges, directed: true, xy: AL.range(n, (i) => [0.5 + 0.5 * Math.sin((i * 2 * Math.PI) / n), 0.5 - 0.5 * Math.cos((i * 2 * Math.PI) / n)]) }; };
+    const gk = ST.seg("fw-g", (v) => { if (v === "book") { g = BOOK; labels = BOOK_L; } else { g = randG(seed); labels = AL.range(6).map(LB); } F = floydSnapshots(g); sp.reset(); });
+    const show = (k) => {
+      const D = F.snaps[k], ch = k ? F.changed[k - 1] : [], kk = k - 1, isCh = (i, j) => ch.some(([a, b]) => a === i && b === j), n = g.n;
+      $("fw-tab").innerHTML = `<tr><th></th>${labels.map((x, j) => `<th class="${j === kk ? "via" : ""}">${x}</th>`).join("")}</tr>` + D.map((row, i) => `<tr><th class="${i === kk ? "via" : ""}">${labels[i]}</th>${row.map((d, j) => `<td class="${isCh(i, j) ? "chg" : i === kk || j === kk ? "via" : ""}">${fmtD(d)}</td>`).join("")}</tr>`).join("");
+      $("fw-vars").innerHTML = k ? `k = <b>${labels[kk]}</b> 경유 허락 &nbsp; ${ch.length ? `예: D[${labels[ch[0][0]]}][${labels[ch[0][1]]}] ← D[${labels[ch[0][0]]}][${labels[kk]}] + D[${labels[kk]}][${labels[ch[0][1]]}] = <b>${D[ch[0][0]][ch[0][1]]}</b>` : "바뀐 칸 없음"}` : "D⁽⁰⁾: 간선 가중치(경유 정점 없음)";
+      ST.stat("fw-o1", k ? labels.slice(0, k).join(", ") : "없음"); ST.stat("fw-o2", ch.length + "<small>칸</small>"); ST.stat("fw-o3", D.flat().filter((d) => d === Infinity).length + "<small>칸</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("fw-step", { total: () => g.n, onStep: show, speed: 1 });
+    view = ST.canvas("#cv-fw", (ctx, w, h) => {
+      const P = ST.palette(), k = sp.k(), ch = k ? F.changed[k - 1] : [], kk = k - 1, ex = ch[0];
+      drawW(ctx, g, toPx(g.xy, w, h), labels, {
+        r: 14,
+        edge: (i, [a, b]) => (ex && ((a === ex[0] && b === kk) || (a === kk && b === ex[1])) ? { color: P.ok, lw: 3.5 } : { color: P.dim, lw: 1.4 }),
+        node: (v) => (v === kk ? { fill: P.accent, stroke: P.accent, text: P.onAccent } : k && v < kk ? { fill: P.ok, stroke: P.ok, text: P.onAccent } : {}),
+      });
+    }, { aspect: 0.75, minHeight: 230, maxHeight: 300 });
+    show(0);
+    $("fw-new").onclick = () => { seed++; gk.set("rand"); };
+  }
+
+  /* ---------- A* 격자 ---------- */
+  {
+    const R = 15, C = 25, WS = [0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 7, 10];
+    let wall = makeWalls(R, C, "scatter", 26), S = 7 * C + 2, T = 7 * C + 22, seedW = 26, res = null, sp = null, view = null;
+    wall[S] = 0; wall[T] = 0;
+    const calc = () => {
+      const dj = astarGrid(wall, R, C, S, T, 0), as = astarGrid(wall, R, C, S, T, WS[wi()]);
+      res = { dj, as };
+      ST.stat("as-o1", `${dj.order.length} / ${as.order.length}<small>칸</small>`);
+      ST.stat("as-o2", dj.found ? `${dj.cost} / ${as.cost}<small>칸</small>` : "닿을 수 없음");
+      ST.stat("as-o3", !dj.found ? "—" : as.cost === dj.cost ? "최단" : `최단 아님(+${as.cost - dj.cost})`);
+    };
+    const cur = () => (vw() === "dj" ? res.dj : res.as);
+    const changed = (toEnd) => { calc(); if (sp) { sp.refresh(); if (toEnd) sp.set(cur().order.length); } };
+    const wi = ST.range("as-w", (i) => (WS[i] === 0 ? "0 (= 다익스트라)" : WS[i] === 1 ? "1 (허용 가능)" : WS[i] < 1 ? String(WS[i]) : WS[i] + " (부풀림)"), () => changed(true));
+    const vw = ST.seg("as-view", () => changed(true));
+    const tool = ST.seg("as-tool", () => {});
+    calc();
+    sp = ST.stepper("as-step", { total: () => cur().order.length, onStep: () => view && view.redraw(), speed: 40 });
+    view = ST.canvas("#cv-astar", (ctx, w, h) => {
+      const P = ST.palette(), cs = Math.min(w / C, h / R), ox = (w - cs * C) / 2, r = cur(), k = sp ? sp.k() : 0, col = vw() === "dj" ? P.c1 : P.c2;
+      const cell = (v, fill, a) => { ctx.globalAlpha = a; ctx.fillStyle = fill; ctx.fillRect(ox + (v % C) * cs, Math.floor(v / C) * cs, cs, cs); ctx.globalAlpha = 1; };
+      ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+      for (let i = 0; i <= R; i++) { ctx.beginPath(); ctx.moveTo(ox, i * cs); ctx.lineTo(ox + C * cs, i * cs); ctx.stroke(); }
+      for (let j = 0; j <= C; j++) { ctx.beginPath(); ctx.moveTo(ox + j * cs, 0); ctx.lineTo(ox + j * cs, R * cs); ctx.stroke(); }
+      r.order.slice(0, k).forEach((v) => cell(v, col, 0.4));
+      wall.forEach((x, v) => x && cell(v, P.dim, 0.85));
+      const ctr = (v) => [ox + (v % C) * cs + cs / 2, Math.floor(v / C) * cs + cs / 2];
+      if (k >= r.order.length && r.path.length) { ctx.strokeStyle = P.accent; ctx.lineWidth = Math.max(2, cs * 0.3); ctx.lineJoin = "round"; ctx.beginPath(); r.path.forEach((v, i) => { const [x, y] = ctr(v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); }
+      [[S, "S"], [T, "T"]].forEach(([v, t]) => { const [x, y] = ctr(v); ctx.fillStyle = P.text; ctx.fillRect(x - cs / 2 + 1, y - cs / 2 + 1, cs - 2, cs - 2); ST.text(ctx, t, x, y + 0.5, { align: "center", size: Math.max(8, cs * 0.62), bold: true, color: P.bg }); });
+    }, { aspect: R / C, minHeight: 170 });
+    sp.set(cur().order.length);
+    let paint = null;
+    const cv = $("cv-astar"), cellAt = (e) => { const b = cv.getBoundingClientRect(), cs = Math.min(view.w / C, view.h / R), ox = (view.w - cs * C) / 2, j = Math.floor((e.clientX - b.left - ox) / cs), i = Math.floor((e.clientY - b.top) / cs); return i >= 0 && i < R && j >= 0 && j < C ? i * C + j : -1; };
+    cv.addEventListener("pointerdown", (e) => {
+      const v = cellAt(e); if (v < 0) return; const t = tool();
+      if (t === "wall") { if (v === S || v === T) return; paint = wall[v] ? 0 : 1; wall[v] = paint; try { cv.setPointerCapture(e.pointerId); } catch (er) {} }
+      else if (t === "s" && v !== T) { S = v; wall[v] = 0; } else if (t === "t" && v !== S) { T = v; wall[v] = 0; }
+      changed(true);
+    });
+    cv.addEventListener("pointermove", (e) => { if (paint == null) return; const v = cellAt(e); if (v < 0 || v === S || v === T || wall[v] === paint) return; wall[v] = paint; changed(true); });
+    const stop = () => { paint = null; }; cv.addEventListener("pointerup", stop); cv.addEventListener("pointercancel", stop);
+    const preset = (kind) => { seedW++; wall = makeWalls(R, C, kind, seedW); S = 7 * C + 2; T = 7 * C + 22; wall[S] = 0; wall[T] = 0; calc(); sp.reset(); };
+    $("as-scatter").onclick = () => preset("scatter"); $("as-trap").onclick = () => preset("trap"); $("as-empty").onclick = () => preset("empty");
+  }
+
+  /* ---------- 크기에 따른 확정 정점 수 ---------- */
+  {
+    const NS = [50, 100, 200, 400, 800];
+    let seed = 1, data = [], view = null, job = 0;
+    const ni = ST.range("sc-n", (i) => "정점 " + ST.num(NS[i]) + "개", () => view && view.redraw());
+    const run = () => {
+      const my = ++job; data = [];
+      const step = (i) => { if (my !== job || i >= NS.length) return; data[i] = scaleMeasure(NS[i], seed, 8); if (view) view.redraw(); setTimeout(() => step(i + 1), 20); };
+      step(0);
+    };
+    view = ST.canvas("#cv-scale", (ctx, w, h) => {
+      const P = ST.palette(), keys = [["full", P.c1], ["early", P.c2], ["bidir", P.c3], ["astar", P.c4]];
+      ST.chart(ctx, null, {
+        x: [50, 800], y: [1, 1000], logX: true, logY: true, xTicks: NS, yTicks: [1, 10, 100, 1000], xFmt: (v) => ST.num(v), xLabel: "도로망의 정점 수 (로그)", yLabel: "확정한 정점 수 (로그)",
+        series: keys.map(([k, c]) => ({ data: data.filter(Boolean).map((d) => [d.n, d[k]]), color: c, width: 2.2 })),
+        points: [].concat(...keys.map(([k, c]) => data.filter(Boolean).map((d) => ({ x: d.n, y: d[k], color: c, r: 3.5 })))),
+        vlines: [{ x: NS[ni()], color: P.dim }],
+      });
+      const d = data[ni()];
+      if (!d) { ["sc-o1", "sc-o2", "sc-o3", "sc-o4"].forEach((id) => ST.stat(id, "재는 중…")); return; }
+      const f = (x) => ST.num(x, 1) + "<small>개</small>";
+      ST.stat("sc-o1", f(d.full)); ST.stat("sc-o2", f(d.early)); ST.stat("sc-o3", f(d.bidir)); ST.stat("sc-o4", f(d.astar) + (d.ok ? "" : " <small>불일치</small>"));
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+    run();
+    $("sc-go").onclick = () => { seed++; run(); };
+  }
+})();
+</script>
+</body>
+</html>

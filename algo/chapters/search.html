@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>이분 탐색 · AlgoBook</title>
+<meta name="description" content="정렬된 배열을 반씩 버리며 찾는 이분 탐색을 반열린 구간과 루프 불변식으로 바르게 짜고, 흔한 버그를 전수 검사로 잡고, lower_bound·답에 대한 이분 탐색·삼분 탐색·보간 탐색까지 직접 돌려 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .gs-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 5px; padding: 16px 18px; }
+  .gs-cells .cell { cursor: pointer; font-size: 14px; font-weight: 700; padding: 6px 2px; color: var(--text); }
+  .gs-cells .cell .addr { font-weight: 400; }
+  .gs-cells .cell.out { opacity: .32; }
+  .gs-cells .cell:disabled { cursor: default; }
+  .gs-target { padding: 10px 18px 0; font-size: 15px; }
+  .bh-detail { font-family: var(--mono); font-size: 13px; line-height: 1.7; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="search">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 04</div>
+    <h1>이분 탐색</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)에 등록된 가게 30,000곳이 이름순으로 정렬되어 있다. 사용자가 ‘하늘분식’을 검색하면 앞에서부터 하나씩 비교해 볼 수도 있고, 가운데 이름과 비교해 절반을 한 번에 버릴 수도 있다. 앞의 방법은 최악의 경우 30,000번, 뒤의 방법은 15번 비교한다. 아이디어는 초등학생도 아는 업다운 게임이지만, 경계를 한 칸만 잘못 잡아도 멈추지 않거나 엉뚱한 답을 낸다. 이 장에서는 이분 탐색을 불변식으로 바르게 짜는 법을 익히고, 같은 생각을 ‘정렬된 배열’ 바깥의 문제로 넓힌다.</p>
+    <ul class="objectives">
+      <li>선형 탐색과 이분 탐색의 비교 횟수를 n에 대한 식으로 쓰고, 100만 개에서 20번이면 되는 이유를 설명한다.</li>
+      <li>반열린 구간 [lo, hi)와 루프 불변식으로 lower_bound를 짜고, 끝나는 이유와 맞는 이유를 말한다.</li>
+      <li>무한 루프, 하나 차이 오류, (lo + hi) / 2의 정수 넘침 같은 흔한 버그를 알아보고 고친다.</li>
+      <li>lower_bound와 upper_bound로 같은 값의 개수와 구간 안의 개수를 센다.</li>
+      <li>단조인 가능 여부 함수를 세워 ‘답’을 이분 탐색한다(배달 기사 배정).</li>
+      <li>실수 범위 이분 탐색의 반복 횟수를 정밀도로 계산하고, 단봉 함수에 삼분 탐색을 쓴다.</li>
+      <li>지수 탐색과 보간 탐색이 이분 탐색보다 나은 경우와 나쁜 경우를 구분한다.</li>
+    </ul>
+  </header>
+
+  <section id="halve">
+    <h2>반씩 버리며 찾기</h2>
+    <p>정렬되지 않은 배열에서 값 x를 찾는 방법은 하나뿐이다. 앞에서부터 하나씩 보는 <span class="term">선형 탐색</span><span class="en">(linear search)</span>이다. x가 없으면 n칸을 모두 봐야 하고, 있더라도 위치가 고르게 퍼져 있다면 평균 (n + 1) / 2칸을 본다. 어느 칸을 건너뛰어도 그 칸에 x가 있었을지 모르기 때문에 최악의 경우 n번보다 적게 볼 수 없다.</p>
+    <p>배열이 정렬되어 있으면 사정이 달라진다. 가운데 칸 a[mid]를 하나 보면, a[mid] &lt; x일 때 mid와 그 왼쪽은 모두 x보다 작으므로 x가 있을 수 없다. 한 번의 비교로 후보 절반을 버린다. 이것이 <span class="term">이분 탐색</span><span class="en">(binary search)</span>이다. 후보가 16칸이면 비교 한 번에 8칸 이하, 두 번에 4칸 이하로 준다. 그림 4-1은 16칸에서 41을 찾는 과정이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:620px" role="img" aria-label="정렬된 16칸 배열에서 41을 찾을 때 후보가 16칸, 7칸, 3칸, 1칸으로 줄어드는 과정">
+<text x="142" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">0</text><text x="178" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">1</text><text x="214" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">2</text><text x="250" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">3</text><text x="286" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">4</text><text x="322" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">5</text><text x="358" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">6</text><text x="394" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">7</text><text x="430" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">8</text><text x="466" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">9</text><text x="502" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">10</text><text x="538" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">11</text><text x="574" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">12</text><text x="610" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">13</text><text x="646" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">14</text><text x="682" y="22" text-anchor="middle" class="t-mono t-dim" style="font-size:10px">15</text><text x="12" y="45" class="t" style="font-weight:700">1번째 비교</text><text x="12" y="62" class="t-dim t-mono" style="font-size:11px">[0, 16) 16칸</text><rect x="125" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="142" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">3</text><rect x="161" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="178" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">8</text><rect x="197" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="214" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">12</text><rect x="233" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="250" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">15</text><rect x="269" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="286" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">21</text><rect x="305" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="322" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">24</text><rect x="341" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="358" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">30</text><rect x="377" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="394" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">33</text><rect x="413" y="32" width="34" height="34" rx="4" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="430" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">37</text><rect x="449" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="466" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">41</text><rect x="485" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="502" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">46</text><rect x="521" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="538" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">52</text><rect x="557" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="574" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">58</text><rect x="593" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="610" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">63</text><rect x="629" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="646" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">70</text><rect x="665" y="32" width="34" height="34" rx="4" class="f-surface s-line"/><text x="682" y="53" text-anchor="middle" class="t t-mono" style="font-size:12px">77</text><text x="710" y="45" class="t-mono" style="font-size:11.5px">37 &lt; 41</text><text x="710" y="61" class="t-dim" style="font-size:11.5px">→ 오른쪽 반</text><text x="12" y="107" class="t" style="font-weight:700">2번째 비교</text><text x="12" y="124" class="t-dim t-mono" style="font-size:11px">[9, 16) 7칸</text><rect x="125" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="142" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">3</text><rect x="161" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="178" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">8</text><rect x="197" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="214" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">12</text><rect x="233" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="250" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">15</text><rect x="269" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="286" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">21</text><rect x="305" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="322" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">24</text><rect x="341" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="358" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">30</text><rect x="377" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="394" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">33</text><rect x="413" y="94" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="430" y="115" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">37</text><rect x="449" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="466" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">41</text><rect x="485" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="502" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">46</text><rect x="521" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="538" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">52</text><rect x="557" y="94" width="34" height="34" rx="4" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="574" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">58</text><rect x="593" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="610" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">63</text><rect x="629" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="646" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">70</text><rect x="665" y="94" width="34" height="34" rx="4" class="f-surface s-line"/><text x="682" y="115" text-anchor="middle" class="t t-mono" style="font-size:12px">77</text><text x="710" y="107" class="t-mono" style="font-size:11.5px">58 &gt; 41</text><text x="710" y="123" class="t-dim" style="font-size:11.5px">→ 왼쪽 반</text><text x="12" y="169" class="t" style="font-weight:700">3번째 비교</text><text x="12" y="186" class="t-dim t-mono" style="font-size:11px">[9, 12) 3칸</text><rect x="125" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="142" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">3</text><rect x="161" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="178" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">8</text><rect x="197" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="214" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">12</text><rect x="233" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="250" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">15</text><rect x="269" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="286" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">21</text><rect x="305" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="322" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">24</text><rect x="341" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="358" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">30</text><rect x="377" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="394" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">33</text><rect x="413" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="430" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">37</text><rect x="449" y="156" width="34" height="34" rx="4" class="f-surface s-line"/><text x="466" y="177" text-anchor="middle" class="t t-mono" style="font-size:12px">41</text><rect x="485" y="156" width="34" height="34" rx="4" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="502" y="177" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">46</text><rect x="521" y="156" width="34" height="34" rx="4" class="f-surface s-line"/><text x="538" y="177" text-anchor="middle" class="t t-mono" style="font-size:12px">52</text><rect x="557" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="574" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">58</text><rect x="593" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="610" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">63</text><rect x="629" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="646" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">70</text><rect x="665" y="156" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="682" y="177" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">77</text><text x="710" y="169" class="t-mono" style="font-size:11.5px">46 &gt; 41</text><text x="710" y="185" class="t-dim" style="font-size:11.5px">→ 왼쪽 반</text><text x="12" y="231" class="t" style="font-weight:700">4번째 비교</text><text x="12" y="248" class="t-dim t-mono" style="font-size:11px">[9, 10) 1칸</text><rect x="125" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="142" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">3</text><rect x="161" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="178" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">8</text><rect x="197" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="214" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">12</text><rect x="233" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="250" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">15</text><rect x="269" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="286" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">21</text><rect x="305" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="322" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">24</text><rect x="341" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="358" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">30</text><rect x="377" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="394" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">33</text><rect x="413" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="430" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">37</text><rect x="449" y="218" width="34" height="34" rx="4" class="f-ok-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="466" y="239" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">41</text><rect x="485" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="502" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">46</text><rect x="521" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="538" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">52</text><rect x="557" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="574" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">58</text><rect x="593" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="610" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">63</text><rect x="629" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="646" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">70</text><rect x="665" y="218" width="34" height="34" rx="4" class="f-elev s-line" opacity="0.45"/><text x="682" y="239" text-anchor="middle" class="t-dim t-mono" style="font-size:12px" opacity="0.55">77</text><text x="710" y="239" class="t" style="font-size:12px;font-weight:700">41 = 41 찾음</text>
+      </svg></div>
+      <figcaption><b>그림 4-1.</b> 16칸에서 41 찾기. 진한 테두리가 그 단계에서 비교한 가운데 칸 mid = ⌊(lo + hi) / 2⌋이고, 흐린 칸은 이미 버린 칸이다. 후보는 16 → 7 → 3 → 1칸으로 줄어 네 번째 비교에서 찾는다.</figcaption>
+    </figure>
+    <p>비교 한 번에 후보가 c칸에서 많아야 ⌊c / 2⌋칸으로 준다(가운데 칸 자신도 버리므로). 후보가 0칸이 될 때까지의 비교 횟수는 많아야 \( \lceil \log_2 (n+1) \rceil \)이다. 이 책에서 밑을 밝히지 않은 로그는 밑이 2다. n = 30,000이면 ⌈log₂ 30,001⌉ = 15번, n = 100만이면 20번, n = 10억이면 30번이다. n이 1,000배가 될 때마다 비교는 10번쯤 늘 뿐이다. 반면 선형 탐색은 n과 같은 비율로 늘어난다(<a href="complexity.html">2장</a>의 Θ(log n)과 Θ(n)).</p>
+    <div class="formula">\[ \text{최악의 비교 횟수} = \lceil \log_2 (n+1) \rceil \qquad 2^{k} - 1 \ge n \iff k \ge \log_2 (n+1) \]<div class="where">k번 비교하는 이분 탐색이 끝까지 가려낼 수 있는 칸 수는 많아야 1 + 2 + 4 + … + 2ᵏ⁻¹ = 2ᵏ − 1이다. 처음 비교한 칸 하나, 다음 비교에서 가능한 칸 둘, … 로 가지를 치는 이진 트리를 생각하면 된다.</div></div>
+    <p>대가도 있다. 이분 탐색은 <b>정렬</b>이라는 준비를 요구한다. 정렬은 n log n 정도의 비용이 든다(<a href="fastsort.html">6장</a>). 한 번만 찾을 거라면 선형 탐색이 낫고, 같은 배열에서 여러 번 찾을수록 정렬해 두는 쪽이 이긴다. 원소를 자주 넣고 빼야 한다면 정렬된 배열은 끼워 넣을 때마다 뒤쪽을 한 칸씩 밀어야 하므로 이진 탐색 트리(<a href="tree.html">11장</a>)나 해시 테이블(<a href="hash.html">9장</a>)을 쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">정렬된 100만 개의 수에서 이분 탐색으로 값 하나를 찾는다. 최악의 경우 몇 번 비교할까?</p><p class="wi-hint">아래 직접 해보기에서 n을 바꿔 가며 ‘보장’ 칸의 수를 보자. 2¹⁰ = 1,024를 기억하면 쉽다.</p><div class="opts">
+      <button class="opt">약 1,000번</button><button class="opt" data-correct>20번</button><button class="opt">약 500,000번</button>
+    </div><div class="quiz-exp">2²⁰ = 1,048,576이 1,000,001보다 크므로 ⌈log₂ 1,000,001⌉ = 20번이다. 약 1,000번은 √n, 500,000번은 선형 탐색의 평균이다. 반씩 줄이면 n의 자릿수에 비례하는 횟수만 든다.</div></div>
+
+    <div class="sim" id="sim-guess">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>다음에 열어 볼 칸을 골라라</h3></div>
+      <div class="gs-target" id="gs-target"></div>
+      <div class="gs-cells" id="gs-cells"></div>
+      <div class="practice-msg" id="gs-msg"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>칸 수 n</span><div class="seg" id="gs-n"><button data-value="7">7</button><button data-value="15" class="on">15</button><button data-value="31">31</button></div></div>
+        <div class="btn-row"><button class="btn" id="gs-hint">힌트: 이분 탐색이라면?</button><button class="btn primary" id="gs-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">열어 본 칸</span><span class="v" id="gs-o1">—</span></div>
+        <div class="stat"><span class="k">이분 탐색의 보장</span><span class="v" id="gs-o2">—</span></div>
+        <div class="stat"><span class="k">가운데를 고른 수 / 시도</span><span class="v" id="gs-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정렬된 배열의 값이 가려져 있다. 칸을 누르면 값이 열리고, x보다 작은지 큰지에 따라 버려도 되는 칸이 흐려진다. ① 남은 후보의 가운데를 계속 고르면 몇 칸을 열든 ‘보장’ 수 안에 끝난다. 후보가 짝수 칸이면 가운데 두 칸 모두 정답으로 친다. ② 일부러 한쪽 끝을 눌러 보자. 운이 좋으면 빨리 끝나지만, 최악의 경우 남는 칸이 많아진다는 메시지가 뜬다. ③ x는 넷 중 하나꼴로 배열에 없다. 그때는 후보가 0칸이 되는 순간 ‘없다’고 답한다.</div>
+    </div>
+  </section>
+
+  <section id="invariant">
+    <h2>반열린 구간과 루프 불변식</h2>
+    <p>이분 탐색의 아이디어는 쉽지만 코드는 틀리기 쉽다. lo와 hi가 무엇을 뜻하는지, 루프를 언제 멈추는지, 비교 뒤 경계를 mid로 옮길지 mid ± 1로 옮길지를 하나라도 어긋나게 고르면 버그가 생긴다. 이 결정들을 한 번에 정해 주는 도구가 <span class="term">루프 불변식</span><span class="en">(loop invariant)</span>이다. 루프가 한 바퀴 돌기 전과 후에 항상 참인 문장을 정해 두고, 코드의 모든 줄이 그 문장을 지키게 짠다.</p>
+    <p>가장 쓸모 있는 형태는 ‘x를 찾아라’ 대신 ‘<b>x 이상인 첫 위치</b>를 찾아라’다. 이것을 C++ 표준 라이브러리의 이름을 따서 <span class="term">lower_bound</span><span class="en">(lower bound)</span>라고 부른다. x가 있으면 그 첫 위치를, 없으면 x를 끼워 넣어도 정렬이 유지되는 자리를 준다. 모든 원소가 x보다 작으면 n을 준다. 후보 구간은 <span class="term">반열린 구간</span><span class="en">(half-open interval)</span> [lo, hi)로 둔다. lo는 포함하고 hi는 포함하지 않는다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 200" style="min-width:600px" role="img" aria-label="반열린 구간 lo, hi의 불변식: lo 왼쪽은 모두 x보다 작고, hi부터 오른쪽은 모두 x 이상이며, 가운데는 아직 모른다">
+<rect x="60" y="50" width="220" height="44" rx="6" class="f-ok-soft s-line"/><rect x="280" y="50" width="260" height="44" rx="6" class="f-acc2-soft s-line"/><rect x="540" y="50" width="200" height="44" rx="6" class="f-warn-soft s-line"/>
+<text x="170" y="77" text-anchor="middle" class="t" style="font-weight:700">a[i] &lt; x 확정</text><text x="410" y="77" text-anchor="middle" class="t" style="font-weight:700">아직 모름</text><text x="640" y="77" text-anchor="middle" class="t" style="font-weight:700">a[i] ≥ x 확정</text>
+<text x="60" y="38" text-anchor="middle" class="t-mono t-dim" style="font-size:12px">0</text><text x="280" y="38" text-anchor="middle" class="t-mono t-acc" style="font-size:13px;font-weight:700">lo</text><text x="540" y="38" text-anchor="middle" class="t-mono t-acc" style="font-size:13px;font-weight:700">hi</text><text x="740" y="38" text-anchor="middle" class="t-mono t-dim" style="font-size:12px">n</text>
+<path d="M280 44 V100" class="s-acc" style="stroke-width:2"/><path d="M540 44 V100" class="s-acc" style="stroke-width:2"/>
+<text x="170" y="122" text-anchor="middle" class="t-dim" style="font-size:12px">[0, lo)</text><text x="410" y="122" text-anchor="middle" class="t-dim" style="font-size:12px">[lo, hi) 후보, 길이 hi − lo</text><text x="640" y="122" text-anchor="middle" class="t-dim" style="font-size:12px">[hi, n)</text>
+<text x="400" y="160" text-anchor="middle" class="t" style="font-size:13px">처음: lo = 0, hi = n이면 두 확정 구간이 비어 있어 저절로 참이다.</text>
+<text x="400" y="184" text-anchor="middle" class="t" style="font-size:13px">끝: lo = hi가 되면 ‘모름’이 사라지고, lo가 바로 x 이상인 첫 위치다.</text>
+      </svg></div>
+      <figcaption><b>그림 4-2.</b> lower_bound의 불변식. 루프는 가운데 ‘모름’ 구간만 줄인다. a[mid] &lt; x이면 mid까지 왼쪽 구간으로 넘기고(lo ← mid + 1), 아니면 mid부터 오른쪽 구간으로 넘긴다(hi ← mid).</figcaption>
+    </figure>
+<pre class="codebox"><span class="k">def</span> lower_bound(a, x):
+    lo, hi = <span class="n">0</span>, len(a)          <span class="c"># 불변식: a[:lo] &lt; x ≤ a[hi:]</span>
+    <span class="k">while</span> lo &lt; hi:                <span class="c"># 후보 [lo, hi)가 비어 있지 않은 동안</span>
+        mid = (lo + hi) // <span class="n">2</span>      <span class="c"># lo ≤ mid &lt; hi</span>
+        <span class="k">if</span> a[mid] &lt; x:
+            lo = mid + <span class="n">1</span>          <span class="c"># a[lo-1] = a[mid] &lt; x 이므로 불변식 유지</span>
+        <span class="k">else</span>:
+            hi = mid              <span class="c"># a[hi] = a[mid] ≥ x 이므로 불변식 유지</span>
+    <span class="k">return</span> lo                     <span class="c"># lo == hi: x 이상인 첫 위치(없으면 len(a))</span></pre>
+    <p>이 코드가 맞는 이유는 세 단계로 확인한다. <b>시작</b>: lo = 0, hi = n이면 [0, lo)와 [hi, n)이 비어 있으므로 불변식이 참이다. <b>유지</b>: lo &lt; hi이면 mid = ⌊(lo + hi) / 2⌋는 lo ≤ mid &lt; hi를 만족한다. a[mid] &lt; x이면 정렬되어 있으므로 a[0..mid]가 모두 x보다 작고, lo ← mid + 1이 불변식을 지킨다. 그렇지 않으면 a[mid..n)이 모두 x 이상이고, hi ← mid가 불변식을 지킨다. <b>종료</b>: 어느 쪽이든 hi − lo가 적어도 1 준다(mid + 1 &gt; lo이고 mid &lt; hi이므로). 따라서 루프는 끝나고, 끝나면 lo = hi이므로 불변식이 곧 답이다.</p>
+    <p>‘x와 같은 칸을 찾아라’는 lower_bound 다음에 한 줄만 더하면 된다. i = lower_bound(a, x)를 구한 뒤 i &lt; n이고 a[i] = x이면 찾은 것이다. 파이썬의 <code>bisect.bisect_left</code>가 바로 lower_bound다. ‘x보다 <b>큰</b> 첫 위치’는 <span class="term">upper_bound</span><span class="en">(upper bound)</span>라고 부르고, 비교를 a[mid] ≤ x로 바꾸면 된다(<code>bisect.bisect_right</code>). 아래 재생기로 세 가지 변형을 한 줄씩 따라가 보자. 배열과 x를 직접 입력할 수 있다.</p>
+
+    <div class="sim" id="sim-trace">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이분 탐색을 한 줄씩: lower_bound · upper_bound · 정확히 찾기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bs"></canvas></div>
+        <pre class="codebox trace" id="bs-code"></pre>
+      </div>
+      <div class="vars" id="bs-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 비교하는 칸 mid</span><span><i style="background:var(--c2)"></i>후보 [lo, hi)</span><span><i style="background:var(--ok)"></i>답</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>변형</span><div class="seg" id="bs-mode"><button data-value="lower" class="on">lower_bound</button><button data-value="upper">upper_bound</button><button data-value="exact">정확히 찾기</button></div></div>
+        <label class="ctrl"><span>배열(쉼표나 빈칸으로, 최대 20개)</span><input type="text" id="bs-arr" value="2, 3, 3, 5, 8, 8, 8, 13, 21, 34"></label>
+        <label class="ctrl"><span>찾는 값 x</span><input type="number" id="bs-x" value="8"></label>
+        <div class="btn-row"><button class="btn" id="bs-rand">무작위 배열</button></div>
+        <div class="stepper" id="bs-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">a[mid]를 읽은 횟수</span><span class="v" id="bs-o1">—</span></div>
+        <div class="stat"><span class="k">돌려준 값</span><span class="v" id="bs-o2">—</span></div>
+        <div class="stat"><span class="k">⌈log₂(n + 1)⌉</span><span class="v" id="bs-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본 배열에서 x = 8로 lower_bound와 upper_bound를 비교한다. 4와 7이 나오고, 7 − 4 = 3이 8의 개수다. ② x를 1이나 50처럼 범위 밖으로 바꿔 보자. lower_bound는 0이나 n을 돌려준다. ③ ‘정확히 찾기’는 같은 값을 만나면 바로 멈추므로 운이 좋으면 빨리 끝나지만, 8이 세 개 있을 때 어느 8을 돌려줄지는 정해져 있지 않다. 정렬되지 않은 입력은 정렬해서 쓰고, 칸 위의 작은 수는 위치다.</div>
+    </div>
+  </section>
+
+  <section id="bugs">
+    <h2>경계에서 생기는 버그</h2>
+    <p>이분 탐색의 버그는 거의 모두 경계에서 생긴다. 불변식을 정하지 않고 ‘대충 반으로’ 짜면 다음 다섯 가지 중 하나에 걸리기 쉽다.</p>
+    <ul>
+      <li><b>구간 정의 섞기</b>: hi를 n으로 두고(반열린) 루프 조건은 lo ≤ hi(닫힌)로 쓴다. lo = hi일 때도 루프가 돌아 hi ← mid가 아무것도 바꾸지 못하거나, a[n]을 읽는다.</li>
+      <li><b>lo ← mid</b>: 후보가 두 칸(hi = lo + 1)이면 mid = lo이므로, a[mid] &lt; x일 때 lo가 그대로다. 영원히 같은 칸을 본다.</li>
+      <li><b>하나 차이 오류</b><span class="en">(off-by-one error)</span>: 반열린 루프에 hi = n − 1로 시작한다. 마지막 칸이 후보에서 빠져, 모든 원소가 x보다 작을 때 n 대신 n − 1을 돌려준다.</li>
+      <li><b>비교 방향</b>: a[mid] &lt; x를 a[mid] ≤ x로 쓴다. upper_bound가 되어 x가 배열에 있으면 답이 틀린다.</li>
+      <li><b>정수 넘침</b><span class="en">(integer overflow)</span>: 32비트 정수에서 lo + hi가 2³¹ − 1 = 2,147,483,647을 넘으면 음수가 된다. 원소가 2³⁰개(약 10억 7천만 개)를 넘는 배열에서 생긴다. 2006년 조슈아 블로크(Joshua Bloch)가 자바 표준 라이브러리의 <code>Arrays.binarySearch</code>에 이 버그가 있다고 보고했다. 고치는 법은 mid = lo + (hi − lo) / 2로 쓰는 것이다. 파이썬 정수는 넘치지 않는다.</li>
+    </ul>
+    <p>이런 버그는 손으로 몇 가지 예를 넣어 봐서는 잘 드러나지 않는다. 대신 <b>작은 입력을 전부</b> 넣어 볼 수 있다. lower_bound는 a[mid]를 x와만 비교하므로, 결과를 정하는 것은 값 자체가 아니라 ‘x보다 작은 원소 p개, x와 같은 원소 q개, 큰 원소 r개’라는 세 개수뿐이다. 길이 n인 정렬 배열의 경우는 p + q + r = n인 (p, q, r)의 수, 즉 (n + 1)(n + 2) / 2가지다. 길이 0부터 6까지 모두 더하면 84가지이므로, 84가지를 모두 돌려 보면 길이 6 이하의 <b>모든</b> 정렬 배열과 <b>모든</b> x를 검사한 셈이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">올바른 lower_bound에서 <code>lo = mid + 1</code>을 <code>lo = mid</code>로 한 글자만 바꿨다. 길이 0~6의 84가지 경우 중 몇 가지에서 루프가 끝나지 않을까?</p><p class="wi-hint">아래 버그 사냥에서 ‘lo ← mid’를 골라 확인하자.</p><div class="opts">
+      <button class="opt">0가지(가끔 느려질 뿐이다)</button><button class="opt">6가지(모두 x보다 작을 때만)</button><button class="opt" data-correct>56가지</button><button class="opt">84가지 전부</button>
+    </div><div class="quiz-exp">p ≥ 1, 즉 x보다 작은 원소가 하나라도 있으면 언젠가 후보가 [lo, lo + 2) 꼴이 되거나 lo 바로 오른쪽만 남는 순간 a[mid] &lt; x가 되어 lo가 멈춘다. p = 0인 경우(모든 원소가 x 이상) 28가지만 무사하므로 84 − 28 = 56가지에서 무한 루프가 생긴다. 한 글자 버그가 입력 셋 중 둘을 망친다.</div></div>
+
+    <div class="sim" id="sim-bugs">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>버그 사냥: 84가지 입력 전수 검사</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bh"></canvas></div>
+        <pre class="codebox trace" id="bh-code"></pre>
+      </div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>✓ 맞음</span><span><i style="background:var(--bad)"></i>✗ 틀린 답</span><span><i style="background:var(--warn)"></i>∞ 끝나지 않음</span><span><i style="background:var(--c4)"></i>! 배열 밖을 읽음</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>구현</span><div class="seg" id="bh-var"><button data-value="ok" class="on">올바름(반열린)</button><button data-value="closed">올바름(닫힌)</button><button data-value="mixed">구간 섞기</button><button data-value="stuck">lo ← mid</button><button data-value="off">hi ← n − 1</button><button data-value="le">≤ 비교</button><button data-value="ovf">넘침(4비트 정수)</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">실패한 경우</span><span class="v" id="bh-o1">—</span></div>
+        <div class="stat"><span class="k">실패의 종류</span><span class="v" id="bh-o2">—</span></div>
+      </div>
+      <div class="sim-panel bh-detail" id="bh-detail"></div>
+      <div class="sim-note"><b>해볼 것:</b> 줄마다 길이 n인 경우를 (작은 수 p개, 같은 수 q개, 큰 수 r개)의 순서로 늘어놓았다. 배열은 1(x보다 작음), 2(= x), 3(x보다 큼)으로 만들고 x = 2다. 칸을 누르면 그 입력의 실행 기록이 아래에 나온다. 처음에는 가장 짧은 실패 입력을 고른다. ① 두 올바른 구현은 구간을 정하는 방식이 달라도 84가지 모두 맞는다. ② ‘구간 섞기’는 84가지 모두 실패한다. ③ 넘침은 정수를 4비트(−8~7)로 줄였다고 가정해 lo + hi ≥ 8이면 음수가 되게 했다. 실제 32비트에서는 10억 개가 넘는 배열에서만 나타나는 버그를 작은 입력으로 재현한 것이다. 루프가 40바퀴를 넘으면 끝나지 않는다고 본다.</div>
+    </div>
+    <p>전수 검사가 보여 주는 교훈은 두 가지다. 첫째, 버그가 있는 구현도 대부분의 ‘평범한’ 입력에서는 맞는다. ‘hi ← n − 1’은 84가지 중 6가지에서만 틀린다. 손으로 몇 번 돌려서는 찾기 어려운 이유다. 둘째, 빈 배열, 원소 하나, x가 모든 원소보다 작거나 큰 경우처럼 <b>끝</b>에 있는 입력이 실패를 가장 먼저 드러낸다. 이분 탐색을 새로 짰다면 이런 작은 입력을 모두 넣어 선형 탐색의 결과와 비교하는 시험을 붙여 두자. 몇 줄이면 된다.</p>
+<pre class="codebox"><span class="k">from</span> itertools <span class="k">import</span> product
+<span class="k">for</span> n <span class="k">in</span> range(<span class="n">7</span>):
+    <span class="k">for</span> p, q <span class="k">in</span> product(range(n + <span class="n">1</span>), repeat=<span class="n">2</span>):
+        <span class="k">if</span> p + q &gt; n: <span class="k">continue</span>
+        a = [<span class="n">1</span>] * p + [<span class="n">2</span>] * q + [<span class="n">3</span>] * (n - p - q)
+        <span class="k">assert</span> lower_bound(a, <span class="n">2</span>) == p, (a, lower_bound(a, <span class="n">2</span>))</pre>
+  </section>
+
+  <section id="bounds">
+    <h2>lower_bound, upper_bound, 개수 세기</h2>
+    <p>같은 값이 여러 번 나오는 배열에서 lower_bound와 upper_bound는 그 값들이 차지한 구간의 양 끝을 알려 준다. x가 차지한 칸은 [lower_bound(x), upper_bound(x))이므로 x의 개수는 둘의 차다. x가 없으면 두 값이 같아 개수는 0이고, 그 위치가 x를 끼워 넣을 자리다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="배열 1, 2, 2, 2, 3, 5, 5, 8에서 x가 2, 4, 9일 때 lower_bound와 upper_bound의 위치">
+<rect x="152" y="40" width="52" height="40" rx="5" class="f-surface s-line"/><text x="178" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">1</text><text x="178" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">0</text><rect x="208" y="40" width="52" height="40" rx="5" class="f-acc-soft s-line"/><text x="234" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">2</text><text x="234" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">1</text><rect x="264" y="40" width="52" height="40" rx="5" class="f-acc-soft s-line"/><text x="290" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">2</text><text x="290" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">2</text><rect x="320" y="40" width="52" height="40" rx="5" class="f-acc-soft s-line"/><text x="346" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">2</text><text x="346" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">3</text><rect x="376" y="40" width="52" height="40" rx="5" class="f-surface s-line"/><text x="402" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">3</text><text x="402" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">4</text><rect x="432" y="40" width="52" height="40" rx="5" class="f-surface s-line"/><text x="458" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">5</text><text x="458" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">5</text><rect x="488" y="40" width="52" height="40" rx="5" class="f-surface s-line"/><text x="514" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">5</text><text x="514" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">6</text><rect x="544" y="40" width="52" height="40" rx="5" class="f-surface s-line"/><text x="570" y="65" text-anchor="middle" class="t t-mono" style="font-size:15px;font-weight:700">8</text><text x="570" y="30" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">7</text><text x="608" y="65" class="t-dim t-mono" style="font-size:11px">n = 8</text><text x="12" y="126" class="t" style="font-weight:700">x = 2</text><text x="12" y="144" class="t-dim" style="font-size:12px">개수 3</text><path d="M206 86 V110" class="s-acc" style="stroke-width:2" stroke-dasharray="3 3"/><path d="M374 86 V110" class="s-acc2" style="stroke-width:2" stroke-dasharray="3 3"/><text x="206" y="128" text-anchor="middle" class="t-acc t-mono" style="font-size:12px;font-weight:700">lower = 1</text><text x="374" y="128" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700;fill:var(--accent-2)">upper = 4</text><path d="M206 142 H374" class="s-line" style="stroke-width:2"/><text x="290" y="158" text-anchor="middle" class="t-dim" style="font-size:12px">4 − 1 = 3개</text><text x="12" y="196" class="t" style="font-weight:700">x = 4</text><text x="12" y="214" class="t-dim" style="font-size:12px">개수 0</text><path d="M430 86 V180" class="s-line" style="stroke-width:2" stroke-dasharray="3 3"/><text x="430" y="198" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">lower = upper = 5</text><text x="430" y="218" text-anchor="middle" class="t-dim" style="font-size:12px">4가 들어갈 자리(3과 5 사이)</text><text x="12" y="256" class="t" style="font-weight:700">x = 9</text><text x="12" y="274" class="t-dim" style="font-size:12px">개수 0</text><path d="M598 86 V240" class="s-line" style="stroke-width:2" stroke-dasharray="3 3"/><text x="598" y="258" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">lower = 8 = n</text><text x="592" y="278" text-anchor="end" class="t-dim" style="font-size:12px">모두 9보다 작으면 n을 돌려준다</text>
+      </svg></div>
+      <figcaption><b>그림 4-3.</b> lower_bound와 upper_bound는 칸이 아니라 칸과 칸 사이의 <b>경계</b>를 가리킨다고 보면 헷갈리지 않는다. 2는 경계 1과 4 사이에 3개 있다. 4는 없으므로 두 경계가 5에서 만난다. 9는 모든 원소보다 커서 n = 8을 돌려준다.</figcaption>
+    </figure>
+    <p>구간 [L, R]에 든 원소의 수도 같은 방법으로 센다. upper_bound(R) − lower_bound(L)이다. 정렬된 배열이 하나 있으면 질문마다 이분 탐색 두 번, 즉 2⌈log₂(n + 1)⌉번 이하의 비교로 답한다. 골목지도의 하루 주문 약 200,000건을 주문 시각순으로 정렬해 두면 “12시부터 12시 59분 사이 주문은 몇 건인가”라는 질문에 비교 36번 이하로 답한다. 매번 전체를 세면 200,000번을 봐야 한다.</p>
+<pre class="codebox"><span class="k">from</span> bisect <span class="k">import</span> bisect_left, bisect_right
+times = sorted(order_minutes)                 <span class="c"># 하루 주문 시각(분), 한 번만 정렬</span>
+<span class="k">def</span> count_between(lo_min, hi_min):          <span class="c"># [lo_min, hi_min] 양 끝 포함</span>
+    <span class="k">return</span> bisect_right(times, hi_min) - bisect_left(times, lo_min)</pre>
+
+    <div class="sim" id="sim-count">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>점심 주문 세기: 이분 탐색 두 번</h3></div>
+      <div class="sim-view"><canvas id="cv-ct"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>구간 안의 주문</span><span><i style="background:var(--accent)"></i>lower_bound(L)</span><span><i style="background:var(--accent-2)"></i>upper_bound(R)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>L(시작 시각) <output id="ct-l-out"></output></span><input type="range" id="ct-l" min="0" max="180" value="60"></label>
+        <label class="ctrl"><span>R(끝 시각, 포함) <output id="ct-r-out"></output></span><input type="range" id="ct-r" min="0" max="180" value="119"></label>
+        <div class="btn-row"><button class="btn primary" id="ct-go">주문 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">구간 안 주문 수</span><span class="v" id="ct-o1">—</span></div>
+        <div class="stat"><span class="k">lower_bound(L)</span><span class="v" id="ct-o2">—</span></div>
+        <div class="stat"><span class="k">upper_bound(R)</span><span class="v" id="ct-o3">—</span></div>
+        <div class="stat"><span class="k">비교 횟수(전체를 세면)</span><span class="v" id="ct-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위쪽은 11시부터 14시까지 들어온 가상의 주문 80건이고, 같은 분에 들어온 주문은 위로 쌓았다. 아래 띠는 같은 주문을 시각순으로 정렬한 배열이다. ① L과 R을 움직이면 아래 배열에서 두 경계가 움직이고, 그 사이 칸 수가 답이다. ② L = R로 두면 그 1분 동안의 주문 수, 즉 같은 값의 개수다. ③ R &lt; L이면 upper_bound(R) ≤ lower_bound(L)이 되어 답은 0이다. 주문 시각은 12시 30분 근처에 몰리도록 뽑았다.</div>
+    </div>
+  </section>
+
+  <section id="answer">
+    <h2>답을 이분 탐색하기</h2>
+    <p>이분 탐색에 정렬된 배열이 꼭 필요한 것은 아니다. 필요한 것은 <b>어느 지점부터 계속 참인 조건</b>이다. lower_bound는 ‘a[i] ≥ x’라는 조건이 거짓, 거짓, …, 참, 참으로 바뀌는 경계를 찾았다. 조건이 이렇게 한 번만 바뀌면(<span class="term">단조 조건</span><span class="en">(monotone predicate)</span>) 배열이 없어도 같은 방법이 통한다. 흔히 “이분 탐색은 정렬된 배열에서만 쓴다”고 오해하지만, 실제로 더 자주 쓰는 곳은 <b>답의 범위</b>다.</p>
+    <p>골목지도의 한 지역에 주문 10건이 배달 경로 순서로 줄 서 있다. 각 주문을 처리하는 데 걸리는 시간(분)은 7, 2, 5, 10, 8, 3, 6, 4, 9, 1이다. 기사 3명에게 <b>연속한</b> 주문 묶음을 하나씩 맡긴다(경로가 끊기지 않게). 가장 오래 일하는 기사의 시간을 가장 짧게 하려면 어떻게 나눠야 할까? 나누는 방법은 C(9, 2) = 36가지뿐이지만, 주문이 수만 건이고 기사가 수백 명이면 모두 따져 볼 수 없다.</p>
+    <p>질문을 뒤집는다. “최대 시간을 <b>T분 이하</b>로 맞출 수 있는가?”는 쉽게 답한다. 앞에서부터 주문을 한 기사에게 담다가 T를 넘기려는 순간 다음 기사로 넘어가면, 필요한 기사 수가 최소가 된다(담을 수 있는데 넘기면 뒤 기사의 짐만 늘어나기 때문이다). 필요한 기사가 3명 이하면 가능하다. 그리고 T분에 가능하면 T + 1분에도 당연히 가능하다. 가능 여부가 T에 대해 단조이므로, ‘가능’이 처음 나오는 T를 이분 탐색으로 찾는다. 이런 방법을 <span class="term">매개 변수 탐색</span><span class="en">(parametric search)</span> 또는 답에 대한 이분 탐색이라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="최대 시간 T가 10부터 30까지일 때 필요한 기사 수. T가 커질수록 줄어들고 T = 21에서 처음 3명 이하가 된다">
+<path d="M80 250 H780" class="s-axis"/><path d="M80 250 V40" class="s-axis"/><text x="72" y="254" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">0</text><text x="72" y="226" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">1</text><text x="72" y="198" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">2</text><text x="72" y="170" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">3</text><text x="72" y="142" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">4</text><text x="72" y="114" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">5</text><text x="72" y="86" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">6</text><text x="72" y="58" text-anchor="end" class="t-dim t-mono" style="font-size:10.5px">7</text><text x="16" y="34" class="t-dim" style="font-size:12px">필요한 기사 수</text><rect x="82.0" y="54" width="29.3" height="196" rx="2" class="f-bad-soft s-line"/><text x="96.7" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">10</text><rect x="115.3" y="82" width="29.3" height="168" rx="2" class="f-bad-soft s-line"/><rect x="148.7" y="82" width="29.3" height="168" rx="2" class="f-bad-soft s-line"/><text x="163.3" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">12</text><rect x="182.0" y="82" width="29.3" height="168" rx="2" class="f-bad-soft s-line"/><rect x="215.3" y="110" width="29.3" height="140" rx="2" class="f-bad-soft s-line"/><text x="230.0" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">14</text><rect x="248.7" y="110" width="29.3" height="140" rx="2" class="f-bad-soft s-line"/><rect x="282.0" y="110" width="29.3" height="140" rx="2" class="f-bad-soft s-line"/><text x="296.7" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">16</text><rect x="315.3" y="138" width="29.3" height="112" rx="2" class="f-bad-soft s-line"/><rect x="348.7" y="138" width="29.3" height="112" rx="2" class="f-bad-soft s-line"/><text x="363.3" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">18</text><rect x="382.0" y="138" width="29.3" height="112" rx="2" class="f-bad-soft s-line"/><rect x="415.3" y="138" width="29.3" height="112" rx="2" class="f-bad-soft s-line"/><text x="430.0" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">20</text><rect x="448.7" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="463.3" y="266" text-anchor="middle" class="t-mono t-acc" style="font-size:10.5px;font-weight:700">21</text><rect x="482.0" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="496.7" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">22</text><rect x="515.3" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><rect x="548.7" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="563.3" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">24</text><rect x="582.0" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><rect x="615.3" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="630.0" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">26</text><rect x="648.7" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><rect x="682.0" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="696.7" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">28</text><rect x="715.3" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><rect x="748.7" y="166" width="29.3" height="84" rx="2" class="f-ok-soft s-line"/><text x="763.3" y="266" text-anchor="middle" class="t-mono t-dim" style="font-size:10.5px">30</text><path d="M80 166 H780" class="s-acc" stroke-dasharray="5 4" style="stroke-width:1.6"/><text x="776" y="160" text-anchor="end" class="t-acc" style="font-size:12px;font-weight:700">기사 k = 3명</text><text x="430" y="290" text-anchor="middle" class="t-dim" style="font-size:12px">한 기사가 맡는 최대 시간 T(분)</text><path d="M446.7 44 V250" class="s-line" style="stroke-width:1.6"/><text x="452.7" y="56" class="t" style="font-size:12px;font-weight:700">T = 21부터 가능</text><text x="440.7" y="56" text-anchor="end" class="t-dim" style="font-size:12px">불가능</text>
+      </svg></div>
+      <figcaption><b>그림 4-4.</b> T마다 앞에서부터 담는 방법으로 센 필요한 기사 수. T가 커질수록 줄기만 하므로(단조), ‘3명 이하’가 처음 참이 되는 T = 21이 답이다. T = 20에는 4명이 필요하다. 이 경계를 찾는 데 T를 하나씩 늘릴 필요 없이 [10, 55]를 반씩 나누면 된다.</figcaption>
+    </figure>
+    <p>T의 범위는 [가장 긴 주문, 모든 주문의 합] = [10, 55]다. 가장 긴 주문보다 짧으면 그 주문을 맡을 기사가 없고, 합이면 한 명이 다 해도 된다. 46개 후보를 이분 탐색하면 가능 여부를 많아야 ⌈log₂ 46⌉ = 6번 물으면 되고, 이 예에서는 32, 21, 15, 18, 20을 물어 5번 만에 21을 얻는다. 묶음은 (7, 2, 5) = 14분, (10, 8, 3) = 21분, (6, 4, 9, 1) = 20분이다. 한 번 묻는 데 주문 n건을 한 번 훑으므로 전체 비용은 O(n log S)다(S는 시간의 합).</p>
+<pre class="codebox"><span class="k">def</span> riders_needed(times, T):            <span class="c"># 앞에서부터 담기: 넘치면 다음 기사</span>
+    need, cur = <span class="n">1</span>, <span class="n">0</span>
+    <span class="k">for</span> t <span class="k">in</span> times:
+        <span class="k">if</span> cur + t &gt; T:
+            need, cur = need + <span class="n">1</span>, t
+        <span class="k">else</span>:
+            cur += t
+    <span class="k">return</span> need
+
+<span class="k">def</span> min_max_load(times, k):
+    lo, hi = max(times), sum(times)       <span class="c"># 답은 [lo, hi] 안에 있다</span>
+    <span class="k">while</span> lo &lt; hi:
+        mid = (lo + hi) // <span class="n">2</span>
+        <span class="k">if</span> riders_needed(times, mid) &lt;= k:
+            hi = mid                       <span class="c"># mid도 가능: 답은 mid 이하</span>
+        <span class="k">else</span>:
+            lo = mid + <span class="n">1</span>                   <span class="c"># mid는 불가능: 답은 mid보다 크다</span>
+    <span class="k">return</span> lo</pre>
+
+    <div class="sim" id="sim-riders">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배달 기사 k명에게 나누기: 가능 여부를 이분 탐색</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-rd"></canvas></div>
+        <pre class="codebox trace" id="rd-code"><span class="ln">lo ← max(시간), hi ← sum(시간)</span><span class="ln">while lo &lt; hi:</span><span class="ln">  mid ← ⌊(lo + hi) / 2⌋</span><span class="ln">  if 필요한_기사(mid) ≤ k:</span><span class="ln">    hi ← mid</span><span class="ln">  else:</span><span class="ln">    lo ← mid + 1</span><span class="ln">return lo</span></pre>
+      </div>
+      <div class="vars" id="rd-vars"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>필요한 기사 수(T마다)</span><span><i style="background:var(--accent)"></i>기사 k명 기준선</span><span><i style="background:var(--c2)"></i>남은 후보 [lo, hi]</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>기사 수 k <output id="rd-k-out"></output></span><input type="range" id="rd-k" min="1" max="6" value="3"></label>
+        <div class="btn-row"><button class="btn" id="rd-book">교과서 예</button><button class="btn primary" id="rd-go">주문 새로 뽑기</button></div>
+        <div class="stepper" id="rd-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최소 최대 시간</span><span class="v" id="rd-o1">—</span></div>
+        <div class="stat"><span class="k">이분 탐색이 물은 횟수</span><span class="v" id="rd-o2">—</span></div>
+        <div class="stat"><span class="k">내가 물은 횟수</span><span class="v" id="rd-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위쪽 막대가 주문이고, 색은 지금 보는 T에서 앞에서부터 담기로 나눈 기사다. 막대를 위아래로 끌어 처리 시간을 바꿀 수 있다. ① 단계 재생기로 이분 탐색이 mid를 물을 때마다 후보 [lo, hi]가 반으로 주는 것을 본다. ② 아래 그래프를 눌러 직접 T를 물어 보자. 경계(가능한 가장 작은 T와 그 바로 아래)를 둘 다 물으면 ‘내가 물은 횟수’가 확정된다. 하나씩 올려 보면 이분 탐색보다 훨씬 많이 묻게 된다. ③ k를 1로 두면 답은 합, k를 주문 수 이상으로 두면 답은 가장 긴 주문이다.</div>
+    </div>
+    <p>답에 대한 이분 탐색을 쓸 수 있는지는 다음 순서로 판단한다.</p>
+    <ol class="steps-box">
+      <li><b>최적화 문제를 결정 문제로 바꾼다.</b> “최솟값은?”을 “T 이하로 할 수 있나?”로, “최댓값은?”을 “T 이상으로 할 수 있나?”로 바꾼다.</li>
+      <li><b>단조인지 확인한다.</b> T에서 가능하면 더 느슨한 T에서도 가능해야 한다. 이것이 깨지면 이분 탐색은 아무 경계나 찾고 만다.</li>
+      <li><b>결정 문제를 빠르게 푼다.</b> 대개 탐욕적으로 한 번 훑으면 된다(<a href="greedy.html">17장</a>). 이 부분이 전체 비용을 정한다.</li>
+      <li><b>답의 범위를 잡는다.</b> 아래 끝은 확실히 불가능하거나 가장 작은 후보, 위 끝은 확실히 가능한 값이다. 범위가 넓어도 비교 횟수는 로그로만 는다.</li>
+      <li><b>정수인지 실수인지 정한다.</b> 정수면 lo &lt; hi로 멈추고, 실수면 다음 절처럼 반복 횟수로 멈춘다.</li>
+    </ol>
+  </section>
+
+  <section id="real">
+    <h2>실수 범위와 삼분 탐색</h2>
+    <p>찾는 답이 실수라면 ‘후보가 0칸’이 될 때까지 나눌 수 없다. 대신 구간의 폭이 원하는 정밀도 ε보다 작아지면 멈춘다. 이것을 수학에서는 <span class="term">이분법</span><span class="en">(bisection method)</span>이라고 부른다. 예를 들어 √2는 m² &lt; 2인지 아닌지로 [0, 2]를 반씩 줄여 찾는다. 반복 한 번에 폭이 정확히 절반이 되므로, 폭 W를 ε 이하로 줄이는 데 필요한 반복은 다음과 같다.</p>
+    <div class="formula">\[ k = \left\lceil \log_2 \frac{W}{\varepsilon} \right\rceil \]<div class="where">W = 2, ε = 10⁻⁹이면 ⌈log₂(2 × 10⁹)⌉ = 31번이다. 정밀도를 1,000배 높일 때마다 반복은 약 10번(log₂ 1000 ≈ 9.97) 늘어난다.</div></div>
+    <p>컴퓨터의 실수에는 한 가지 함정이 더 있다. 배정밀도 부동소수점은 유효 숫자가 53비트이므로, 언젠가는 lo와 hi가 이웃한 두 수가 되어 (lo + hi) / 2가 lo나 hi와 같아진다. 그 뒤로는 아무리 반복해도 구간이 줄지 않는다. [0, 2]에서 √2를 찾으면 53번째 반복 뒤에 이렇게 된다. 그래서 ‘hi − lo &gt; ε인 동안’ 대신 ‘100번 반복’처럼 횟수로 멈추는 코드가 흔하다. ε을 너무 작게 잡아 루프가 끝나지 않는 일을 막기 위해서다.</p>
+    <p>이분 탐색은 단조인 조건의 경계를 찾는다. 그렇다면 올라갔다가 내려오는 함수의 꼭대기는 어떻게 찾을까? 꼭대기가 하나뿐이고 그 왼쪽에서는 계속 오르고 오른쪽에서는 계속 내리는 함수를 <span class="term">단봉 함수</span><span class="en">(unimodal function)</span>라고 한다. 배달비를 올리면 건당 이익은 늘지만 주문이 줄어, 총이익이 어느 가격에서 가장 큰 경우가 그 예다. 구간을 셋으로 나누는 두 점 m₁ &lt; m₂에서 f를 재고, f(m₁) &lt; f(m₂)이면 꼭대기는 m₁의 왼쪽에 있을 수 없으므로 [lo, m₁)을 버린다. 반대면 (m₂, hi]를 버린다. 이것이 <span class="term">삼분 탐색</span><span class="en">(ternary search)</span>이다.</p>
+    <p>삼분 탐색은 한 번에 구간의 1/3만 버리므로 폭이 2/3씩 준다. [0, 100]을 10⁻⁶까지 줄이려면 ⌈log₁.₅ 10⁸⌉ = 46번 반복하고 f를 92번 잰다. 한 번 잰 값을 다음 반복에 다시 쓰도록 두 점을 고르는 <span class="term">황금 분할 탐색</span><span class="en">(golden-section search)</span>은 반복마다 f를 한 번만 재고 폭이 1/φ ≈ 0.618배가 되어, 같은 정밀도에 39번이면 된다. 함수의 기울기를 계산할 수 있다면 기울기의 부호(양수 → 음수)가 단조 조건이므로 그냥 이분 탐색하면 27번이다.</p>
+    <div class="callout warn"><strong>평평한 구간이 있으면 삼분 탐색이 틀린다</strong><p>f(m₁) = f(m₂)일 때 어느 쪽을 버려도 된다는 보장은 f가 꼭대기 양쪽에서 <b>엄격히</b> 오르고 내릴 때만 성립한다. 꼭대기가 아닌 곳에 평평한 구간이 있고 두 점이 그 안에 떨어지면, 꼭대기가 있는 쪽을 버릴 수 있다. 정수 위의 함수처럼 같은 값이 자주 나오는 경우에 조심한다. 아래 시뮬레이터의 ‘평평한 구간’이 그 예다.</p></div>
+
+    <div class="sim" id="sim-real">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>실수 범위 이분 탐색과 삼분 탐색</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-rl"></canvas></div>
+        <pre class="codebox trace" id="rl-code"></pre>
+      </div>
+      <div class="vars" id="rl-vars"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>함수</span><span><i style="background:var(--c2)"></i>남은 구간</span><span><i style="background:var(--accent)"></i>이번에 잰 점</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>문제</span><div class="seg" id="rl-mode"><button data-value="sqrt" class="on">√x (이분법)</button><button data-value="tern">최댓값(삼분 탐색)</button><button data-value="flat">평평한 구간</button></div></div>
+        <label class="ctrl"><span>√x의 x <output id="rl-x-out"></output></span><input type="range" id="rl-x" min="1" max="100" value="2"></label>
+        <div class="ctrl"><span>정밀도 ε</span><div class="seg" id="rl-eps"><button data-value="1e-3">10⁻³</button><button data-value="1e-6" class="on">10⁻⁶</button><button data-value="1e-9">10⁻⁹</button></div></div>
+        <div class="stepper" id="rl-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">필요한 반복(식)</span><span class="v" id="rl-o1">—</span></div>
+        <div class="stat"><span class="k">지금의 답</span><span class="v" id="rl-o2">—</span></div>
+        <div class="stat"><span class="k">참값과의 차이</span><span class="v" id="rl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① √x에서 ε을 10⁻³에서 10⁻⁹로 바꾸면 반복이 약 10번씩 는다. 오른쪽 아래 그래프는 반복마다 구간 폭(로그 눈금)이고, 곧은 직선은 폭이 매번 절반이 된다는 뜻이다. ② ‘최댓값’에서 f(p) = p·e^(−p/3)(가상의 이익 곡선, 꼭대기는 p = 3)을 삼분 탐색하면 폭이 2/3씩 줄어 같은 ε에 반복이 더 많다. ③ ‘평평한 구간’에서는 첫 두 점이 모두 높이 1인 평지에 떨어져 꼭대기(p = 8.5)가 있는 오른쪽을 버린다.</div>
+    </div>
+  </section>
+
+  <section id="others">
+    <h2>지수 탐색과 보간 탐색</h2>
+    <p>이분 탐색은 배열의 길이를 알아야 hi를 정할 수 있다. 끝을 모르는 경우, 예를 들어 시간순으로 계속 쌓이는 기록에서 “처음으로 오류가 난 시각”을 찾는다면 어떻게 할까? 위치 1, 2, 4, 8, 16, …을 차례로 보며 x 이상인 값이 처음 나오는 2ʲ을 찾고, 그다음 [2ʲ⁻¹, 2ʲ) 안에서 이분 탐색한다. 이것이 <span class="term">지수 탐색</span><span class="en">(exponential search)</span>이다. 답이 위치 p에 있으면 약 2⌈log₂ p⌉번 비교하므로, n이 아니라 p에 따라 비용이 정해진다. 앞쪽에 있을 가능성이 큰 값을 찾을 때 유리하다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 175" style="min-width:600px" role="img" aria-label="지수 탐색: 위치 0, 1, 2, 4, 8, 16, 32를 차례로 보고 위치 26의 값을 17부터 31 사이에서 이분 탐색으로 찾는다">
+<rect x="61.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="68.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">0</text><rect x="78.5" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="86.3" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">1</text><rect x="96.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="103.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">2</text><rect x="113.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="131.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="138.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">4</text><rect x="148.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="166.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="183.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="201.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="208.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">8</text><rect x="218.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="236.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="253.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="271.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><text x="278.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">12</text><rect x="288.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="306.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="323.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="341.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="348.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">16</text><rect x="358.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="376.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="393.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="411.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><text x="418.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">20</text><rect x="428.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="446.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="463.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="481.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><text x="488.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">24</text><rect x="498.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="516.0" y="70" width="15.5" height="26" rx="3" class="f-ok-soft s-line"/><text x="523.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">26</text><rect x="533.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="551.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><text x="558.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">28</text><rect x="568.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="586.0" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="603.5" y="70" width="15.5" height="26" rx="3" class="f-acc2-soft s-line"/><rect x="621.0" y="70" width="15.5" height="26" rx="3" class="f-acc-soft s-line"/><text x="628.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">32</text><rect x="638.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="656.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="673.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="691.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><text x="698.8" y="112" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">36</text><rect x="708.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="726.0" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><rect x="743.5" y="70" width="15.5" height="26" rx="3" class="f-surface s-line"/><path d="M68.8 66 Q77.5 46 86.3 66" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M86.3 66 Q95.0 32 103.8 66" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M103.8 66 Q121.3 18 138.8 66" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M138.8 66 Q173.8 4 208.8 66" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M208.8 66 Q278.8 -10 348.8 66" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M348.8 66 Q488.8 -24 628.8 66" class="s-acc" style="fill:none;stroke-width:1.5"/><text x="480.0" y="138" text-anchor="middle" class="t" style="font-size:12px">[17, 32)에서 이분 탐색</text><path d="M357.5 124 H620.0" class="s-acc2" style="stroke-width:2"/><text x="523.8" y="160" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">찾는 값(위치 26)</text><text x="12" y="88" class="t-dim" style="font-size:11px">위치</text>
+      </svg></div>
+      <figcaption><b>그림 4-5.</b> 길이 40인 배열에서 위치 26의 값을 지수 탐색으로 찾는다. 위치 0, 1, 2, 4, 8, 16은 찾는 값보다 작고, 32에서 처음 크거나 같은 값을 만난다. 그러면 답은 (16, 32) 사이에 있으므로 [17, 32)에서 이분 탐색한다. 위치를 두 배씩 늘리는 데 7번, 이분 탐색에 4번 이하를 쓴다.</figcaption>
+    </figure>
+    <p>반대로 값이 어떻게 퍼져 있는지 안다면 가운데보다 나은 곳을 볼 수 있다. 전화번호부에서 ‘하’로 시작하는 이름을 찾을 때 가운데가 아니라 뒤쪽을 펼치는 것과 같다. <span class="term">보간 탐색</span><span class="en">(interpolation search)</span>은 a[lo]와 a[hi] 사이에서 x가 차지할 비율만큼 떨어진 위치를 본다.</p>
+    <div class="formula">\[ \text{pos} = \text{lo} + \left\lfloor \frac{x - a[\text{lo}]}{a[\text{hi}] - a[\text{lo}]} \times (\text{hi} - \text{lo}) \right\rfloor \]<div class="where">값이 균등하게 퍼져 있다면 x가 있을 곳을 곧장 짚는다. 이때 비교 횟수의 기댓값은 O(log log n)으로 알려져 있다. 반대로 값이 한쪽에 몰려 있으면 짐작이 계속 빗나가, 최악의 경우 한 번에 한 칸씩만 줄어 O(n)이 된다.</div></div>
+    <p>log₂ log₂ 100만은 약 4.3이다. 이분 탐색이 20번 비교할 때 4~5번이면 된다는 뜻이니 매력적이다. 하지만 이 차이는 ‘값이 균등하다’는 가정에 달려 있다. 아래 시뮬레이터에서 값이 균등한 배열, 작은 쪽에 몰린 배열(균등한 값의 제곱), 지수적으로 커지는 배열(e^(30u))을 만들고 실제로 비교 횟수를 세어 보자. 이 장의 시드에서 n = 100만, 무작위 위치일 때 평균 비교 횟수는 이분 탐색 18.4번, 보간 탐색은 균등한 배열에서 4.7번, 제곱 배열에서 26.2번, 지수 배열에서 153,525번이었다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">값이 지수적으로 커지는(1, 3, 9, 27, …처럼 비율이 일정한) 정렬 배열 100만 개에서 보간 탐색을 쓰면, 이분 탐색의 약 20번과 비교해 어떨까?</p><p class="wi-hint">아래 시뮬레이터에서 분포를 ‘지수적’으로 바꿔 보자.</p><div class="opts">
+      <button class="opt">더 적다(약 4번)</button><button class="opt">비슷하다(약 20번)</button><button class="opt" data-correct>수만 번 이상으로 훨씬 많다</button>
+    </div><div class="quiz-exp">a[hi]가 다른 값들보다 압도적으로 커서, 비율로 짚은 위치가 늘 lo 바로 옆에 떨어진다. 그러면 한 번에 한두 칸만 줄어들어 선형 탐색에 가까워진다. 이 장의 시드에서 평균 153,525번이었다. 보간 탐색은 분포를 가정한 대가로, 가정이 틀리면 이분 탐색의 보장을 잃는다.</div></div>
+
+    <div class="sim" id="sim-interp">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>보간 탐색 vs 이분 탐색 vs 지수 탐색</h3></div>
+      <div class="sim-view"><canvas id="cv-ip"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>이분 탐색</span><span><i style="background:var(--c2)"></i>보간 탐색</span><span><i style="background:var(--c3)"></i>지수 탐색</span><span><i style="background:var(--text-faint)"></i>log₂ n, log₂ log₂ n(점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>값의 분포</span><div class="seg" id="ip-dist"><button data-value="unif" class="on">균등</button><button data-value="skew">작은 쪽에 몰림(u²)</button><button data-value="exp">지수적(e^30u)</button></div></div>
+        <div class="ctrl"><span>찾는 위치</span><div class="seg" id="ip-pos"><button data-value="any" class="on">무작위</button><button data-value="front">앞쪽 100칸 안</button></div></div>
+        <label class="ctrl"><span>읽을 n <output id="ip-n-out"></output></span><input type="range" id="ip-n" min="0" max="10" value="10"></label>
+        <div class="btn-row"><button class="btn primary" id="ip-go">배열 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이분 탐색 평균</span><span class="v" id="ip-o1">—</span></div>
+        <div class="stat"><span class="k">보간 탐색 평균</span><span class="v" id="ip-o2">—</span></div>
+        <div class="stat"><span class="k">지수 탐색 평균</span><span class="v" id="ip-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> n = 10부터 100만까지 배열을 만들고, 배열에 있는 값을 무작위로 골라 세 방법으로 찾을 때 a[i]를 읽은 평균 횟수를 센다(n이 10만 이상이면 40번, 그보다 작으면 300번 찾은 평균). 세로축은 로그 눈금이다. ① 균등 분포에서 보간 탐색은 log₂ log₂ n 점선을 따라 거의 늘지 않는다. ② ‘작은 쪽에 몰림’에서는 보간 탐색이 n이 커질수록 이분 탐색보다 나빠지고, ‘지수적’에서는 n에 비례하듯 치솟는다. ③ 지수 탐색은 무작위 위치에서는 이분 탐색의 약 두 배지만, ‘앞쪽 100칸 안’에서는 n이 아무리 커져도 비용이 거의 그대로여서 n이 크면 이분 탐색보다 적게 든다.</div>
+    </div>
+    <p>실무에서 무엇을 고를지는 대개 간단하다.</p>
+    <ol class="steps-box">
+      <li><b>한 번만 찾는다면</b> 정렬하지 말고 선형 탐색을 쓴다. 정렬이 n log n이다.</li>
+      <li><b>정렬된 배열에서 여러 번 찾는다면</b> 표준 라이브러리의 이분 탐색(<code>bisect</code>, C++ <code>std::lower_bound</code>, 자바 <code>Arrays.binarySearch</code>)을 쓴다. 직접 짜면 이 장의 버그를 다시 만날 확률이 높다.</li>
+      <li><b>끝을 모르거나 답이 앞쪽에 몰려 있다면</b> 지수 탐색을 쓴다. 병합할 때 한쪽 목록에서 긴 구간을 건너뛰는 갤로핑도 같은 생각이다(<a href="fastsort.html">6장</a>의 Timsort).</li>
+      <li><b>값이 균등하다는 확신이 있고 비교가 매우 비싸다면</b> 보간 탐색을 고려하되, 몇 번 빗나가면 이분 탐색으로 바꾸는 안전장치를 둔다.</li>
+      <li><b>넣고 빼기가 잦다면</b> 정렬된 배열 대신 균형 이진 탐색 트리(<a href="tree.html">11장</a>)를, 순서가 필요 없다면 해시 테이블(<a href="hash.html">9장</a>)을 쓴다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>선형 탐색은 최악의 경우 n번, 이분 탐색은 ⌈log₂(n + 1)⌉번 비교한다. 30,000개에서 15번, 100만 개에서 20번, 10억 개에서 30번이다.</li>
+    <li>lower_bound는 반열린 구간 [lo, hi)와 불변식 “a[0..lo) &lt; x ≤ a[hi..n)”으로 짠다. mid는 lo ≤ mid &lt; hi이므로 매번 구간이 줄고, lo = hi가 되면 그것이 답이다.</li>
+    <li>구간 정의를 섞거나, lo ← mid로 쓰거나, hi를 n − 1로 시작하거나, 비교를 ≤로 바꾸면 무한 루프나 틀린 답이 생긴다. 길이 0~6의 모든 경우(84가지)를 돌리면 이런 버그를 모두 잡는다.</li>
+    <li>(lo + hi) / 2는 고정 폭 정수에서 넘칠 수 있다. lo + (hi − lo) / 2로 쓴다.</li>
+    <li>같은 값의 개수는 upper_bound(x) − lower_bound(x), 구간 [L, R]의 개수는 upper_bound(R) − lower_bound(L)이다.</li>
+    <li>이분 탐색에 필요한 것은 정렬된 배열이 아니라 단조 조건이다. 최적화 문제를 “T로 가능한가?”로 바꾸면 답을 이분 탐색할 수 있다(배달 기사 3명: 최소 최대 21분).</li>
+    <li>실수 범위에서는 ⌈log₂(W / ε)⌉번 반복한다. 단봉 함수의 꼭대기는 삼분 탐색으로 찾지만 평평한 구간이 있으면 틀릴 수 있다.</li>
+    <li>지수 탐색은 답의 위치 p에 따라 O(log p), 보간 탐색은 균등 분포에서 O(log log n)이지만 치우친 분포에서는 O(n)까지 나빠진다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>정렬된 배열 [4, 9, 15, 20, 31, 42, 57]에서 반열린 구간 lower_bound로 x = 31을 찾는다. a[mid]를 읽는 순서는?</p><div class="opts">
+      <button class="opt">20, 31</button><button class="opt" data-correct>20, 42, 31</button><button class="opt">15, 42, 31</button><button class="opt">20, 42</button>
+    </div><div class="quiz-exp">처음 [0, 7)에서 mid = 3, a[3] = 20 &lt; 31이라 lo = 4. [4, 7)에서 mid = 5, a[5] = 42 ≥ 31이라 hi = 5. [4, 5)에서 mid = 4, a[4] = 31 ≥ 31이라 hi = 4. lo = hi = 4로 끝나므로 20, 42, 31을 읽고 4를 돌려준다. lower_bound는 같은 값을 만나도 멈추지 않고 구간이 빌 때까지 간다. ‘20, 31’은 mid를 잘못 계산한 경우이고, ‘20, 42’에서 멈추면 구간 [4, 5)가 아직 비지 않았다. 15를 먼저 읽으려면 mid를 2로 잡아야 하는데 ⌊(0 + 7) / 2⌋ = 3이다.</div></div>
+    <div class="quiz-q"><p>다음 코드는 어떤 입력에서 끝나지 않는다. 어느 줄이 문제일까?<br><code>lo, hi = 0, len(a)</code> / <code>while lo &lt; hi:</code> / <code>mid = (lo + hi) // 2</code> / <code>if a[mid] &lt; x: lo = mid</code> / <code>else: hi = mid</code></p><div class="opts">
+      <button class="opt">while lo &lt; hi는 lo ≤ hi여야 한다</button><button class="opt">mid는 (lo + hi + 1) // 2여야 한다</button><button class="opt">hi = mid는 hi = mid − 1이어야 한다</button><button class="opt" data-correct>lo = mid는 lo = mid + 1이어야 한다</button>
+    </div><div class="quiz-exp">hi = lo + 1이면 mid = lo이고, a[mid] &lt; x일 때 lo = mid는 아무것도 바꾸지 않는다. a[mid] &lt; x이면 mid도 답이 아니므로 lo = mid + 1로 넘겨야 불변식도 지키고 구간도 준다. lo ≤ hi로 바꾸면 lo = hi일 때 hi = mid가 멈추지 않는 새 무한 루프가 생기고, mid를 올림하면 이번에는 hi = mid 쪽이 멈출 수 있다.</div></div>
+    <div class="quiz-q"><p>정렬된 점수 배열에서 70점 이상 89점 이하인 학생 수를 구하려 한다. 가장 알맞은 식은? (점수는 정수)</p><div class="opts">
+      <button class="opt" data-correct>upper_bound(89) − lower_bound(70)</button><button class="opt">lower_bound(89) − lower_bound(70)</button><button class="opt">upper_bound(89) − upper_bound(70)</button><button class="opt">lower_bound(89) − upper_bound(70) + 1</button>
+    </div><div class="quiz-exp">70 이상인 첫 위치가 lower_bound(70), 89보다 큰 첫 위치가 upper_bound(89)이므로 그 사이 칸이 [70, 89]의 점수다. lower_bound(89)를 쓰면 89점이 빠지고, upper_bound(70)을 쓰면 70점이 빠진다. 정수이므로 lower_bound(90)도 upper_bound(89)와 같다.</div></div>
+    <div class="quiz-q"><p>주문 처리 시간이 [5, 5, 5, 5]이고 기사 2명에게 연속한 묶음을 맡긴다. 답에 대한 이분 탐색으로 T의 범위 [max, sum]에서 처음 묻는 mid와 그 결과는?</p><div class="opts">
+      <button class="opt">mid = 10, 불가능</button><button class="opt" data-correct>mid = 12, 가능(기사 2명)</button><button class="opt">mid = 12, 불가능(기사 3명)</button><button class="opt">mid = 13, 가능(기사 1명)</button>
+    </div><div class="quiz-exp">범위는 [5, 20]이고 mid = ⌊(5 + 20) / 2⌋ = 12다. 12분이면 앞에서부터 5 + 5 = 10을 담고 다음 5는 넘치므로 두 번째 기사에게 간다. 두 번째도 10이라 2명이면 된다. 가능하므로 hi = 12가 되고, 결국 답 10을 찾는다.</div></div>
+    <div class="quiz-q"><p>[0, 1000]에서 실수 범위 이분 탐색으로 폭을 10⁻⁶ 이하로 줄이려면 최소 몇 번 반복해야 할까?</p><div class="opts">
+      <button class="opt">20번</button><button class="opt">27번</button><button class="opt" data-correct>30번</button><button class="opt">1,000번</button>
+    </div><div class="quiz-exp">⌈log₂(1000 ÷ 10⁻⁶)⌉ = ⌈log₂ 10⁹⌉ = ⌈29.9⌉ = 30번이다. 20번은 폭을 약 100만분의 1로만 줄이고, 27번은 폭이 1이었을 때의 값이다. 반복 한 번마다 폭이 절반이 될 뿐 정밀도에 비례해 늘지 않는다.</div></div>
+    <div class="quiz-q"><p>삼분 탐색으로 함수의 최댓값을 찾았는데 엉뚱한 답이 나왔다. 가장 그럴듯한 원인은?</p><div class="opts">
+      <button class="opt">함수가 미분 가능하지 않다</button><button class="opt">구간을 셋이 아니라 둘로 나눴어야 한다</button><button class="opt" data-correct>꼭대기가 아닌 곳에 값이 같은 평평한 구간이 있다</button><button class="opt">반복 횟수가 너무 많았다</button>
+    </div><div class="quiz-exp">삼분 탐색은 f(m₁)과 f(m₂)를 비교해 한쪽을 버린다. 두 점이 평평한 구간에 떨어져 값이 같으면 꼭대기가 있는 쪽을 버릴 수 있다. 미분 가능성은 필요 없고(|x − 3| 같은 뾰족한 단봉 함수도 된다), 반복을 많이 하면 정밀해질 뿐 틀리지는 않는다.</div></div>
+    <div class="quiz-q"><p>보간 탐색이 이분 탐색보다 확실히 나쁜 상황은?</p><div class="opts">
+      <button class="opt">값이 0부터 10⁹ 사이에 고르게 퍼진 1억 개의 정렬된 정수</button><button class="opt" data-correct>2의 거듭제곱처럼 값이 지수적으로 커지는 정렬된 배열</button><button class="opt">원소가 10개뿐인 정렬된 배열</button><button class="opt">찾는 값이 배열에 없는 경우</button>
+    </div><div class="quiz-exp">값이 지수적으로 커지면 a[hi]가 너무 커서 짐작한 위치가 늘 lo 근처에 떨어지고, 한 번에 조금씩만 줄어 O(n)에 가까워진다. 고르게 퍼진 값은 보간 탐색이 가장 잘하는 경우다. 원소 10개는 둘 다 몇 번이면 끝나고, 값이 없는 경우도 x &lt; a[lo]나 x &gt; a[hi]가 되는 순간 바로 멈춘다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const codeHtml = (lines, on) => lines.map((l, i) => `<span class="ln${i === on ? " on" : ""}">${esc(l)}</span>`).join("");
+  const bound = (n) => (n > 0 ? Math.ceil(Math.log2(n + 1)) : 0);
+
+  /* 직접 해보기: 다음 mid 고르기 */
+  {
+    let seed = 1, g = null, right = 0, tries = 0, hint = -1;
+    const nSel = ST.seg("gs-n", () => fresh());
+    const fresh = () => { seed++; g = guessGame(+nSel(), seed); hint = -1; msg("", "남은 후보의 가운데를 눌러 보자."); render(); };
+    const msg = (cls, text) => { const el = $("gs-msg"); el.className = "practice-msg" + (cls ? " " + cls : ""); el.textContent = text; };
+    const render = () => {
+      $("gs-target").innerHTML = `찾는 값 <b class="mono">x = ${g.x}</b> · 후보 <span class="mono">[${g.lo}, ${g.hi})</span> ${g.hi - g.lo}칸`;
+      $("gs-cells").innerHTML = g.a.map((v, i) => {
+        const open = g.open.has(i), cls = ["cell"]; if (i < g.lo || i >= g.hi) cls.push("out");
+        if (g.found === i) cls.push("ok"); else if (g.last === i) cls.push("hot"); if (hint === i) cls.push("hot2");
+        return `<button class="${cls.join(" ")}" data-i="${i}"${g.done ? " disabled" : ""}><span class="addr">${i}</span>${open ? v : "?"}</button>`;
+      }).join("");
+      ST.stat("gs-o1", g.open.size + "<small>칸</small>"); ST.stat("gs-o2", bound(g.a.length) + "<small>칸 이하</small>"); ST.stat("gs-o3", `${right} / ${tries}`);
+    };
+    $("gs-cells").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]"); if (!b || g.done) return;
+      const i = +b.dataset.i, j = judgeMid(g.lo, g.hi, i); tries++; hint = -1;
+      if (j.why === "out") { msg("bad", `${i}번 칸은 이미 후보 [${g.lo}, ${g.hi}) 밖이다. 열어 봐도 새로 알게 되는 것이 없다.`); render(); return; }
+      if (j.ok) right++;
+      const r = guessStep(g, i), head = j.ok ? `좋은 선택: 어느 쪽이 남아도 후보는 많아야 ${j.best}칸이다. ` : `한쪽으로 치우쳤다: 최악이면 ${j.worst}칸이 남는다(가운데라면 ${j.best}칸). `;
+      const tail = r === "found" ? `a[${i}] = ${g.a[i]}, 찾았다! ${g.open.size}칸을 열었다.` : r === "absent" ? `a[${i}] = ${g.a[i]}. 후보가 0칸이 되었으니 x는 배열에 없다. 넣는다면 ${g.lo}번 자리다.` : `a[${i}] = ${g.a[i]} ${g.a[i] < g.x ? "<" : ">"} x이므로 ${g.a[i] < g.x ? "왼쪽" : "오른쪽"}을 버린다.`;
+      msg(j.ok ? "ok" : "bad", head + tail); render();
+    });
+    $("gs-hint").onclick = () => { if (g.done) return; hint = (g.lo + g.hi) >> 1; msg("", `이분 탐색은 mid = ⌊(${g.lo} + ${g.hi}) / 2⌋ = ${hint}번 칸을 연다.`); render(); };
+    $("gs-new").onclick = fresh;
+    fresh();
+  }
+  function guessGame(n, seed) {
+    const r = AL.rng(seed), a = []; let v = 1 + r.int(5);
+    for (let i = 0; i < n; i++) { a.push(v); v += 1 + r.int(6); }
+    let x;
+    if (r() < 0.75) x = a[r.int(n)];
+    else { const gaps = []; for (let i = 0; i < n; i++) { const prev = i ? a[i - 1] : 0; if (a[i] - prev > 1) gaps.push(a[i] - 1); } x = gaps.length ? gaps[r.int(gaps.length)] : a[n - 1] + 2; }
+    return { a, x, lo: 0, hi: n, open: new Set(), found: -1, last: -1, done: false };
+  }
+  function judgeMid(lo, hi, pick) {
+    // 후보 [lo, hi)에서 pick을 열 때 최악으로 남는 칸 수. 가운데(길이가 짝수면 가운데 두 칸)가 최악을 가장 작게 만든다
+    if (pick < lo || pick >= hi) return { ok: false, why: "out", worst: hi - lo, best: Math.floor((hi - lo) / 2) };
+    const worst = Math.max(pick - lo, hi - pick - 1), best = Math.floor((hi - lo) / 2);
+    return { ok: worst === best, why: worst === best ? "mid" : "lopsided", worst, best };
+  }
+  function guessStep(g, i) {
+    g.open.add(i); g.last = i;
+    if (g.a[i] === g.x) { g.found = i; g.done = true; return "found"; }
+    if (g.a[i] < g.x) g.lo = i + 1; else g.hi = i;
+    if (g.lo >= g.hi) { g.done = true; return "absent"; }
+    return "go";
+  }
+
+  /* 한 줄씩 재생기 */
+  {
+    const CODE = {
+      lower: ["lo ← 0, hi ← n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x:", "    lo ← mid + 1", "  else:", "    hi ← mid", "return lo"],
+      upper: ["lo ← 0, hi ← n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] ≤ x:", "    lo ← mid + 1", "  else:", "    hi ← mid", "return lo"],
+      exact: ["lo ← 0, hi ← n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] = x: return mid", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid", "return −1 (없음)"],
+    };
+    let a = [], x = 0, ev = [], view = null, seed = 1;
+    const mode = ST.seg("bs-mode", () => rebuild());
+    const read = () => {
+      a = $("bs-arr").value.split(/[\s,]+/).filter((s) => s !== "").map(Number).filter((v) => isFinite(v)).slice(0, 20).sort((p, q) => p - q);
+      const xv = Number($("bs-x").value); x = isFinite(xv) && $("bs-x").value !== "" ? xv : 0;
+    };
+    const rebuild = () => { read(); ev = bsTrace(a, x, mode()); if (sp) sp.reset(); };
+    const show = (k) => {
+      const e = ev[Math.min(k, ev.length - 1)];
+      $("bs-code").innerHTML = codeHtml(CODE[mode()], e.ln);
+      $("bs-vars").innerHTML = `<span>n = <b>${a.length}</b></span><span>x = <b>${x}</b></span><span>lo = <b>${e.lo}</b></span><span>hi = <b>${e.hi}</b></span><span>mid = <b>${e.mid == null ? "—" : e.mid}</b></span><span>${esc(e.msg)}</span>`;
+      ST.stat("bs-o1", e.probes + "<small>번</small>"); ST.stat("bs-o2", e.res == null ? "—" : String(e.res)); ST.stat("bs-o3", bound(a.length) + "<small>번</small>");
+      if (view) view.redraw();
+    };
+    let sp = null;
+    read(); ev = bsTrace(a, x, mode());
+    view = ST.canvas("#cv-bs", (ctx, w, h) => {
+      const P = ST.palette(), e = ev[Math.min(sp ? sp.k() : 0, ev.length - 1)], n = a.length;
+      if (!n) { ST.text(ctx, "빈 배열: 후보가 처음부터 0칸이다", w / 2, h / 2, { align: "center", color: P.dim }); return; }
+      const pad = 14, cw = Math.min(46, (w - 2 * pad) / n), x0 = (w - cw * n) / 2, y = 54, ch = 38, fs = cw < 26 ? 10 : 13;
+      for (let i = 0; i < n; i++) {
+        const inR = i >= e.lo && i < e.hi, isM = i === e.mid && e.ln >= 2, isRes = e.res != null && e.res === i;
+        ST.box(ctx, x0 + i * cw + 1.5, y, cw - 3, ch, { fill: isRes ? P.ok : isM ? P.accent : P.surface, stroke: inR ? P.c2 : P.border, lw: inR ? 2 : 1, r: 5, text: String(a[i]), mono: true, size: fs, bold: isM || isRes, color: isRes || isM ? P.onAccent : inR ? P.text : P.faint });
+        ST.text(ctx, String(i), x0 + i * cw + cw / 2, y - 10, { align: "center", size: 10, color: P.faint, mono: true });
+      }
+      const mark = (pos, label, col, row) => { const px = x0 + pos * cw; ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px, y - 2); ctx.lineTo(px, y + ch + 10 + row * 16); ctx.stroke(); ST.text(ctx, label, px, y + ch + 20 + row * 16, { align: "center", size: 12, bold: true, color: col, mono: true }); };
+      if (e.lo === e.hi) mark(e.lo, `lo = hi = ${e.lo}`, P.c2, 0); else { mark(e.lo, "lo", P.c2, 0); mark(e.hi, "hi", P.c2, 1); }
+      if (e.mid != null && e.ln >= 2 && e.res == null) ST.text(ctx, "mid", x0 + e.mid * cw + cw / 2, y + ch + 52, { align: "center", size: 12, bold: true, color: P.accent, mono: true });
+      ST.text(ctx, e.res != null && e.ln === CODE[mode()].length - 1 ? `돌려준 값: ${e.res}` : `후보 ${e.hi - e.lo}칸`, pad, 16, { size: 12.5, color: P.dim });
+    }, { height: 150 });
+    sp = ST.stepper("bs-step", { total: () => ev.length - 1, onStep: show, speed: 2 });
+    $("bs-arr").addEventListener("change", rebuild); $("bs-x").addEventListener("change", rebuild);
+    $("bs-rand").onclick = () => { seed++; const r = AL.rng(seed), n = 8 + r.int(9); const arr = AL.sorted(AL.range(n, () => 1 + r.int(30))); $("bs-arr").value = arr.join(", "); $("bs-x").value = arr[r.int(n)] + (r() < 0.3 ? 1 : 0); rebuild(); };
+  }
+  function bsTrace(a, x, mode) {
+    // 반열린 구간 [lo, hi). mode: "lower" | "upper" | "exact". 사건마다 {ln(의사 코드 줄), lo, hi, mid, probes, msg, res}
+    const ev = [], n = a.length; let lo = 0, hi = n, mid = null, probes = 0;
+    const push = (ln, msg, res) => ev.push({ ln, lo, hi, mid, probes, msg, res: res == null ? null : res });
+    push(0, `후보 [0, ${n})`);
+    for (;;) {
+      if (!(lo < hi)) { push(1, `lo = hi = ${lo}, 후보가 비었다`); break; }
+      push(1, `후보 ${hi - lo}칸`);
+      mid = (lo + hi) >> 1; push(2, `mid = ⌊(${lo} + ${hi}) / 2⌋ = ${mid}`);
+      probes++; const v = a[mid];
+      if (mode === "exact") {
+        if (v === x) { push(3, `a[${mid}] = ${v} = x`, mid); return ev; }
+        push(3, `a[${mid}] = ${v} ≠ x`);
+        if (v < x) { lo = mid + 1; push(4, `a[${mid}] = ${v} < x → lo = ${lo}`); } else { hi = mid; push(5, `a[${mid}] = ${v} > x → hi = ${hi}`); }
+      } else {
+        const go = mode === "upper" ? v <= x : v < x;
+        push(3, `a[${mid}] = ${v} ${go ? (mode === "upper" ? "≤" : "<") : mode === "upper" ? ">" : "≥"} x`);
+        if (go) { lo = mid + 1; push(4, `lo = ${lo}`); } else { hi = mid; push(6, `hi = ${hi}`); }
+      }
+    }
+    if (mode === "exact") push(6, "x가 없다", -1); else push(7, `return ${lo}`, lo);
+    return ev;
+  }
+
+  /* 버그 사냥 */
+  {
+    const CODES = {
+      ok: [["lo, hi ← 0, n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid", "return lo"], -1],
+      closed: [["lo, hi ← 0, n − 1", "while lo ≤ hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid − 1", "return lo"], -1],
+      mixed: [["lo, hi ← 0, n", "while lo ≤ hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid", "return lo"], 1],
+      stuck: [["lo, hi ← 0, n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x: lo ← mid", "  else: hi ← mid", "return lo"], 3],
+      off: [["lo, hi ← 0, n − 1", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid", "return lo"], 0],
+      le: [["lo, hi ← 0, n", "while lo < hi:", "  mid ← ⌊(lo + hi) / 2⌋", "  if a[mid] ≤ x: lo ← mid + 1", "  else: hi ← mid", "return lo"], 3],
+      ovf: [["lo, hi ← 0, n", "while lo < hi:", "  mid ← (lo + hi) / 2   (4비트 정수)", "  if a[mid] < x: lo ← mid + 1", "  else: hi ← mid", "return lo"], 2],
+    };
+    const KIND = { ok: "✓", wrong: "✗", loop: "∞", range: "!" };
+    let res = [], sel = 0, view = null, layout = [];
+    const kind = ST.seg("bh-var", () => calc(true));
+    const detail = () => {
+      const c = res[sel]; if (!c) return;
+      const steps = c.log.slice(0, 6).map(([l, h, m]) => `[${l}, ${h}) mid = ${m}`).join(" → ") + (c.log.length > 6 ? " → …" : "");
+      const got = c.verdict === "loop" ? "40바퀴가 넘도록 끝나지 않음" : c.verdict === "range" ? `a[${c.log.length ? c.log[c.log.length - 1][2] : 0}]을 읽으려 함(배열 밖)` : `돌려준 값 ${c.res}`;
+      $("bh-detail").innerHTML = `<div>입력 a = [${c.a.join(", ")}], x = 2 (작은 수 ${c.p}개, 같은 수 ${c.q}개, 큰 수 ${c.n - c.p - c.q}개)</div><div>정답 ${c.want} · ${got} · <b>${c.verdict === "ok" ? "맞음" : "실패"}</b></div><div>${steps || "루프를 한 번도 돌지 않음"}</div>`;
+    };
+    const calc = (pickFirst) => {
+      res = bugHunt(kind(), 6);
+      if (pickFirst) { const f = res.findIndex((c) => c.verdict !== "ok"); sel = f >= 0 ? f : res.length - 1; }
+      const cnt = { wrong: 0, loop: 0, range: 0 }; res.forEach((c) => { if (c.verdict !== "ok") cnt[c.verdict]++; });
+      const fails = cnt.wrong + cnt.loop + cnt.range;
+      ST.stat("bh-o1", `${fails} / ${res.length}`);
+      ST.stat("bh-o2", fails ? [cnt.wrong && `✗ ${cnt.wrong}`, cnt.loop && `∞ ${cnt.loop}`, cnt.range && `! ${cnt.range}`].filter(Boolean).join(" · ") : "없음");
+      $("bh-code").innerHTML = codeHtml(CODES[kind()][0], CODES[kind()][1]);
+      detail(); if (view) view.redraw();
+    };
+    calc(true);
+    view = ST.canvas("#cv-bh", (ctx, w, h) => {
+      const P = ST.palette(), lx = 44, s = Math.max(8, Math.min(22, (w - lx - 10) / 28 - 2)), rowH = s + 10; layout = [];
+      const col = { ok: P.ok, wrong: P.bad, loop: P.warn, range: P.c4 };
+      for (let n = 0; n <= 6; n++) ST.text(ctx, "n=" + n, 6, 16 + n * rowH + s / 2, { size: 11.5, color: P.dim, mono: true });
+      const k = {}; res.forEach((c, i) => {
+        const j = (k[c.n] = (k[c.n] || 0) + 1) - 1, x = lx + j * (s + 2), y = 16 + c.n * rowH;
+        layout.push([x, y, s, i]);
+        ctx.fillStyle = col[c.verdict]; ctx.globalAlpha = c.verdict === "ok" ? 0.45 : 0.9; ST.rrect(ctx, x, y, s, s, 3); ctx.fill(); ctx.globalAlpha = 1;
+        if (i === sel) { ctx.strokeStyle = P.text; ctx.lineWidth = 2; ST.rrect(ctx, x - 1.5, y - 1.5, s + 3, s + 3, 4); ctx.stroke(); }
+        if (s >= 14) ST.text(ctx, KIND[c.verdict], x + s / 2, y + s / 2 + 0.5, { align: "center", size: s * 0.6, bold: true, color: P.onAccent });
+      });
+    }, { height: 16 + 7 * 30 });
+    const at = (x, y) => { const L = layout.find(([lx, ly, s]) => x >= lx - 1 && x <= lx + s + 1 && y >= ly - 4 && y <= ly + s + 4); return L ? L[3] : null; };
+    ST.drag("#cv-bh", { hit: () => null, move() {}, empty: (x, y) => { const i = at(x, y); if (i != null) { sel = i; detail(); view.redraw(); } } });
+    ST.tip("#cv-bh", (x, y) => { const i = at(x, y); if (i == null) return null; const c = res[i]; return `[${c.a.join(", ")}], x = 2<br>정답 ${c.want} · ${c.verdict === "ok" ? "맞음" : c.verdict === "wrong" ? "틀림(" + c.res + ")" : c.verdict === "loop" ? "끝나지 않음" : "배열 밖"}`; });
+  }
+  function variantRun(kind, a, x) {
+    // lower_bound의 여러 구현. → {res, kind: "done" | "loop" | "range", log:[[lo, hi, mid]]}
+    const n = a.length; let lo = 0, hi = n, steps = 0; const log = [];
+    const half = (l, h) => (kind === "ovf" ? ((((l + h) + 8) & 15) - 8) >> 1 : (l + h) >> 1);
+    if (kind === "closed" || kind === "off") hi = n - 1;
+    const cond = () => (kind === "closed" || kind === "mixed" ? lo <= hi : lo < hi);
+    while (cond()) {
+      if (++steps > 40) return { res: null, kind: "loop", log };
+      const mid = half(lo, hi); log.push([lo, hi, mid]);
+      if (!(mid >= 0 && mid < n)) return { res: null, kind: "range", log };
+      const v = a[mid], right = kind === "le" ? v <= x : v < x;
+      if (right) lo = kind === "stuck" ? mid : mid + 1;
+      else hi = kind === "closed" ? mid - 1 : mid;
+    }
+    return { res: lo, kind: "done", log };
+  }
+  function patternCases(maxN) {
+    // 길이 0..maxN의 정렬 배열을 (x보다 작은 수 p개, 같은 수 q개, 큰 수 r개)로 모두 늘어놓는다. 값은 1, 2, 3이고 x = 2
+    const out = [];
+    for (let n = 0; n <= maxN; n++) for (let p = 0; p <= n; p++) for (let q = 0; q <= n - p; q++) out.push({ n, p, q, a: [].concat(Array(p).fill(1), Array(q).fill(2), Array(n - p - q).fill(3)), x: 2 });
+    return out;
+  }
+  function bugHunt(kind, maxN) {
+    return patternCases(maxN).map((c) => { const r = variantRun(kind, c.a, c.x); return Object.assign({}, c, r, { want: c.p, verdict: r.kind === "done" ? (r.res === c.p ? "ok" : "wrong") : r.kind }); });
+  }
+
+  /* 구간 개수 세기 */
+  {
+    let seed = 1, a = orderTimes(80, 1), view = null;
+    const hm = (m) => { const t = 660 + m; return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+    const draw = () => view && view.redraw();
+    const L = ST.range("ct-l", hm, draw), R = ST.range("ct-r", hm, draw);
+    view = ST.canvas("#cv-ct", (ctx, w, h) => {
+      const P = ST.palette(), c = countRange(a, L(), R()), x0 = 30, x1 = w - 16, X = (m) => x0 + ((x1 - x0) * m) / 180, small = w < 480;
+      const base = 150, dot = small ? 4 : 5.5, stack = {};
+      ctx.fillStyle = P.c2; ctx.globalAlpha = 0.08; ctx.fillRect(X(Math.min(L(), R() + 1)), 14, Math.max(0, X(R() + 1) - X(L())), base - 10); ctx.globalAlpha = 1;
+      a.forEach((m, i) => { const k = (stack[m] = (stack[m] || 0) + 1) - 1, inside = i >= c.lo && i < c.hi; ctx.fillStyle = inside ? P.c2 : P.faint; ctx.beginPath(); ctx.arc(X(m + 0.5), base - dot - k * (2 * dot + 1), dot, 0, 7); ctx.fill(); });
+      ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(x0, base); ctx.lineTo(x1, base); ctx.stroke();
+      for (let m = 0; m <= 180; m += small ? 60 : 30) ST.text(ctx, hm(m), X(m), base + 12, { align: "center", size: 10.5, color: P.dim, mono: true });
+      [[L(), P.accent, "L"], [R() + 1, P.accent2, "R"]].forEach(([m, col, t]) => { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(m), 18); ctx.lineTo(X(m), base); ctx.stroke(); ST.text(ctx, t, X(m) + (t === "L" ? 4 : -4), 22, { align: t === "L" ? "left" : "right", size: 12, bold: true, color: col }); });
+      // 정렬된 배열 띠
+      const n = a.length, cw = (x1 - x0) / n, y = base + 44;
+      ST.text(ctx, "정렬된 배열(위치 0~" + (n - 1) + ")", x0, y - 10, { size: 11.5, color: P.dim });
+      for (let i = 0; i < n; i++) { ctx.fillStyle = i >= c.lo && i < c.hi ? P.c2 : P.surface; ctx.fillRect(x0 + i * cw + 0.5, y, Math.max(1, cw - 1), 22); }
+      ctx.strokeStyle = P.border; ctx.strokeRect(x0, y, x1 - x0, 22);
+      [[c.lo, P.accent, "lower " + c.lo, "left"], [c.hi, P.accent2, "upper " + c.hi, "right"]].forEach(([i, col, t, al], k) => { const px = x0 + i * cw; ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(px, y - 4); ctx.lineTo(px, y + 30 + k * 14); ctx.stroke(); ST.text(ctx, t, px + (al === "left" ? 4 : -4), y + 36 + k * 14, { align: al, size: 11.5, bold: true, color: col, mono: true }); });
+      ST.stat("ct-o1", c.count + "<small>건</small>"); ST.stat("ct-o2", String(c.lo)); ST.stat("ct-o3", String(c.hi)); ST.stat("ct-o4", `${c.probes}<small>번 (${n}번)</small>`);
+    }, { height: 270 });
+    $("ct-go").onclick = () => { seed++; a = orderTimes(80, seed); draw(); };
+  }
+  function orderTimes(n, seed) {
+    // 11:00부터 180분 동안의 주문 시각(분, 정수). 12:30 근처에 몰린다
+    const r = AL.rng(seed);
+    return AL.sorted(AL.range(n, () => { let m; do m = Math.round(r.n(90, 35)); while (m < 0 || m > 179); return m; }));
+  }
+  function countRange(a, L, R) {
+    const lo = AL.lowerBound(a, L), hi = AL.lowerBound(a, R, true);
+    return { lo: lo.idx, hi: hi.idx, count: Math.max(0, hi.idx - lo.idx), probes: lo.steps.length + hi.steps.length };
+  }
+
+  /* 배달 기사 배정 */
+  {
+    const BOOK = [7, 2, 5, 10, 8, 3, 6, 4, 9, 1];
+    let a = BOOK.slice(), seed = 1, run = null, sp = null, view = null, rdChart = null, probes = new Map(), probeT = null;
+    const k = ST.range("rd-k", (v) => v + "명", () => re());
+    const re = () => { run = minMaxLoad(a, k()); ev = events(); probes = new Map(); probeT = null; sp.reset(); readout(); };
+    const events = () => { const ev = [{ ln: 0, lo: run.lo0, hi: run.hi0 }]; run.steps.forEach((s) => { ev.push({ ln: 2, lo: s.lo, hi: s.hi, mid: s.mid }); ev.push({ ln: 3, lo: s.lo, hi: s.hi, mid: s.mid, need: s.need }); ev.push({ ln: s.ok ? 4 : 6, lo: s.ok ? s.lo : s.mid + 1, hi: s.ok ? s.mid : s.hi, mid: s.mid, need: s.need }); }); ev.push({ ln: 7, lo: run.best, hi: run.best, res: run.best }); return ev; };
+    let ev = [];
+    const readout = () => {
+      ST.stat("rd-o1", run.best + "<small>분</small>"); ST.stat("rd-o2", run.steps.length + "<small>번</small>");
+      const done = probes.has(run.best) && (run.best === run.lo0 || probes.has(run.best - 1));
+      ST.stat("rd-o3", probes.size ? probes.size + "<small>번" + (done ? " · 경계 찾음" : "") + "</small>" : "—");
+    };
+    const cur = () => ev[Math.min(sp ? sp.k() : 0, ev.length - 1)];
+    const viewT = () => (probeT != null ? probeT : cur().mid != null ? cur().mid : cur().res != null ? cur().res : run.hi0);
+    run = minMaxLoad(a, k()); ev = events();
+    view = ST.canvas("#cv-rd", (ctx, w, h) => {
+      const P = ST.palette(), e = cur(), T = viewT(), grp = splitGreedy(a, T), n = a.length, cols = [P.c1, P.c2, P.c3, P.c4, P.c5];
+      const bx0 = 40, bx1 = w - 12, bw = (bx1 - bx0) / n, top = 26, bh = 96, Yb = (v) => top + bh - (v / 20) * bh;
+      ST.text(ctx, `T = ${T}분일 때 앞에서부터 담기: 기사 ${grp.length}명${grp.length <= k() ? " (가능)" : " (불가능)"}`, 8, 12, { size: 12.5, bold: true, color: grp.length <= k() ? P.ok : P.bad });
+      let idx = 0; grp.forEach((g, gi) => { const s = g.reduce((p, q) => p + q, 0); const xa = bx0 + idx * bw; g.forEach((v, j) => { ctx.fillStyle = cols[gi % 5]; ctx.globalAlpha = gi < k() ? 0.9 : 0.35; ctx.fillRect(bx0 + (idx + j) * bw + 2, Yb(v), bw - 4, top + bh - Yb(v)); ctx.globalAlpha = 1; if (bw > 18) ST.text(ctx, String(v), bx0 + (idx + j) * bw + bw / 2, Yb(v) - 7, { align: "center", size: 10.5, color: P.dim, mono: true }); }); ST.text(ctx, `합 ${s}`, xa + (g.length * bw) / 2, top + bh + 12, { align: "center", size: 10.5, color: cols[gi % 5], bold: true }); idx += g.length; });
+      ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(bx0, top + bh); ctx.lineTo(bx1, top + bh); ctx.stroke();
+      // 아래: 필요한 기사 수 그래프
+      const t0 = run.lo0, t1 = run.hi0, ymax = Math.max(k() + 1, ridersNeeded(a, t0)) + 1;
+      const box = { x: 58, y: top + bh + 38, w: w - 76, h: h - (top + bh + 38) - 46 };
+      const data = []; for (let t = t0; t <= t1; t++) { const v = ridersNeeded(a, t); data.push([t, v]); data.push([t + 1, v]); }
+      const chart = ST.chart(ctx, box, { x: [t0, t1 + 1], y: [0, ymax], xLabel: "최대 시간 T(분) · 눌러서 물어보기", yLabel: "기사 수", yTicks: AL.range(ymax + 1).filter((v) => ymax <= 8 || v % 2 === 0), bands: [{ x0: e.lo, x1: e.hi + 1, color: "color-mix(in srgb, " + P.c2 + " 16%, transparent)" }], series: [{ data, color: P.c1, width: 2.2 }], hlines: [{ y: k(), color: P.accent, label: "k = " + k() }], vlines: [{ x: T + 0.5, color: P.text, dash: [2, 3] }], points: [...probes.entries()].map(([t, v]) => ({ x: t + 0.5, y: Math.min(v, ymax), color: v <= k() ? P.ok : P.bad, r: 4 })) });
+      rdChart = chart;
+      $("rd-vars").innerHTML = `<span>k = <b>${k()}</b></span><span>lo = <b>${e.lo}</b></span><span>hi = <b>${e.hi}</b></span><span>mid = <b>${e.mid == null ? "—" : e.mid}</b></span><span>필요한_기사(mid) = <b>${e.need == null ? "—" : e.need}</b></span>`;
+    }, { aspect: 0.62, minHeight: 330, maxHeight: 420 });
+    sp = ST.stepper("rd-step", { total: () => ev.length - 1, onStep: (kk) => { probeT = null; const e = ev[kk]; $("rd-code").querySelectorAll(".ln").forEach((el, i) => el.classList.toggle("on", i === e.ln)); view.redraw(); }, speed: 2 });
+    ST.drag("#cv-rd", {
+      hit: (x, y) => { const n = a.length, bx0 = 40, bw = (view.w - 52) / n; if (y < 20 || y > 126) return null; const i = Math.floor((x - bx0) / bw); return i >= 0 && i < n ? i : null; },
+      move: (i, x, y) => { const v = Math.round(ST.clamp(((122 - y) / 96) * 20, 1, 20)); if (v !== a[i]) { a[i] = v; re(); } },
+      empty: (x, y) => { const c = rdChart; if (!c || y < c.box.y || y > c.box.y + c.box.h + 20) return; const t = Math.floor(ST.clamp(ST.map(x, c.box.x, c.box.x + c.box.w, run.lo0, run.hi0 + 1), run.lo0, run.hi0)); probes.set(t, ridersNeeded(a, t)); probeT = t; readout(); view.redraw(); },
+    });
+    $("rd-book").onclick = () => { a = BOOK.slice(); k.set(3); re(); };
+    $("rd-go").onclick = () => { seed++; const r = AL.rng(seed); a = AL.range(8 + r.int(7), () => 1 + r.int(20)); re(); };
+    readout();
+  }
+  function ridersNeeded(a, T) {
+    // 앞에서부터 담다가 T를 넘기려 하면 다음 기사에게. T보다 긴 주문이 있으면 Infinity
+    let need = a.length ? 1 : 0, cur = 0;
+    for (const v of a) { if (v > T) return Infinity; if (cur + v > T) { need++; cur = v; } else cur += v; }
+    return need;
+  }
+  function splitGreedy(a, T) {
+    const out = [[]]; let cur = 0;
+    for (const v of a) { if (cur + v > T && out[out.length - 1].length) { out.push([]); cur = 0; } out[out.length - 1].push(v); cur += v; }
+    return out;
+  }
+  function minMaxLoad(a, k) {
+    // 답 T의 범위 [max, sum]에서 ‘필요한 기사 수 ≤ k’가 처음 참인 T
+    const lo0 = Math.max(0, ...a), hi0 = a.reduce((s, v) => s + v, 0); let lo = lo0, hi = hi0; const steps = [];
+    while (lo < hi) { const mid = Math.floor((lo + hi) / 2), need = ridersNeeded(a, mid); steps.push({ lo, hi, mid, need, ok: need <= k }); if (need <= k) hi = mid; else lo = mid + 1; }
+    return { best: lo, steps, lo0, hi0 };
+  }
+
+  /* 실수 범위와 삼분 탐색 */
+  {
+    const CODE = {
+      sqrt: ["lo ← 0, hi ← max(1, x)", "while hi − lo > ε:", "  mid ← (lo + hi) / 2", "  if mid × mid < x:", "    lo ← mid", "  else:", "    hi ← mid", "return (lo + hi) / 2"],
+      tern: ["lo ← 0, hi ← 10", "while hi − lo > ε:", "  m₁ ← lo + (hi − lo) / 3; m₂ ← hi − (hi − lo) / 3", "  if f(m₁) < f(m₂):", "    lo ← m₁", "  else:", "    hi ← m₂", "return (lo + hi) / 2"],
+    };
+    let tr = null, view = null, sp = null;
+    const mode = ST.seg("rl-mode", () => rebuild()), eps = ST.seg("rl-eps", () => rebuild()), xr = ST.range("rl-x", (v) => String(v), () => { if (mode() === "sqrt") rebuild(); });
+    const rebuild = () => { tr = mode() === "sqrt" ? bisectSqrt(xr(), +eps()) : ternaryMax(mode(), 0, 10, +eps()); if (sp) sp.reset(); };
+    const fn = (m) => (m === "flat" ? flatF : humpF);
+    tr = bisectSqrt(xr(), +eps());
+    view = ST.canvas("#cv-rl", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, s = tr.steps[k], m = mode(), H1 = h * 0.56;
+      const lo0 = tr.lo0, hi0 = tr.hi0, f = m === "sqrt" ? (t) => t * t - xr() : fn(m);
+      const ys = AL.linspace(lo0, hi0, 120).map(f), ymin = Math.min(0, ...ys), ymax = Math.max(...ys) * 1.08 || 1;
+      const ch = ST.chart(ctx, { x: 52, y: 14, w: w - 66, h: H1 - 58 }, { x: [lo0, hi0], y: [ymin, ymax], xLabel: m === "sqrt" ? "m (m² − x의 부호가 바뀌는 곳이 √x)" : "p", yFmt: (v) => ST.fmt(v, 2), bands: [{ x0: s.lo, x1: s.hi, color: "color-mix(in srgb, " + P.c2 + " 22%, transparent)" }], series: [{ data: AL.linspace(lo0, hi0, 160).map((t) => [t, f(t)]), color: P.c1, width: 2.2 }], hlines: m === "sqrt" ? [{ y: 0, color: P.axis, dash: [] }] : [], points: (s.pts || []).map((t) => ({ x: t, y: f(t), color: P.accent, r: 5 })) });
+      const nIt = tr.steps.length - 1, wmin = Math.min(...tr.steps.map((q) => q.hi - q.lo).filter((v) => v > 0), 1e-12);
+      const lowY = Math.pow(10, Math.floor(Math.log10(Math.min(wmin, +eps())))), highY = Math.pow(10, Math.ceil(Math.log10(hi0 - lo0)));
+      ST.chart(ctx, { x: 52, y: H1 + 6, w: w - 66, h: h - H1 - 52 }, { x: [0, Math.max(1, nIt)], y: [lowY, highY], logY: true, xLabel: "반복 횟수", yLabel: "폭(로그)", yTicks: AL.range(40).map((i) => highY / Math.pow(1000, i)).filter((v) => v >= lowY * 0.999), yFmt: (v) => "1e" + Math.round(Math.log10(v)), series: [{ data: tr.steps.slice(0, k + 1).map((q, i) => [i, Math.max(q.hi - q.lo, lowY)]), color: P.c2, width: 2.2 }], hlines: [{ y: +eps(), color: P.accent, label: "ε" }], points: [{ x: k, y: Math.max(s.hi - s.lo, lowY), color: P.c2, r: 4 }] });
+      $("rl-code").innerHTML = codeHtml(CODE[m === "sqrt" ? "sqrt" : "tern"], s.ln);
+      const est = (s.lo + s.hi) / 2, truth = m === "sqrt" ? Math.sqrt(xr()) : m === "tern" ? 3 : 8.5;
+      $("rl-vars").innerHTML = `<span>반복 <b>${k}</b></span><span>lo = <b>${ST.fmt(s.lo, 10)}</b></span><span>hi = <b>${ST.fmt(s.hi, 10)}</b></span><span>폭 = <b>${ST.fmt(s.hi - s.lo, 3)}</b></span>${m === "sqrt" ? "" : `<span>f 평가 <b>${2 * k}</b>번</span>`}`;
+      ST.stat("rl-o1", tr.need + "<small>번</small>"); ST.stat("rl-o2", ST.fmt(est, 10)); ST.stat("rl-o3", ST.fmt(Math.abs(est - truth), 3));
+    }, { aspect: 0.8, minHeight: 380, maxHeight: 460 });
+    sp = ST.stepper("rl-step", { total: () => tr.steps.length - 1, onStep: () => view.redraw(), speed: 4 });
+  }
+  function bisectSqrt(x, eps) {
+    // [0, max(1, x)]에서 m² < x인지로 반씩 줄인다. steps[k] = k번 반복한 뒤의 구간. need = ⌈log₂(W / ε)⌉
+    let lo = 0, hi = Math.max(1, x); const lo0 = lo, hi0 = hi, steps = [{ lo, hi, ln: 0, pts: [] }];
+    while (hi - lo > eps && steps.length <= 200) { const mid = (lo + hi) / 2; if (mid === lo || mid === hi) break; if (mid * mid < x) { lo = mid; steps.push({ lo, hi, ln: 4, pts: [mid] }); } else { hi = mid; steps.push({ lo, hi, ln: 6, pts: [mid] }); } }
+    steps[steps.length - 1] = Object.assign({}, steps[steps.length - 1], { ln: 7 });
+    return { steps, lo0, hi0, need: Math.max(0, Math.ceil(Math.log2((hi0 - lo0) / eps))) };
+  }
+  function humpF(p) { return p * Math.exp(-p / 3); }
+  function flatF(p) { return p < 7 ? 1 : 1 + 3 * Math.sin((Math.PI * (p - 7)) / 3); }
+  function ternaryMax(kind, a, b, eps) {
+    // kind "tern"이면 humpF, "flat"이면 flatF. f(m₁) < f(m₂)이면 왼쪽 1/3을, 아니면 오른쪽 1/3을 버린다
+    const f = kind === "flat" ? flatF : humpF; let lo = a, hi = b; const steps = [{ lo, hi, ln: 0, pts: [] }];
+    while (hi - lo > eps && steps.length <= 200) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (f(m1) < f(m2)) { lo = m1; steps.push({ lo, hi, ln: 4, pts: [m1, m2] }); } else { hi = m2; steps.push({ lo, hi, ln: 6, pts: [m1, m2] }); } }
+    steps[steps.length - 1] = Object.assign({}, steps[steps.length - 1], { ln: 7 });
+    return { steps, lo0: a, hi0: b, need: Math.max(0, Math.ceil(Math.log((b - a) / eps) / Math.log(1.5))) };
+  }
+
+  /* 보간 탐색 */
+  {
+    const NS = [10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000, 300000, 1000000];
+    let seed = 1, curve = null, view = null; const cache = {};
+    const calc = () => { const key = dist() + pos() + seed; curve = cache[key] || (cache[key] = probeCurve(NS, dist(), pos(), seed)); if (view) view.redraw(); };
+    const dist = ST.seg("ip-dist", calc), pos = ST.seg("ip-pos", calc), ni = ST.range("ip-n", (i) => ST.num(NS[i]), () => view && view.redraw());
+    calc();
+    view = ST.canvas("#cv-ip", (ctx, w, h) => {
+      const P = ST.palette(), i = ni(), top = Math.max(100, ...curve.map((c) => Math.max(c.bin, c.interp, c.exp)));
+      const yTop = Math.pow(10, Math.ceil(Math.log10(top))), xt = w < 480 ? [10, 1000, 1e5] : [10, 100, 1000, 1e4, 1e5, 1e6];
+      ST.chart(ctx, null, { x: [10, 1e6], y: [1, yTop], logX: true, logY: true, xTicks: xt, xFmt: (v) => ST.kn(v), yFmt: (v) => ST.kn(v), xLabel: "배열 길이 n(로그)", yLabel: "평균 읽은 칸 수(로그)",
+        series: [{ data: NS.map((n) => [n, Math.log2(n)]), color: P.faint, dash: [5, 4], width: 1.5 }, { data: NS.map((n) => [n, Math.max(1, Math.log2(Math.log2(n)))]), color: P.faint, dash: [2, 3], width: 1.5 },
+          { data: curve.map((c) => [c.n, c.bin]), color: P.c1, width: 2.4 }, { data: curve.map((c) => [c.n, Math.max(1, c.interp)]), color: P.c2, width: 2.4 }, { data: curve.map((c) => [c.n, c.exp]), color: P.c3, width: 2.4 }],
+        vlines: [{ x: NS[i], color: P.dim }], points: [{ x: NS[i], y: curve[i].bin, color: P.c1, r: 4.5 }, { x: NS[i], y: Math.max(1, curve[i].interp), color: P.c2, r: 4.5 }, { x: NS[i], y: curve[i].exp, color: P.c3, r: 4.5 }] });
+      const c = curve[i], f = (v) => ST.num(v, v < 100 ? 1 : 0) + "<small>번</small>";
+      ST.stat("ip-o1", f(c.bin)); ST.stat("ip-o2", f(c.interp)); ST.stat("ip-o3", f(c.exp));
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 420 });
+    $("ip-go").onclick = () => { seed++; calc(); };
+  }
+  function distArray(n, kind, seed) {
+    // 균등 분포의 순서 통계량(지수 간격의 누적합)을 만들고 kind에 따라 단조 변환한다: "unif" u, "skew" u², "exp" e^(30u)
+    const r = AL.rng(seed), a = new Float64Array(n); let s = 0;
+    for (let i = 0; i < n; i++) { s += -Math.log(1 - r()); a[i] = s; }
+    const tot = s - Math.log(1 - r());
+    for (let i = 0; i < n; i++) { const u = a[i] / tot; a[i] = kind === "skew" ? u * u : kind === "exp" ? Math.exp(30 * u) : u; }
+    return a;
+  }
+  function binProbes(a, x) {
+    let lo = 0, hi = a.length, k = 0;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; k++; if (a[mid] === x) return [mid, k]; if (a[mid] < x) lo = mid + 1; else hi = mid; }
+    return [-1, k];
+  }
+  function interpProbes(a, x) {
+    let lo = 0, hi = a.length - 1, k = 0;
+    while (lo <= hi && x >= a[lo] && x <= a[hi]) {
+      const pos = a[hi] === a[lo] ? lo : lo + Math.floor(((x - a[lo]) / (a[hi] - a[lo])) * (hi - lo));
+      k++;
+      if (a[pos] === x) return [pos, k];
+      if (a[pos] < x) lo = pos + 1; else hi = pos - 1;
+    }
+    return [-1, k];
+  }
+  function expProbes(a, x) {
+    // 위치 0, 1, 2, 4, 8, …을 읽다가 x 이상인 값을 만나면 [b/2 + 1, b)에서 이분 탐색. 읽은 칸 수를 센다
+    const n = a.length; if (!n) return [-1, 0];
+    let k = 1, b = 1; if (a[0] === x) return [0, 1];
+    while (b < n) { k++; if (a[b] >= x) break; b *= 2; }
+    if (b < n && a[b] === x) return [b, k];
+    let lo = (b >> 1) + 1, hi = Math.min(b, n);
+    while (lo < hi) { const mid = (lo + hi) >>> 1; k++; if (a[mid] === x) return [mid, k]; if (a[mid] < x) lo = mid + 1; else hi = mid; }
+    return [-1, k];
+  }
+  function probeCurve(ns, kind, where, seed) {
+    // n마다 배열에 있는 값을 골라(n ≥ 10만이면 40번, 아니면 300번) 세 방법이 a[i]를 읽은 평균
+    return ns.map((n) => {
+      const a = distArray(n, kind, seed + n), r = AL.rng(seed * 7 + n), T = n >= 100000 ? 40 : 300, span = where === "front" ? Math.min(n, 100) : n;
+      let b = 0, ip = 0, e = 0;
+      for (let t = 0; t < T; t++) { const x = a[r.int(span)]; b += binProbes(a, x)[1]; ip += interpProbes(a, x)[1]; e += expProbes(a, x)[1]; }
+      return { n, bin: b / T, interp: ip / T, exp: e / T };
+    });
+  }
+})();
+</script>
+</body>
+</html>

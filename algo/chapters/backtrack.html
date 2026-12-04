@@ -1,0 +1,956 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>백트래킹과 가지치기 · AlgoBook</title>
+<meta name="description" content="상태 공간 트리를 깊이 우선으로 돌며 안 될 가지를 일찍 자르는 백트래킹을 N-퀸, 부분집합의 합, 순열·조합 생성, 스도쿠로 한 단계씩 따라가고, 분기 한정법으로 0/1 배낭을 푼다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .bt-pad { display: flex; flex-wrap: wrap; gap: 6px; }
+  .bt-pad .btn { min-width: 40px; padding: 6px 10px; font-family: var(--mono); }
+  #gn-out { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px; border-top: 1px solid var(--border); max-height: 120px; overflow-y: auto; }
+  #gn-out .cell { min-width: 44px; }
+  .ctrl input.bt-num { max-width: 120px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="backtrack">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 20</div>
+    <h1>백트래킹과 가지치기</h1>
+    <p class="lead">체스판 8×8에 퀸 8개를 서로 공격하지 않게 놓는 방법을 모두 찾아 보자. 64칸에서 8칸을 고르는 방법은 4,426,165,368가지다. 한 행에 하나씩만 놓는다고 정해도 8⁸ = 16,777,216가지가 남는다. 그런데 퀸을 하나 놓을 때마다 앞의 퀸과 부딪히는지 보고, 부딪히면 바로 물러나서 다른 칸을 시도하면 판의 상태를 2,057개만 거치고 92개의 해를 모두 찾는다. 모든 가능성을 따지되, 안 될 것이 확실한 쪽으로는 처음부터 들어가지 않는 것. 이것이 <b>백트래킹</b>이다. 이 장에서는 그 틀을 세우고, 가지를 얼마나 잘 자르느냐에 따라 일의 양이 몇 자릿수씩 달라지는 것을 숫자로 확인한다.</p>
+    <ul class="objectives">
+      <li>문제를 상태 공간 트리로 바꾸고 백트래킹의 틀(선택·탐색·되돌리기)로 코드를 짠다.</li>
+      <li>N-퀸에서 열과 두 방향 대각선을 표시 배열로 검사하고, 탐색한 노드 수를 센다.</li>
+      <li>부분집합의 합에서 정렬과 남은 합 상한으로 가지를 자르고, 그 가지치기가 안전한 이유를 말한다.</li>
+      <li>순열·조합·부분집합을 생성하는 트리를 그리고 출력 수와 노드 수를 계산한다.</li>
+      <li>스도쿠에서 후보가 가장 적은 칸부터 고르기와 제약 전파가 시도 수를 줄이는 원리를 설명한다.</li>
+      <li>분기 한정법으로 0/1 배낭을 풀고, 분할 가능 배낭의 값을 상한으로 쓰는 이유를 안다.</li>
+    </ul>
+  </header>
+
+  <section id="space">
+    <h2>모든 경우를 따지는 나무</h2>
+    <p>답을 한 번에 계산하는 공식이 없을 때 마지막으로 기댈 곳은 모든 후보를 차례로 만들어 보는 것이다. 후보는 대개 작은 선택을 여러 번 해서 만들어진다. N-퀸이라면 “0행의 퀸을 몇 열에 놓나, 1행은, 2행은…”이고, 부분집합의 합이라면 “첫 수를 넣나 빼나, 둘째 수는…”이다. 선택을 몇 개까지 했는지를 깊이로, 지금까지의 선택을 노드로 그리면 트리가 된다. 이것을 <span class="term">상태 공간 트리</span><span class="en">(state-space tree)</span>라고 한다. 루트는 아무것도 정하지 않은 상태이고, 깊이 k의 노드는 선택을 k개 한 <span class="term">부분해</span><span class="en">(partial solution)</span>, 잎은 선택을 모두 마친 완전한 후보다.</p>
+    <p>모든 잎을 만들어 검사하는 것이 전수 탐색이다. <span class="term">백트래킹</span><span class="en">(backtracking)</span>은 같은 트리를 깊이 우선으로 돌되, 어떤 노드에서 “이 부분해를 어떻게 이어도 답이 될 수 없다”는 것을 알게 되면 그 아래로 내려가지 않고 바로 부모로 돌아간다. 이렇게 서브트리 전체를 건너뛰는 것을 <span class="term">가지치기</span><span class="en">(pruning)</span>라고 하고, 아직 답이 될 가능성이 남은 노드를 <span class="term">유망한 노드</span><span class="en">(promising node)</span>라고 한다. 깊이 우선 탐색은 <a href="graph.html">12장</a>에서 그래프에 썼던 바로 그 순서다. 다른 점은 트리를 미리 만들어 두지 않고, 내려가면서 만들고 올라오면서 지운다는 것이다. 그래서 메모리는 트리의 크기가 아니라 깊이만큼만 든다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 320" style="min-width:600px" role="img" aria-label="4-퀸 문제의 상태 공간 트리. 충돌하지 않는 부분해 17개만 그렸고 해는 1302와 2031 두 개다">
+<text x="16" y="39" class="t-dim">시작</text><text x="16" y="101" class="t-dim">1행</text><text x="16" y="163" class="t-dim">2행</text><text x="16" y="225" class="t-dim">3행</text><text x="16" y="287" class="t-dim">4행</text><line x1="430.0" y1="48" x2="206.0" y2="82" class="s-line"/><line x1="430.0" y1="48" x2="374.0" y2="82" class="s-line"/><line x1="430.0" y1="48" x2="486.0" y2="82" class="s-line"/><line x1="430.0" y1="48" x2="654.0" y2="82" class="s-line"/><line x1="206.0" y1="110" x2="150.0" y2="144" class="s-line"/><line x1="206.0" y1="110" x2="262.0" y2="144" class="s-line"/><line x1="262.0" y1="172" x2="262.0" y2="206" class="s-line"/><line x1="374.0" y1="110" x2="374.0" y2="144" class="s-line"/><line x1="374.0" y1="172" x2="374.0" y2="206" class="s-line"/><line x1="374.0" y1="234" x2="374.0" y2="268" class="s-line"/><line x1="486.0" y1="110" x2="486.0" y2="144" class="s-line"/><line x1="486.0" y1="172" x2="486.0" y2="206" class="s-line"/><line x1="486.0" y1="234" x2="486.0" y2="268" class="s-line"/><line x1="654.0" y1="110" x2="598.0" y2="144" class="s-line"/><line x1="654.0" y1="110" x2="710.0" y2="144" class="s-line"/><line x1="598.0" y1="172" x2="598.0" y2="206" class="s-line"/><circle cx="430.0" cy="34" r="14" class="f-surface s-line"/><text x="430" y="38.5" class="t-mono" text-anchor="middle" style="font-weight:700">·</text><circle cx="206.0" cy="96" r="14" class="f-surface s-line"/><text x="206" y="100.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><circle cx="150.0" cy="158" r="14" class="f-bad-soft s-line"/><text x="150" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">2</text><text x="150" y="189" class="t-dim" text-anchor="middle" style="font-size:11px">막힘</text><circle cx="262.0" cy="158" r="14" class="f-surface s-line"/><text x="262" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><circle cx="262.0" cy="220" r="14" class="f-bad-soft s-line"/><text x="262" y="224.5" class="t-mono" text-anchor="middle" style="font-weight:700">1</text><text x="262" y="251" class="t-dim" text-anchor="middle" style="font-size:11px">막힘</text><circle cx="374.0" cy="96" r="14" class="f-surface s-line"/><text x="374" y="100.5" class="t-mono" text-anchor="middle" style="font-weight:700">1</text><circle cx="374.0" cy="158" r="14" class="f-surface s-line"/><text x="374" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><circle cx="374.0" cy="220" r="14" class="f-surface s-line"/><text x="374" y="224.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><circle cx="374.0" cy="282" r="14" class="f-ok-soft s-line"/><text x="374" y="286.5" class="t-mono" text-anchor="middle" style="font-weight:700">2</text><text x="374" y="313" class="t" text-anchor="middle" style="font-size:12px;font-weight:700">해 1302</text><circle cx="486.0" cy="96" r="14" class="f-surface s-line"/><text x="486" y="100.5" class="t-mono" text-anchor="middle" style="font-weight:700">2</text><circle cx="486.0" cy="158" r="14" class="f-surface s-line"/><text x="486" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><circle cx="486.0" cy="220" r="14" class="f-surface s-line"/><text x="486" y="224.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><circle cx="486.0" cy="282" r="14" class="f-ok-soft s-line"/><text x="486" y="286.5" class="t-mono" text-anchor="middle" style="font-weight:700">1</text><text x="486" y="313" class="t" text-anchor="middle" style="font-size:12px;font-weight:700">해 2031</text><circle cx="654.0" cy="96" r="14" class="f-surface s-line"/><text x="654" y="100.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><circle cx="598.0" cy="158" r="14" class="f-surface s-line"/><text x="598" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><circle cx="598.0" cy="220" r="14" class="f-bad-soft s-line"/><text x="598" y="224.5" class="t-mono" text-anchor="middle" style="font-weight:700">2</text><text x="598" y="251" class="t-dim" text-anchor="middle" style="font-size:11px">막힘</text><circle cx="710.0" cy="158" r="14" class="f-bad-soft s-line"/><text x="710" y="162.5" class="t-mono" text-anchor="middle" style="font-weight:700">1</text><text x="710" y="189" class="t-dim" text-anchor="middle" style="font-size:11px">막힘</text>
+      </svg></div>
+      <figcaption><b>그림 20-1.</b> 4-퀸의 상태 공간 트리에서 백트래킹이 실제로 방문하는 노드. 노드의 숫자는 그 행의 퀸을 놓은 열(0부터)이다. 한 행에 하나씩 놓는 전체 트리에는 노드가 1 + 4 + 16 + 64 + 256 = 341개 있지만, 충돌을 바로 검사하면 루트를 포함해 17개만 방문한다. 붉은 노드는 다음 행에 놓을 칸이 없어 되돌아가는 곳이다.</figcaption>
+    </figure>
+    <p>거의 모든 백트래킹 코드는 같은 모양이다. 지금 부분해에서 할 수 있는 선택을 하나씩 해 보고(<b>선택</b>), 그 상태로 재귀 호출하고(<b>탐색</b>), 돌아오면 선택을 취소한다(<b>되돌리기</b>). 되돌리기가 있어서 상태를 복사하지 않고 배열 하나를 계속 고쳐 쓸 수 있다.</p>
+<pre class="codebox"><span class="k">def</span> backtrack(state):
+    <span class="k">if</span> is_complete(state):          <span class="c"># 잎: 해를 기록한다</span>
+        record(state)
+        <span class="k">return</span>
+    <span class="k">for</span> choice <span class="k">in</span> choices(state):
+        <span class="k">if</span> <span class="k">not</span> promising(state, choice):   <span class="c"># 가지치기</span>
+            <span class="k">continue</span>
+        apply(state, choice)           <span class="c"># 선택</span>
+        backtrack(state)               <span class="c"># 탐색</span>
+        undo(state, choice)            <span class="c"># 되돌리기</span></pre>
+    <p>이 틀이 맞는 답을 내는 이유는 두 가지다. 첫째, 가지치기를 하지 않으면 깊이 우선 탐색은 트리의 모든 노드를 정확히 한 번씩 방문한다(재귀가 선택지를 빠짐없이 돌기 때문이다). 둘째, 가지치기는 <b>그 아래에 해가 없다는 것이 확실할 때만</b> 한다. 그러면 잘라 낸 서브트리에는 해가 없으므로 남은 탐색만으로 모든 해를 찾는다. 가지치기 조건을 만들 때마다 “이 조건이 참이면 정말로 해가 없는가”를 확인해야 한다. 조건이 너무 강하면 답을 놓치고, 너무 약하면 시간을 버린다. 이 장의 나머지는 이 두 가지 사이에서 좋은 조건을 찾는 이야기다.</p>
+    <div class="callout analogy"><strong>비유: 미로에서 벽 짚기</strong><p>백트래킹은 갈림길마다 분필로 표시하며 미로를 걷는 것과 비슷하다. 막다른 길이면 마지막 갈림길로 돌아가 아직 안 가 본 길로 간다. 비유가 깨지는 곳도 있다. 미로에서는 같은 장소에 다른 길로 다시 올 수 있지만, 상태 공간 트리에서는 같은 부분해에 두 번 오지 않는다(트리이기 때문이다). 같은 상태에 여러 길로 오는 문제라면 <a href="dp.html">18장</a>의 메모이제이션이 더 맞을 수 있다.</p></div>
+  </section>
+
+  <section id="queens">
+    <h2>N-퀸: 놓고, 검사하고, 물러나기</h2>
+    <p><span class="term">N-퀸 문제</span><span class="en">(N-queens problem)</span>는 n×n 판에 퀸 n개를 어느 두 개도 같은 행, 같은 열, 같은 대각선에 있지 않게 놓는 문제다. 행마다 퀸이 정확히 하나씩 있어야 하므로 “r행의 퀸은 몇 열인가”를 r = 0, 1, …, n − 1 순서로 정하면 된다. 행이 겹칠 일은 처음부터 없다.</p>
+    <p>남은 것은 열과 대각선이다. 같은 열은 열 번호 c가 같고, ↘ 방향 대각선 위의 칸은 r − c가 모두 같고, ↙ 방향 대각선 위의 칸은 r + c가 모두 같다. 그래서 크기 n, 2n − 1, 2n − 1인 표시 배열 세 개를 두면 (r, c)에 놓을 수 있는지를 O(1)에 검사할 수 있다. 앞의 퀸들을 하나하나 비교하면 O(n)이 든다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="8×8 판에서 행 2, 열 5의 퀸이 공격하는 열과 두 대각선, 그리고 r−c와 r+c로 대각선을 구분하는 방법">
+<rect x="40" y="24" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="70" y="24" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="100" y="24" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="130" y="24" width="30" height="30" class="f-warn-soft s-line" stroke-width="0.5"/><rect x="160" y="24" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="190" y="24" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="24" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="250" y="24" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="40" y="54" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="70" y="54" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="100" y="54" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="130" y="54" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="160" y="54" width="30" height="30" class="f-warn-soft s-line" stroke-width="0.5"/><rect x="190" y="54" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="54" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="250" y="54" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="40" y="84" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="70" y="84" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="100" y="84" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="130" y="84" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="160" y="84" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="190" y="84" width="30" height="30" class="f-acc s-line" stroke-width="0.5"/><rect x="220" y="84" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="250" y="84" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="40" y="114" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="70" y="114" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="100" y="114" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="130" y="114" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="160" y="114" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="190" y="114" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="114" width="30" height="30" class="f-warn-soft s-line" stroke-width="0.5"/><rect x="250" y="114" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="40" y="144" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="70" y="144" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="100" y="144" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="130" y="144" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="160" y="144" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="190" y="144" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="144" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="250" y="144" width="30" height="30" class="f-warn-soft s-line" stroke-width="0.5"/><rect x="40" y="174" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="70" y="174" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="100" y="174" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="130" y="174" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="160" y="174" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="190" y="174" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="174" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="250" y="174" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="40" y="204" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="70" y="204" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="100" y="204" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="130" y="204" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="160" y="204" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="190" y="204" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="204" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="250" y="204" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="40" y="234" width="30" height="30" class="f-bad-soft s-line" stroke-width="0.5"/><rect x="70" y="234" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="100" y="234" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="130" y="234" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><rect x="160" y="234" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="190" y="234" width="30" height="30" class="f-acc2-soft s-line" stroke-width="0.5"/><rect x="220" y="234" width="30" height="30" class="f-elev s-line" stroke-width="0.5"/><rect x="250" y="234" width="30" height="30" class="f-surface s-line" stroke-width="0.5"/><text x="205" y="105" class="t" text-anchor="middle" style="fill:var(--on-accent);font-weight:800;font-size:16px">Q</text><text x="55" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">0</text><text x="85" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">1</text><text x="115" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">2</text><text x="145" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">3</text><text x="175" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">4</text><text x="205" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">5</text><text x="235" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">6</text><text x="265" y="16" class="t-mono" text-anchor="middle" style="font-size:11px">7</text><text x="30" y="43" class="t-mono" text-anchor="end" style="font-size:11px">0</text><text x="30" y="73" class="t-mono" text-anchor="end" style="font-size:11px">1</text><text x="30" y="103" class="t-mono" text-anchor="end" style="font-size:11px">2</text><text x="30" y="133" class="t-mono" text-anchor="end" style="font-size:11px">3</text><text x="30" y="163" class="t-mono" text-anchor="end" style="font-size:11px">4</text><text x="30" y="193" class="t-mono" text-anchor="end" style="font-size:11px">5</text><text x="30" y="223" class="t-mono" text-anchor="end" style="font-size:11px">6</text><text x="30" y="253" class="t-mono" text-anchor="end" style="font-size:11px">7</text><text x="330" y="44" class="t" style="font-weight:700">퀸이 (행 2, 열 5)에 있으면</text><rect x="330" y="62" width="16" height="16" class="f-acc2-soft s-line"/><text x="354" y="75" class="t">같은 열: c = 5</text><rect x="330" y="92" width="16" height="16" class="f-warn-soft s-line"/><text x="354" y="105" class="t">↘ 대각선: r − c = -3 (이 선 위의 칸은 모두 같다)</text><rect x="330" y="122" width="16" height="16" class="f-bad-soft s-line"/><text x="354" y="135" class="t">↙ 대각선: r + c = 7</text><text x="330" y="172" class="t-dim">표시 배열 세 개로 충돌을 O(1)에 검사한다</text><text x="330" y="196" class="t-mono" style="font-size:12.5px">열 8칸 · ↘ 대각선 15칸(r − c + 7) · ↙ 대각선 15칸</text><text x="330" y="226" class="t-dim">행은 따로 표시하지 않는다: 한 행에 하나씩 놓으므로</text><text x="330" y="246" class="t-dim">두 퀸이 같은 행에 설 일이 없다.</text>
+      </svg></div>
+      <figcaption><b>그림 20-2.</b> 대각선에 번호 붙이기. ↘ 대각선의 칸은 r − c가 같고(−7 … 7), ↙ 대각선의 칸은 r + c가 같다(0 … 14). 퀸을 놓을 때 세 배열에 표시하고, 치울 때 지운다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="k">def</span> n_queens(n):
+    cols, d1, d2 = [<span class="k">False</span>] * n, [<span class="k">False</span>] * (<span class="n">2</span> * n), [<span class="k">False</span>] * (<span class="n">2</span> * n)
+    queen, out = [<span class="n">-1</span>] * n, []
+    <span class="k">def</span> place(r):
+        <span class="k">if</span> r == n:
+            out.append(queen[:])
+            <span class="k">return</span>
+        <span class="k">for</span> c <span class="k">in</span> range(n):
+            <span class="k">if</span> cols[c] <span class="k">or</span> d1[r - c + n] <span class="k">or</span> d2[r + c]:
+                <span class="k">continue</span>                         <span class="c"># 가지치기</span>
+            queen[r] = c
+            cols[c] = d1[r - c + n] = d2[r + c] = <span class="k">True</span>
+            place(r + <span class="n">1</span>)
+            cols[c] = d1[r - c + n] = d2[r + c] = <span class="k">False</span>   <span class="c"># 되돌리기</span>
+    place(<span class="n">0</span>)
+    <span class="k">return</span> out
+
+print(len(n_queens(<span class="n">8</span>)))   <span class="c"># 92</span></pre>
+    <p>8-퀸에서 이 코드는 루트를 포함해 노드 2,057개를 방문하고, 칸을 검사하는 일(<code>if</code> 한 번)을 15,720번 한다. 검사를 마지막으로 미루고 한 행에 하나씩 놓기만 하는 전수 탐색은 1 + 8 + 8² + … + 8⁸ = 19,173,961개의 노드를 지난다. 약 9,300배 차이다. 첫 해 하나만 원하면 차이는 더 극적이다. 백트래킹은 노드 114개 만에 (0, 4, 7, 5, 2, 6, 1, 3)을 찾는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">한 행에 하나씩 놓되 <b>같은 열에만</b> 놓지 않게 하고(대각선은 마지막에 검사), 8-퀸의 모든 해를 찾는다. 이 탐색의 노드 수는 백트래킹의 2,057개와 전수 탐색의 19,173,961개 사이 어디쯤일까?</p><p class="wi-hint">아래 표와 “n에 따른 노드 수” 시뮬레이터의 ‘순열만’ 곡선으로 확인한다.</p><div class="opts">
+      <button class="opt">약 4천 개</button><button class="opt" data-correct>약 11만 개</button><button class="opt">약 500만 개</button>
+    </div><div class="quiz-exp">열이 겹치지 않으면 깊이 k의 노드 수는 8 × 7 × … × (8 − k + 1)이다. 모두 더하면 1 + 8 + 56 + 336 + 1,680 + 6,720 + 20,160 + 40,320 + 40,320 = 109,601개다. 전수 탐색보다 약 175배 적지만, 대각선까지 바로 검사하는 백트래킹보다는 약 53배 많다. 가지를 일찍 자를수록 효과가 크다.</div></div>
+
+    <div class="sim" id="sim-queens">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>N-퀸을 한 단계씩: 놓기와 되돌리기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-nq"></canvas></div>
+        <pre class="codebox trace" id="nq-code"><span class="ln">place(r):</span><span class="ln">  if r = n: 해를 기록하고 돌아간다</span><span class="ln">  for c ← 0 … n−1:</span><span class="ln">    if 열 c, ↘ r−c, ↙ r+c가 모두 비었으면:</span><span class="ln">      (r, c)에 퀸을 놓고 세 곳에 표시</span><span class="ln">      place(r + 1)</span><span class="ln">      퀸을 치우고 표시를 지운다</span></pre>
+      </div>
+      <div class="vars" id="nq-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 검사하는 칸</span><span><i style="background:var(--bad)"></i>충돌(앞의 퀸과 선으로 이음)</span><span><i style="background:var(--ok)"></i>해</span><span><i style="background:color-mix(in srgb, var(--bad) 25%, transparent)"></i>공격받는 칸</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>n <output id="nq-n-out"></output></span><input type="range" id="nq-n" min="4" max="8" value="6"></label>
+        <div class="ctrl"><span>멈추는 때</span><div class="seg" id="nq-mode"><button data-value="first" class="on">첫 해에서</button><button data-value="all">모든 해</button></div></div>
+        <div class="stepper" id="nq-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">방문한 노드(끝까지)</span><span class="v" id="nq-o1">—</span></div>
+        <div class="stat"><span class="k">검사한 칸</span><span class="v" id="nq-o2">—</span></div>
+        <div class="stat"><span class="k">찾은 해</span><span class="v" id="nq-o3">—</span></div>
+        <div class="stat"><span class="k">가지치기 없이(전수)</span><span class="v" id="nq-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① n = 6, ‘첫 해에서’로 한 단계씩 넘기며 퀸이 막다른 곳에서 물러나는 모습을 본다. 6-퀸의 첫 해는 노드 32개 만에 나온다. ② ‘모든 해’로 바꾸고 진행 막대를 끝까지 끌어 보자. ③ n을 4에서 8까지 바꾸며 오른쪽 아래 ‘가지치기 없이’의 배수가 얼마나 빨리 커지는지 본다. 전수 탐색은 한 행에 하나씩 놓기만 하고 판이 다 찬 뒤에야 검사하는 방법이며, 노드 수는 기록하지 않고 공식으로 셌다. 노드 수에는 빈 판(루트)이 들어 있다.</div>
+    </div>
+
+    <p>직접 해 보면 백트래킹이 무엇을 하는지 더 잘 보인다. 아래에서는 독자가 탐색기가 된다. 퀸을 놓을 칸을 고르면 시뮬레이터가 충돌을 검사하고, 어느 행에도 놓을 칸이 남지 않으면 막혔다고 알려 준다. 그러면 마지막 퀸을 되돌리고 다른 칸을 시도한다.</p>
+
+    <div class="sim" id="sim-qplay">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>내가 백트래킹을 한다: 퀸 n개 놓기</h3></div>
+      <div class="sim-view"><canvas id="cv-qp"></canvas></div>
+      <div class="practice-msg" id="qp-msg">빈칸을 눌러 퀸을 놓는다. 이미 놓은 퀸을 누르면 치운다.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>판 크기</span><div class="seg" id="qp-n"><button data-value="4">4×4</button><button data-value="5">5×5</button><button data-value="6" class="on">6×6</button><button data-value="8">8×8</button></div></div>
+        <label class="check"><input type="checkbox" id="qp-show" checked> 공격받는 칸 표시</label>
+        <div class="btn-row"><button class="btn" id="qp-undo">되돌리기</button><button class="btn" id="qp-hint">힌트</button><button class="btn primary" id="qp-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도</span><span class="v" id="qp-o1">—</span></div>
+        <div class="stat"><span class="k">되돌린 횟수</span><span class="v" id="qp-o2">—</span></div>
+        <div class="stat"><span class="k">놓은 퀸</span><span class="v" id="qp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ‘새 문제’는 해가 있는 자리에 퀸 하나(테두리가 굵은 것)를 미리 놓아 준다. 나머지를 채운다. 공격받는 칸 표시를 끄면 훨씬 어렵다. 충돌하는 칸을 고르면 어느 퀸과 어떤 선에서 부딪히는지 알려 주고, 충돌은 없지만 어느 행이 완전히 막히면 되돌리라고 알려 준다. 힌트는 지금 배치를 끝까지 이을 수 있는 칸(왼쪽 열부터 찾은 첫 해)을 보여 주거나, 이을 수 없으면 무엇을 되돌려야 하는지 알려 준다. 맞힌 수는 충돌 없이 놓은 횟수다.</div>
+    </div>
+
+    <p>표시 배열 말고도 N-퀸을 빠르게 하는 방법이 있다. 판은 좌우로 뒤집어도 해가 해이므로, 0행의 퀸을 왼쪽 절반에만 놓고 찾은 해를 뒤집어 더하면 일이 절반으로 준다. 이런 기법을 <span class="term">대칭 깨기</span><span class="en">(symmetry breaking)</span>라고 한다. 비트 연산으로 세 배열을 정수 하나씩으로 표현하는 구현도 흔하다. 그래도 노드 수가 n에 따라 지수적으로 느는 것은 바뀌지 않는다. 그 숫자는 <a href="#numbers">뒤의 절</a>에서 본다.</p>
+  </section>
+
+  <section id="subset">
+    <h2>부분집합의 합: 무엇으로 자를까</h2>
+    <p>골목지도(1장의 가상 서비스)에서 3천·5천·6천·7천 원짜리 쿠폰을 한 장씩 가진 사용자가 1만 5천 원짜리 주문을 <b>거스름 없이 정확히</b> 쿠폰으로만 내고 싶다. 수의 집합 a와 목표 T가 주어질 때 합이 정확히 T인 부분집합을 찾는 문제를 <span class="term">부분집합의 합 문제</span><span class="en">(subset sum problem)</span>라고 한다. 수가 n개면 부분집합은 2ⁿ개다. 상태 공간 트리는 깊이 i에서 “a[i]를 넣는가(왼쪽) 빼는가(오른쪽)”를 정하는 이진 트리이고, 노드는 2ⁿ⁺¹ − 1개다. 수 4개면 31개다.</p>
+    <p>모든 수가 양수라면 두 가지로 자를 수 있다.</p>
+    <ul>
+      <li><b>넘치면 자르기.</b> 지금 합 s에 a[i]를 더해 T를 넘으면 a[i]를 넣는 가지로 가지 않는다. 수를 <b>오름차순으로 정렬해 두면</b> 뒤의 수는 모두 a[i] 이상이므로, s + a[i] &gt; T인 순간 이 노드 아래에는 해가 없다. 노드 전체를 자른다.</li>
+      <li><b>남은 합 상한으로 자르기.</b> 아직 정하지 않은 수를 모두 넣어도 s + (a[i] + … + a[n−1]) &lt; T이면 T에 닿을 수 없다. 남은 합은 뒤에서부터 누적합으로 미리 구해 둔다.</li>
+    </ul>
+    <p>두 조건 모두 “참이면 아래에 해가 없다”는 것이 수가 양수라는 사실에서 바로 나온다. 음수가 섞이면 둘 다 틀린다. 넘친 뒤에 음수를 더해 T로 돌아올 수 있기 때문이다. 또 s = T가 되는 순간 해를 기록하고 더 내려가지 않는다. 남은 수를 하나라도 넣으면 넘치므로, 그 아래의 해는 “나머지를 모두 뺀다” 하나뿐이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 320" style="min-width:600px" role="img" aria-label="수 3, 5, 6, 7과 목표 15의 상태 공간 트리를 두 가지 가지치기로 줄인 모습. 노드 15개를 방문하고 해 3+5+7을 찾는다">
+<line x1="400.0" y1="43" x2="220.0" y2="79" class="s-line"/><text x="304" y="61" class="t-mono" text-anchor="end" style="font-size:11px">+3</text><line x1="220.0" y1="105" x2="130.0" y2="141" class="s-line"/><text x="169" y="123" class="t-mono" text-anchor="end" style="font-size:11px">+5</text><line x1="130.0" y1="167" x2="85.0" y2="203" class="s-line"/><text x="101.5" y="185" class="t-mono" text-anchor="end" style="font-size:11px">+6</text><line x1="130.0" y1="167" x2="175.0" y2="203" class="s-line"/><text x="158.5" y="185" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="175.0" y1="229" x2="152.5" y2="265" class="s-line"/><text x="157.8" y="247" class="t-mono" text-anchor="end" style="font-size:11px">+7</text><line x1="175.0" y1="229" x2="197.5" y2="265" class="s-line"/><text x="192.3" y="247" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="220.0" y1="105" x2="310.0" y2="141" class="s-line"/><text x="271" y="123" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="310.0" y1="167" x2="265.0" y2="203" class="s-line"/><text x="281.5" y="185" class="t-mono" text-anchor="end" style="font-size:11px">+6</text><line x1="310.0" y1="167" x2="355.0" y2="203" class="s-line"/><text x="338.5" y="185" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="400.0" y1="43" x2="580.0" y2="79" class="s-line"/><text x="496" y="61" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="580.0" y1="105" x2="490.0" y2="141" class="s-line"/><text x="529" y="123" class="t-mono" text-anchor="end" style="font-size:11px">+5</text><line x1="490.0" y1="167" x2="445.0" y2="203" class="s-line"/><text x="461.5" y="185" class="t-mono" text-anchor="end" style="font-size:11px">+6</text><line x1="490.0" y1="167" x2="535.0" y2="203" class="s-line"/><text x="518.5" y="185" class="t-mono" text-anchor="start" style="font-size:11px">−</text><line x1="580.0" y1="105" x2="670.0" y2="141" class="s-line"/><text x="631" y="123" class="t-mono" text-anchor="start" style="font-size:11px">−</text><rect x="381.0" y="17" width="38" height="26" rx="6" class="f-surface s-line"/><text x="400" y="34.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><rect x="201.0" y="79" width="38" height="26" rx="6" class="f-surface s-line"/><text x="220" y="96.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><rect x="111.0" y="141" width="38" height="26" rx="6" class="f-surface s-line"/><text x="130" y="158.5" class="t-mono" text-anchor="middle" style="font-weight:700">8</text><rect x="66.0" y="203" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="85" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">14</text><text x="85" y="243" class="t-dim" text-anchor="middle" style="font-size:10.5px">다음 수가 넘침</text><rect x="156.0" y="203" width="38" height="26" rx="6" class="f-surface s-line"/><text x="175" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">8</text><rect x="133.5" y="265" width="38" height="26" rx="6" class="f-ok-soft s-line"/><text x="152.5" y="282.5" class="t-mono" text-anchor="middle" style="font-weight:700">15</text><text x="152.5" y="305" class="t-dim" text-anchor="middle" style="font-size:10.5px">해</text><rect x="178.5" y="265" width="38" height="26" rx="6" class="f-surface s-line"/><text x="197.5" y="282.5" class="t-mono" text-anchor="middle" style="font-weight:700">8</text><text x="197.5" y="305" class="t-dim" text-anchor="middle" style="font-size:10.5px">끝</text><rect x="291.0" y="141" width="38" height="26" rx="6" class="f-surface s-line"/><text x="310" y="158.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><rect x="246.0" y="203" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="265" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">9</text><text x="265" y="243" class="t-dim" text-anchor="middle" style="font-size:10.5px">다음 수가 넘침</text><rect x="336.0" y="203" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="355" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">3</text><text x="355" y="243" class="t-dim" text-anchor="middle" style="font-size:10.5px">남은 합 부족</text><rect x="561.0" y="79" width="38" height="26" rx="6" class="f-surface s-line"/><text x="580" y="96.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><rect x="471.0" y="141" width="38" height="26" rx="6" class="f-surface s-line"/><text x="490" y="158.5" class="t-mono" text-anchor="middle" style="font-weight:700">5</text><rect x="426.0" y="203" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="445" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">11</text><text x="445" y="243" class="t-dim" text-anchor="middle" style="font-size:10.5px">다음 수가 넘침</text><rect x="516.0" y="203" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="535" y="220.5" class="t-mono" text-anchor="middle" style="font-weight:700">5</text><text x="535" y="243" class="t-dim" text-anchor="middle" style="font-size:10.5px">남은 합 부족</text><rect x="651.0" y="141" width="38" height="26" rx="6" class="f-bad-soft s-line"/><text x="670" y="158.5" class="t-mono" text-anchor="middle" style="font-weight:700">0</text><text x="670" y="181" class="t-dim" text-anchor="middle" style="font-size:10.5px">남은 합 부족</text>
+      </svg></div>
+      <figcaption><b>그림 20-3.</b> a = (3, 5, 6, 7), T = 15의 상태 공간 트리에서 정렬·넘침·남은 합으로 가지를 친 탐색. 상자 안의 수는 지금까지의 합이고, 왼쪽 가지는 그 깊이의 수를 넣고 오른쪽 가지는 뺀다. 전체 트리의 노드 31개 중 15개만 방문하고 해 3 + 5 + 7 = 15를 찾는다.</figcaption>
+    </figure>
+    <p>가지치기를 하나씩 켜 보면 각각의 몫이 보인다. 이 예에서 모든 해를 찾을 때 방문하는 노드는 전수 31개, 넘치면 자르기만 28개, 정렬까지 하면 25개, 남은 합 상한까지 쓰면 15개다. 작은 예라 차이가 크지 않다. 수 12개(12, 7, 19, 3, 25, 9, 14, 6, 21, 17, 4, 11)와 T = 60이면 해가 57개 있고, 노드는 전수 8,191개 → 넘침 3,011개 → 정렬 2,429개 → 남은 합 1,975개로 준다. 해가 많을수록 가지치기로 줄일 수 있는 몫이 작다는 점도 기억해 두자. 해를 모두 출력해야 한다면 해의 개수보다 빨라질 수는 없다.</p>
+<pre class="codebox"><span class="k">def</span> subset_sum(a, T):
+    a = sorted(a)
+    rest = [<span class="n">0</span>] * (len(a) + <span class="n">1</span>)
+    <span class="k">for</span> i <span class="k">in</span> range(len(a) - <span class="n">1</span>, <span class="n">-1</span>, <span class="n">-1</span>):
+        rest[i] = rest[i + <span class="n">1</span>] + a[i]
+    out, pick = [], []
+    <span class="k">def</span> go(i, s):
+        <span class="k">if</span> s == T:
+            out.append(pick[:]); <span class="k">return</span>
+        <span class="k">if</span> i == len(a) <span class="k">or</span> s + rest[i] &lt; T <span class="k">or</span> s + a[i] &gt; T:
+            <span class="k">return</span>                      <span class="c"># 끝, 남은 합 부족, 다음 수가 넘침</span>
+        pick.append(a[i]); go(i + <span class="n">1</span>, s + a[i]); pick.pop()
+        go(i + <span class="n">1</span>, s)
+    go(<span class="n">0</span>, <span class="n">0</span>)
+    <span class="k">return</span> out
+
+print(subset_sum([<span class="n">3</span>, <span class="n">5</span>, <span class="n">6</span>, <span class="n">7</span>], <span class="n">15</span>))   <span class="c"># [[3, 5, 7]]</span></pre>
+
+    <div class="sim" id="sim-subset">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>부분집합의 합: 가지치기를 켜고 끄며 트리 보기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-ss"></canvas></div>
+        <pre class="codebox trace" id="ss-code"><span class="ln">go(i, s):</span><span class="ln">  if s = T: 해를 기록하고 돌아간다</span><span class="ln">  if i = n: 돌아간다</span><span class="ln">  if s + rest[i] &lt; T: 돌아간다   ← 남은 합</span><span class="ln">  if s + a[i] &gt; T: 돌아간다      ← 넘침</span><span class="ln">  go(i + 1, s + a[i])           ← 넣는다</span><span class="ln">  go(i + 1, s)                  ← 뺀다</span></pre>
+      </div>
+      <div class="vars" id="ss-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 노드</span><span><i style="background:var(--c2)"></i>방문한 노드</span><span><i style="background:var(--ok)"></i>해</span><span><i style="background:var(--bad)"></i>잘린 노드</span><span><i style="background:var(--text-faint)"></i>전체 트리(방문하지 않음)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>수(쉼표로, 1~99, 12개까지)</span><input type="text" id="ss-a" value="3, 5, 6, 7"></label>
+        <label class="ctrl"><span>목표 T</span><input type="number" class="bt-num" id="ss-t" value="15" min="1" max="999"></label>
+        <div class="ctrl"><span>예</span><div class="seg" id="ss-ex"><button data-value="book" class="on">쿠폰 4장</button><button data-value="big">수 12개</button></div></div>
+        <div class="ctrl"><span>멈추는 때</span><div class="seg" id="ss-mode"><button data-value="all" class="on">모든 해</button><button data-value="first">첫 해에서</button></div></div>
+        <label class="check"><input type="checkbox" id="ss-sort" checked> 오름차순 정렬</label>
+        <label class="check"><input type="checkbox" id="ss-over" checked> 넘치면 자르기</label>
+        <label class="check"><input type="checkbox" id="ss-rest" checked> 남은 합 상한</label>
+        <div class="stepper" id="ss-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">방문한 노드</span><span class="v" id="ss-o1">—</span></div>
+        <div class="stat"><span class="k">전체 트리</span><span class="v" id="ss-o2">—</span></div>
+        <div class="stat"><span class="k">찾은 해</span><span class="v" id="ss-o3">—</span></div>
+        <div class="stat"><span class="k">첫 해</span><span class="v" id="ss-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 쿠폰 4장에서 세 가지치기를 하나씩 끄며 방문한 노드가 15 → 25 → 28 → 31로 느는 것을 본다. ② ‘수 12개’에서 같은 실험을 한다. 트리는 수가 6개 이하일 때만 그리고, 더 많으면 깊이마다 방문한 노드 수를 막대로 그린다. ③ 목표를 아주 작게(예: 2)나 아주 크게(예: 200) 바꾸면 남은 합 상한이나 넘침이 거의 모든 것을 루트 근처에서 자른다. 가지치기 조건은 수가 모두 양수라는 가정에 기대며, 해를 찾으면 그 아래로 내려가지 않는 것도 가지치기를 하나라도 켰을 때만이다.</div>
+    </div>
+  </section>
+
+  <section id="generate">
+    <h2>순열·조합·부분집합 만들기</h2>
+    <p>백트래킹의 가장 단순한 쓰임은 가지치기 없이 모든 배치를 차례로 만드는 것이다. 배달 기사 한 명이 들를 가게 4곳의 순서를 모두 따져 보고 싶다면 순열 4! = 24개가 필요하고, 가게 5곳 중 3곳을 고르는 경우를 모두 보고 싶다면 조합 C(5, 3) = 10개가 필요하다. 둘 다 같은 틀로 만든다. 다른 점은 다음 수를 어디서부터 고르느냐 하나다.</p>
+    <ul>
+      <li><b>순열</b>: 1부터 n까지 중 아직 쓰지 않은 수를 고른다. 쓴 수는 <code>used</code> 배열에 표시하고 되돌릴 때 지운다. 깊이 k에서 멈추면 P(n, k) = n!/(n − k)!개가 나온다.</li>
+      <li><b>조합</b>: 마지막에 고른 수보다 큰 수만 고른다. 그러면 같은 집합이 순서만 바뀌어 다시 나오는 일이 없다. C(n, k)개가 나온다.</li>
+      <li><b>부분집합</b>: 조합의 트리에서 잎만이 아니라 모든 노드를 출력하면 2ⁿ개의 부분집합이 모두 한 번씩 나온다.</li>
+    </ul>
+    <p>선택지를 작은 수부터 시도하므로 출력은 <span class="term">사전식 순서</span><span class="en">(lexicographic order)</span>로 나온다. 순열 생성 트리(n = k = 4)의 노드는 1 + 4 + 12 + 24 + 24 = 65개, 조합 생성 트리(n = 5, k = 3)는 1 + 5 + 10 + 10 = 26개다. 조합 트리의 깊이 1에 있는 노드 [4]와 [5]는 뒤에 고를 수가 모자라 끝내 출력을 내지 못한다. “남은 수가 k − 지금 개수보다 적으면 자른다”는 조건 하나로 이런 노드를 없앨 수 있다.</p>
+<pre class="codebox"><span class="k">def</span> permutations(n, k):
+    path, used, out = [], [<span class="k">False</span>] * (n + <span class="n">1</span>), []
+    <span class="k">def</span> gen():
+        <span class="k">if</span> len(path) == k:
+            out.append(path[:]); <span class="k">return</span>
+        <span class="k">for</span> x <span class="k">in</span> range(<span class="n">1</span>, n + <span class="n">1</span>):
+            <span class="k">if</span> <span class="k">not</span> used[x]:
+                used[x] = <span class="k">True</span>; path.append(x)
+                gen()
+                path.pop(); used[x] = <span class="k">False</span>
+    gen()
+    <span class="k">return</span> out
+
+print(len(permutations(<span class="n">4</span>, <span class="n">4</span>)))   <span class="c"># 24</span>
+<span class="c"># 표준 라이브러리: itertools.permutations, itertools.combinations도 같은 순서로 낸다</span></pre>
+
+    <div class="sim" id="sim-gen">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>생성 트리: 순열·조합·부분집합이 나오는 순서</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-gn"></canvas></div>
+        <pre class="codebox trace" id="gn-code"><span class="ln">gen(path):</span><span class="ln">  if 출력할 때(순열·조합: |path| = k): 출력</span><span class="ln">  for x ← 시작 … n:   (조합·부분집합: 마지막 수 + 1부터)</span><span class="ln">    if x를 아직 안 썼으면:   (순열만)</span><span class="ln">      path에 x를 붙인다</span><span class="ln">      gen(path)</span><span class="ln">      path에서 x를 뗀다</span></pre>
+      </div>
+      <div class="vars" id="gn-vars"></div>
+      <div id="gn-out"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>무엇을</span><div class="seg" id="gn-kind"><button data-value="perm" class="on">순열</button><button data-value="comb">조합</button><button data-value="sub">부분집합</button></div></div>
+        <label class="ctrl"><span>n <output id="gn-n-out"></output></span><input type="range" id="gn-n" min="1" max="5" value="4"></label>
+        <label class="ctrl"><span>k <output id="gn-k-out"></output></span><input type="range" id="gn-k" min="0" max="5" value="3"></label>
+        <div class="stepper" id="gn-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">출력 수</span><span class="v" id="gn-o1">—</span></div>
+        <div class="stat"><span class="k">트리의 노드</span><span class="v" id="gn-o2">—</span></div>
+        <div class="stat"><span class="k">공식</span><span class="v" id="gn-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 순열 n = 4, k = 3에서 한 단계씩 넘기며 path가 붙었다 떨어지는 순서를 본다. 출력은 사전식 순서다. ② 조합으로 바꾸면 같은 n, k에서 출력이 6분의 1(= 3!)로 준다. ③ 부분집합은 k를 쓰지 않고 모든 노드를 출력한다. 트리의 노드 수가 곧 2ⁿ이다. 잎이 많으면(60개 넘게) 노드 이름은 생략한다.</div>
+    </div>
+    <p>중복된 값이 있으면 같은 순열이 여러 번 나온다. [1, 1, 2]의 순열은 3! = 6번 출력되지만 서로 다른 것은 3개뿐이다. 값을 정렬해 두고 “같은 깊이에서 바로 앞과 같은 값이고 그 앞의 값을 아직 쓰지 않았으면 건너뛴다”는 조건을 넣으면 서로 다른 것만 나온다. 같은 깊이의 같은 값은 같은 서브트리를 만들기 때문이다.</p>
+  </section>
+
+  <section id="sudoku">
+    <h2>스도쿠: 가장 막힌 곳부터, 아는 것은 먼저</h2>
+    <p>스도쿠는 9×9 판의 빈칸에 1~9를 넣되 행·열·3×3 상자마다 같은 숫자가 없게 하는 퍼즐이다. 변수(빈칸)마다 값을 정하되 제약을 모두 만족시키는 문제를 <span class="term">제약 충족 문제</span><span class="en">(constraint satisfaction problem, CSP)</span>라고 하고, 스도쿠·N-퀸·시간표 짜기·그래프 색칠이 모두 여기에 든다. 백트래킹으로 그대로 풀 수 있다. 빈칸을 왼쪽 위부터 차례로 보고, 그 칸에 놓을 수 있는 숫자를 1부터 넣어 보며 재귀한다.</p>
+    <p>이 단순한 방법도 잘 푼다. 단서가 30개인 쉬운 퍼즐은 칸에 숫자를 4,208번 써 보고 끝난다. 그런데 단서가 21개뿐인 어려운 퍼즐에서는 49,558번이 든다. 두 가지 생각으로 크게 줄일 수 있다.</p>
+    <ul>
+      <li><b>후보가 가장 적은 칸부터.</b> 다음에 채울 칸으로 왼쪽 위의 칸 대신 넣을 수 있는 숫자가 가장 적은 칸을 고른다. 이것을 <span class="term">최소 잔여 값 휴리스틱</span><span class="en">(minimum remaining values, MRV)</span>이라고 한다. 후보가 둘인 칸에서 고르면 틀릴 가지가 하나뿐이고, 후보가 0인 칸이 생기면 즉시 실패를 알 수 있다. 어차피 실패할 가지라면 트리의 위쪽에서 일찍 실패하는 편이 낫다는 이 생각을 <span class="term">실패 우선 원칙</span><span class="en">(fail-first principle)</span>이라고 한다.</li>
+      <li><b>확실한 것은 고르지 말고 채운다.</b> 후보가 하나뿐인 칸(<span class="term">유일 후보</span><span class="en">(naked single)</span>)과, 어떤 행·열·상자에서 숫자 d가 들어갈 수 있는 칸이 하나뿐인 경우(<span class="term">숨은 유일 후보</span><span class="en">(hidden single)</span>)는 갈림길이 아니다. 이런 칸을 더 이상 없을 때까지 채운 뒤에 고른다. 하나를 정하면 그 결과로 다른 칸의 후보가 줄어드는 것을 연쇄적으로 따라가는 것을 <span class="term">제약 전파</span><span class="en">(constraint propagation)</span>라고 한다. 되돌릴 때는 전파로 채운 칸도 함께 지운다.</li>
+    </ul>
+    <p>어려운 퍼즐에서 숫자를 쓴 횟수는 단순 49,558번, MRV만 13,810번, MRV와 제약 전파를 함께 쓰면 2,024번이다. 갈림길에서 실제로 고른 횟수로 세면 차이가 더 크다. 28,362번, 1,850번, 172번이다. 쉬운 퍼즐은 MRV만으로도 빈칸 51개를 51번 만에 채운다. 언제나 후보가 하나뿐인 칸이 있었다는 뜻이다. 한 노드에서 하는 일은 늘었지만(후보를 세느라 판을 훑는다) 노드 수가 그보다 훨씬 많이 준다. 이것이 가지치기의 일반적인 거래다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">단서 21개의 어려운 퍼즐을 단순 백트래킹으로 풀면 칸에 숫자를 49,558번 쓴다. 후보가 가장 적은 칸부터 고르고 제약 전파까지 하면 대략 몇 번으로 줄까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘어려운 퍼즐’을 고르고 세 방법의 표를 본다.</p><div class="opts">
+      <button class="opt">약 4만 번(거의 그대로)</button><button class="opt">약 1만 2천 번(4분의 1)</button><button class="opt" data-correct>약 2천 번(25분의 1)</button>
+    </div><div class="quiz-exp">2,024번이다. 49,558 ÷ 2,024 ≈ 24.5배 줄었다. 대부분의 칸이 전파로 확정되고, 실제로 갈림길에서 고른 것은 172번뿐이다. MRV만 쓰면 13,810번으로 약 3.6배 준다. 고르는 순서와 전파가 서로를 돕는다.</div></div>
+
+    <div class="sim" id="sim-sudoku">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>스도쿠 풀이기: 단순 백트래킹 vs MRV + 제약 전파</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-sd" tabindex="0" aria-label="스도쿠 판. 칸을 누르고 아래 숫자 단추로 단서를 고친다"></canvas></div>
+        <pre class="codebox trace" id="sd-code"><span class="ln">solve():</span><span class="ln">  (전파) 유일 후보·숨은 유일 후보를 채운다</span><span class="ln">  후보가 0개인 칸이 있으면 실패</span><span class="ln">  다음 칸 x를 고른다(단순: 다음 빈칸, MRV: 후보가 가장 적은 칸)</span><span class="ln">  for d ∈ 후보(x): x ← d; if solve(): 성공</span><span class="ln">  x를 비우고(전파한 칸도) 실패</span></pre>
+      </div>
+      <div class="vars" id="sd-vars"></div>
+      <div class="legend"><span><i style="background:var(--text)"></i>단서(굵게)</span><span><i style="background:var(--accent)"></i>갈림길에서 고른 숫자</span><span><i style="background:var(--c2)"></i>후보가 하나뿐이라 쓴 숫자</span><span><i style="background:var(--bad)"></i>충돌하는 단서</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>퍼즐</span><div class="seg" id="sd-puz"><button data-value="easy" class="on">쉬운 퍼즐</button><button data-value="hard">어려운 퍼즐</button><button data-value="empty">빈 판</button></div></div>
+        <div class="ctrl"><span>방법</span><div class="seg" id="sd-mode"><button data-value="0">단순</button><button data-value="1">MRV만</button><button data-value="2" class="on">MRV + 전파</button></div></div>
+        <div class="ctrl"><span>고른 칸에 단서 쓰기</span><div class="bt-pad" id="sd-pad"><button class="btn" data-d="1">1</button><button class="btn" data-d="2">2</button><button class="btn" data-d="3">3</button><button class="btn" data-d="4">4</button><button class="btn" data-d="5">5</button><button class="btn" data-d="6">6</button><button class="btn" data-d="7">7</button><button class="btn" data-d="8">8</button><button class="btn" data-d="9">9</button><button class="btn" data-d="0">지움</button></div></div>
+        <div class="stepper" id="sd-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">숫자를 쓴 횟수</span><span class="v" id="sd-o1">—</span></div>
+        <div class="stat"><span class="k">갈림길에서 고른 횟수</span><span class="v" id="sd-o2">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="sd-o3">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table id="sd-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 쉬운 퍼즐에서 세 방법의 표를 비교하고, ‘단순’으로 한 단계씩 넘기며 숫자가 썼다 지워지는 곳을 본다. ② 어려운 퍼즐로 바꾼다. ③ 판의 칸을 누르고 숫자 단추(또는 키보드)로 단서를 바꿔 보자. 같은 행·열·상자에 같은 숫자를 넣으면 붉게 표시되고 “해 없음”이 된다. 빈 판도 단순 백트래킹이 391번 만에 채운다. 제약이 적을수록 쉽다. 단계 재생은 처음 2만 단계까지 기록하고, 단순 방법은 숫자를 100만 번 쓰면 멈춘다.</div>
+    </div>
+    <p>스도쿠는 한 칸에 하나, 행마다 숫자마다 하나 같은 조건을 “정확히 한 번씩 덮기”로 바꿔 쓸 수도 있다. 크누스는 이런 <span class="term">정확 덮개 문제</span><span class="en">(exact cover problem)</span>를 백트래킹으로 푸는 알고리즘 X와, 되돌리기를 연결 리스트의 원소를 뗐다 붙이는 것으로 빠르게 하는 춤추는 링크(Dancing Links, 2000)를 발표했다. 여기서도 핵심은 같다. 선택지가 가장 적은 조건부터 고른다.</p>
+  </section>
+
+  <section id="numbers">
+    <h2>가지치기의 효과를 숫자로</h2>
+    <p>가지치기는 일을 몇 배로 줄일까? N-퀸으로 세 가지 탐색을 비교해 보자. 전수(한 행에 하나씩만 지키고 마지막에 검사), 순열만(열도 겹치지 않게, 대각선은 마지막에 검사), 백트래킹(놓을 때마다 열과 대각선을 검사). 모든 해를 찾을 때 지나는 노드 수다(루트 포함).</p>
+    <div class="table-wrap"><table id="nq-table">
+      <thead><tr><th>n</th><th>전수 1 + n + … + nⁿ</th><th>순열만</th><th>백트래킹</th><th>해의 수</th><th>전수 ÷ 백트래킹</th></tr></thead>
+      <tbody><tr><td class="num">4</td><td class="num">341</td><td class="num">65</td><td class="num">17</td><td class="num">2</td><td class="num">20</td></tr><tr><td class="num">5</td><td class="num">3,906</td><td class="num">326</td><td class="num">54</td><td class="num">10</td><td class="num">72</td></tr><tr><td class="num">6</td><td class="num">55,987</td><td class="num">1,957</td><td class="num">153</td><td class="num">4</td><td class="num">366</td></tr><tr><td class="num">7</td><td class="num">960,800</td><td class="num">13,700</td><td class="num">552</td><td class="num">40</td><td class="num">1,741</td></tr><tr><td class="num">8</td><td class="num">19,173,961</td><td class="num">109,601</td><td class="num">2,057</td><td class="num">92</td><td class="num">9,321</td></tr><tr><td class="num">9</td><td class="num">435,848,050</td><td class="num">986,410</td><td class="num">8,394</td><td class="num">352</td><td class="num">51,924</td></tr><tr><td class="num">10</td><td class="num">11,111,111,111</td><td class="num">9,864,101</td><td class="num">35,539</td><td class="num">724</td><td class="num">312,646</td></tr><tr><td class="num">11</td><td class="num">313,842,837,672</td><td class="num">108,505,112</td><td class="num">166,926</td><td class="num">2,680</td><td class="num">1,880,132</td></tr><tr><td class="num">12</td><td class="num">9,726,655,034,461</td><td class="num">1,302,061,345</td><td class="num">856,189</td><td class="num">14,200</td><td class="num">11,360,406</td></tr></tbody>
+    </table></div>
+    <p>두 가지가 보인다. 첫째, 가지치기의 효과는 n이 커질수록 커진다. n = 4에서는 20배 남짓이지만 n = 12에서는 천만 배가 넘는다. 위쪽에서 잘린 가지 하나가 아래의 노드 수많은 개를 한꺼번에 없애기 때문이다. 둘째, 그래도 백트래킹의 노드 수는 n = 8을 넘어서면 n이 1 늘 때마다 4~5배씩 는다. 노드 하나에 10 ns가 든다고 가정하면(1초에 10⁸개) n = 12는 약 9 ms지만, 5배씩 늘어 n = 20까지 가면 한 시간 가까이 걸린다. 가지치기는 지수의 밑을 줄여 줄 뿐 지수를 없애지는 못한다.</p>
+
+    <div class="sim" id="sim-growth">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>n에 따른 노드 수: 가지치기는 지수의 밑을 줄인다</h3></div>
+      <div class="sim-view"><canvas id="cv-gr"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>전수</span><span><i style="background:var(--c2)"></i>중간(N-퀸: 순열만 · 부분집합: 넘침만)</span><span><i style="background:var(--c3)"></i>백트래킹(가지치기 모두)</span><span><i style="background:var(--c4)"></i>백트래킹, 첫 해에서 멈춤</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>문제</span><div class="seg" id="gr-prob"><button data-value="queens" class="on">N-퀸</button><button data-value="subset">부분집합의 합(무작위)</button></div></div>
+        <label class="ctrl"><span>살펴볼 n <output id="gr-n-out"></output></span><input type="range" id="gr-n" min="4" max="12" value="8"></label>
+        <div class="btn-row"><button class="btn" id="gr-go">수 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">전수</span><span class="v" id="gr-o1">—</span></div>
+        <div class="stat"><span class="k">백트래킹</span><span class="v" id="gr-o2">—</span></div>
+        <div class="stat"><span class="k">배수</span><span class="v" id="gr-o3">—</span></div>
+        <div class="stat"><span class="k">백트래킹 시간(가정)</span><span class="v" id="gr-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① N-퀸에서 n을 4에서 12까지 움직이며 배수를 본다. 세로축은 로그 눈금이라 직선에 가까우면 지수적으로 는다는 뜻이다. 세 직선의 기울기(지수의 밑)가 다르다. ② 부분집합의 합으로 바꾸면 n은 6~20이고, 1~50의 무작위 정수 n개에 목표를 합의 절반으로 둔다. 해가 많아 ‘모든 해’의 곡선은 크게 줄지 않지만 첫 해는 금방 나온다. ‘수 다시 뽑기’로 다른 수를 뽑는다. 시간은 노드 하나에 10 ns라고 가정한 값이다.</div>
+    </div>
+    <p>그래서 백트래킹을 쓸 때는 두 가지를 같이 생각한다. 입력이 충분히 작은가(n이 20~30을 넘지 않는가), 그리고 자를 조건이 강한가. 둘 다 아니면 문제를 바꿔야 한다. 같은 상태가 여러 번 나오면 <a href="dp.html">18장</a>의 동적 계획법으로, 최적해가 꼭 필요하지 않으면 <a href="hard.html">22장</a>의 근사와 휴리스틱으로 간다. 부분집합의 합과 N-퀸의 일반화 같은 문제에 다항 시간 알고리즘이 왜 없어 보이는지는 22장에서 다룬다.</p>
+  </section>
+
+  <section id="bnb">
+    <h2>분기 한정법: 최선을 이길 수 없으면 자른다</h2>
+    <p>지금까지는 조건을 만족하는 해를 찾았다. 가장 좋은 해를 찾는 최적화 문제에서는 자를 이유가 하나 더 생긴다. “이 가지를 끝까지 가도 지금까지 찾은 최선보다 좋을 수 없다.” 노드마다 그 아래에서 얻을 수 있는 값의 <b>낙관적인 상한</b>을 계산하고, 상한이 지금까지의 최선(<span class="term">현재 최선해</span><span class="en">(incumbent)</span>) 이하면 자르는 방법을 <span class="term">분기 한정법</span><span class="en">(branch and bound)</span>이라고 한다. 상한을 계산하는 함수를 <span class="term">한정 함수</span><span class="en">(bounding function)</span>라고 한다. 랜드와 도이그가 1960년에 정수 계획법을 풀려고 쓴 것이 시작으로 알려져 있다.</p>
+    <p>골목지도의 배달 기사가 가방(용량 10)에 실을 주문 네 건을 고른다. 무게는 4, 7, 5, 3이고 배달비는 4,000원, 4,200원, 2,500원, 1,200원이다(백 원 단위로 40, 42, 25, 12). 배달비 합을 최대로 하는 0/1 배낭 문제다(<a href="dp.html">18장</a>). 상한은 <a href="greedy.html">17장</a>의 분할 가능 배낭으로 구한다. 남은 물건을 가치 밀도(가치 ÷ 무게)가 높은 순서로 담고, 마지막 물건은 잘라서라도 용량을 채운다. 물건을 쪼갤 수 있는 쪽이 쪼갤 수 없는 쪽보다 나쁠 리 없으므로 이 값은 진짜 최적값 이상이다. 그래서 안전한 상한이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="용량 10의 0/1 배낭을 분기 한정법으로 푼 탐색 트리. 상한이 최선 65 이하인 두 노드를 자르고 노드 7개만 방문한다">
+<line x1="400" y1="50" x2="250" y2="74" class="s-line"/><text x="317" y="62" class="t-dim" text-anchor="end" style="font-size:11px">물건 1 넣음</text><line x1="250" y1="114" x2="140" y2="138" class="s-line" stroke-dasharray="4 3"/><text x="187" y="126" class="t-dim" text-anchor="end" style="font-size:11px">물건 2 넣음</text><line x1="250" y1="114" x2="330" y2="138" class="s-line"/><text x="298" y="126" class="t-dim" text-anchor="start" style="font-size:11px">뺌</text><line x1="330" y1="178" x2="250" y2="202" class="s-line"/><text x="282" y="190" class="t-dim" text-anchor="end" style="font-size:11px">물건 3 넣음</text><line x1="250" y1="242" x2="170" y2="266" class="s-line" stroke-dasharray="4 3"/><text x="202" y="254" class="t-dim" text-anchor="end" style="font-size:11px">물건 4 넣음</text><line x1="250" y1="242" x2="330" y2="266" class="s-line"/><text x="298" y="254" class="t-dim" text-anchor="start" style="font-size:11px">뺌</text><line x1="330" y1="178" x2="430" y2="202" class="s-line"/><text x="388" y="190" class="t-dim" text-anchor="start" style="font-size:11px">뺌</text><line x1="400" y1="50" x2="560" y2="74" class="s-line"/><text x="488" y="62" class="t-dim" text-anchor="start" style="font-size:11px">뺌</text><rect x="354" y="10" width="92" height="40" rx="7" class="f-surface s-line"/><text x="400" y="26" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 0 · v 0</text><text x="400" y="42" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 76</text><rect x="204" y="74" width="92" height="40" rx="7" class="f-surface s-line"/><text x="250" y="90" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 4 · v 40</text><text x="250" y="106" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 76</text><rect x="94" y="138" width="92" height="40" rx="7" class="f-bad-soft s-line" stroke-dasharray="4 3"/><text x="140" y="154" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 11 · v 82</text><text x="140" y="170" class="t-mono" text-anchor="middle" style="font-size:11.5px">용량 초과</text><rect x="284" y="138" width="92" height="40" rx="7" class="f-surface s-line"/><text x="330" y="154" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 4 · v 40</text><text x="330" y="170" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 69</text><rect x="204" y="202" width="92" height="40" rx="7" class="f-ok-soft s-line"/><text x="250" y="218" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 9 · v 65</text><text x="250" y="234" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 69</text><text x="302" y="226" class="t" style="font-size:12px;font-weight:700">최선 65</text><rect x="124" y="266" width="92" height="40" rx="7" class="f-bad-soft s-line" stroke-dasharray="4 3"/><text x="170" y="282" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 12 · v 77</text><text x="170" y="298" class="t-mono" text-anchor="middle" style="font-size:11.5px">용량 초과</text><rect x="284" y="266" width="92" height="40" rx="7" class="f-surface s-line"/><text x="330" y="282" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 9 · v 65</text><text x="330" y="298" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 65</text><rect x="384" y="202" width="92" height="40" rx="7" class="f-bad-soft s-line"/><text x="430" y="218" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 4 · v 40</text><text x="430" y="234" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 52</text><text x="430" y="256" class="t-dim" text-anchor="middle" style="font-size:11px">상한 ≤ 최선 65 → 자름</text><rect x="514" y="74" width="92" height="40" rx="7" class="f-bad-soft s-line"/><text x="560" y="90" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">w 0 · v 0</text><text x="560" y="106" class="t-mono" text-anchor="middle" style="font-size:11.5px">상한 57</text><text x="560" y="128" class="t-dim" text-anchor="middle" style="font-size:11px">상한 ≤ 최선 65 → 자름</text>
+      </svg></div>
+      <figcaption><b>그림 20-4.</b> 분기 한정법의 탐색 트리. 물건은 가치 밀도 순서(10, 6, 5, 4)로 놓았다. 루트의 상한은 40 + 42 × 6/7 = 76이다. 물건 1과 3을 넣어 65를 찾은 뒤로는 상한이 52, 57인 가지를 내려가 보지 않고 자른다. 점선은 용량을 넘어 만들지 않은 노드다. 방문한 노드는 7개로, 전체 트리 31개, 넘치기만 자를 때 20개보다 적다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="k">def</span> knapsack_bnb(items, W):              <span class="c"># items: [(무게, 가치)]</span>
+    items = sorted(items, key=<span class="k">lambda</span> t: t[<span class="n">1</span>] / t[<span class="n">0</span>], reverse=<span class="k">True</span>)
+    best = <span class="n">0</span>
+    <span class="k">def</span> bound(i, w, v):                   <span class="c"># 분할 가능 배낭의 값</span>
+        cap = W - w
+        <span class="k">for</span> wi, vi <span class="k">in</span> items[i:]:
+            <span class="k">if</span> wi &lt;= cap: cap -= wi; v += vi
+            <span class="k">else</span>: <span class="k">return</span> v + vi * cap / wi
+        <span class="k">return</span> v
+    <span class="k">def</span> go(i, w, v):
+        <span class="k">nonlocal</span> best
+        best = max(best, v)
+        <span class="k">if</span> i == len(items) <span class="k">or</span> bound(i, w, v) &lt;= best:
+            <span class="k">return</span>                         <span class="c"># 끝 또는 한정(가지치기)</span>
+        wi, vi = items[i]
+        <span class="k">if</span> w + wi &lt;= W:
+            go(i + <span class="n">1</span>, w + wi, v + vi)       <span class="c"># 넣는다</span>
+        go(i + <span class="n">1</span>, w, v)                    <span class="c"># 뺀다</span>
+    go(<span class="n">0</span>, <span class="n">0</span>, <span class="n">0</span>)
+    <span class="k">return</span> best
+
+print(knapsack_bnb([(<span class="n">4</span>, <span class="n">40</span>), (<span class="n">7</span>, <span class="n">42</span>), (<span class="n">5</span>, <span class="n">25</span>), (<span class="n">3</span>, <span class="n">12</span>)], <span class="n">10</span>))   <span class="c"># 65</span></pre>
+    <p>순서가 중요하다. 넣는 가지를 먼저 가면 좋은 해를 일찍 찾고, 최선이 일찍 커질수록 뒤에서 더 많이 자른다. 탐욕해 같은 괜찮은 해를 미리 구해 최선의 처음 값으로 쓰는 것도 같은 이유다. 상한이 가장 큰 노드를 우선순위 큐(<a href="heap.html">10장</a>)에서 먼저 꺼내는 <span class="term">최선 우선 탐색</span><span class="en">(best-first search)</span>도 흔하다. 노드를 더 적게 방문하는 대신 큐에 노드를 많이 들고 있어야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">무게 5~30의 무작위 물건 20개, 용량은 무게 합의 절반이다. 넘치는 가지만 자르면 노드 1,192,886개를 방문한다(시드 1). 분할 가능 배낭 상한으로 분기 한정을 하면 몇 개쯤일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘무작위’, n = 20을 고른다.</p><div class="opts">
+      <button class="opt" data-correct>100개 안쪽</button><button class="opt">약 1만 개</button><button class="opt">약 50만 개</button>
+    </div><div class="quiz-exp">91개다. 상한이 빡빡하고(분할 가능 배낭의 값은 진짜 최적에 아주 가깝다) 가치 밀도 순서로 넣는 가지를 먼저 가서 첫 잎에서 이미 좋은 해를 얻기 때문이다. 다만 이런 무작위 입력이 쉬운 편이다. 가치가 무게에 거의 비례하는 입력처럼 상한이 잘 듣지 않는 경우에는 분기 한정도 지수적으로 많은 노드를 방문할 수 있다.</div></div>
+
+    <div class="sim" id="sim-bnb">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>분기 한정법으로 0/1 배낭 풀기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bb"></canvas></div>
+        <pre class="codebox trace" id="bb-code"><span class="ln">go(i, w, v):</span><span class="ln">  if v &gt; 최선: 최선 ← v</span><span class="ln">  if i = n: 돌아간다</span><span class="ln">  if 상한(i, w, v) ≤ 최선: 돌아간다   ← 한정</span><span class="ln">  if w + w[i] ≤ W: go(i+1, w+w[i], v+v[i])</span><span class="ln">  go(i+1, w, v)</span></pre>
+      </div>
+      <div class="vars" id="bb-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 노드</span><span><i style="background:var(--c2)"></i>방문한 노드</span><span><i style="background:var(--ok)"></i>최선이 바뀐 노드</span><span><i style="background:var(--bad)"></i>한정으로 자름 · 용량 초과</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>물건</span><div class="seg" id="bb-ex"><button data-value="book" class="on">배달 가방(4개)</button><button data-value="rand">무작위</button></div></div>
+        <label class="ctrl"><span>무작위 물건 수 n <output id="bb-n-out"></output></span><input type="range" id="bb-n" min="4" max="24" value="20"></label>
+        <div class="ctrl"><span>자르는 조건</span><div class="seg" id="bb-mode"><button data-value="bnb" class="on">분기 한정</button><button data-value="feas">넘치기만</button></div></div>
+        <div class="btn-row"><button class="btn" id="bb-go">다시 뽑기</button></div>
+        <div class="stepper" id="bb-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최선 값(DP와 비교)</span><span class="v" id="bb-o1">—</span></div>
+        <div class="stat"><span class="k">방문한 노드</span><span class="v" id="bb-o2">—</span></div>
+        <div class="stat"><span class="k">넘치기만 자르면</span><span class="v" id="bb-o3">—</span></div>
+        <div class="stat"><span class="k">전체 트리</span><span class="v" id="bb-o4">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table id="bb-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 배달 가방에서 한 단계씩 넘기며 그림 20-4와 같은 순서로 자르는 것을 본다. ‘넘치기만’으로 바꾸면 20개를 모두 돈다. ② ‘무작위’에서 n을 키운다. 물건이 6개 이하면 트리를, 더 많으면 방문한 노드마다 상한과 최선을 선으로 그린다(처음 4,000개까지). ③ 최선 값은 <a href="dp.html">18장</a>의 표 채우기(AL.knapsack)와 늘 같아야 한다. 넘치기만 자르는 탐색은 노드 300만 개에서 멈춘다. 무작위 물건의 가치는 무게의 0.6~1.4배다.</div>
+    </div>
+
+    <h3>깊이를 모를 때: 반복 깊이 증가</h3>
+    <p>퍼즐을 가장 적은 수로 푸는 방법을 찾을 때처럼, 트리가 아주 깊거나 끝이 없는데 답은 얕은 곳에 있을 수 있다. 깊이 우선 탐색은 엉뚱한 깊은 가지에서 헤어나지 못하고, <a href="graph.html">12장</a>의 너비 우선 탐색은 한 층의 노드를 모두 메모리에 들고 있어야 한다. <span class="term">반복 깊이 증가</span><span class="en">(iterative deepening)</span>는 깊이 제한을 0, 1, 2, …로 늘려 가며 제한 있는 깊이 우선 탐색을 되풀이한다. 메모리는 깊이 우선처럼 깊이만큼 들고, 가장 얕은 답을 너비 우선처럼 먼저 찾는다. 얕은 층을 여러 번 도는 낭비는 생각보다 작다. 가지 수가 10이고 답이 깊이 6에 있으면, 깊이 6까지 한 번 도는 데 1,111,111개, 반복 깊이 증가 전체로 1,234,567개의 노드를 방문한다. 약 11%를 더 쓸 뿐이다. 마지막 층이 나머지 층을 모두 합친 것보다 크기 때문이다.</p>
+    <ol class="steps-box">
+      <li><b>입력 크기부터 본다.</b> n이 20~30 이하이고 해를 하나만 찾거나 개수가 적으면 백트래킹을 생각한다. 그보다 크면 DP(같은 상태가 반복될 때)나 근사(<a href="hard.html">22장</a>)를 먼저 찾는다.</li>
+      <li><b>선택의 순서를 정한다.</b> 상태 공간 트리의 깊이(무엇을 하나씩 정하나)와 선택지를 정하고, 표시 배열처럼 O(1)에 검사하고 되돌릴 수 있는 상태를 설계한다.</li>
+      <li><b>안전한 가지치기를 찾는다.</b> “이 조건이면 아래에 해가 없다”를 증명할 수 있는 조건만 쓴다. 정렬, 남은 합, 남은 칸 수, 대칭 깨기가 흔하다.</li>
+      <li><b>고르는 순서를 바꿔 본다.</b> 제약 충족 문제는 후보가 가장 적은 변수부터, 최적화 문제는 좋은 해가 일찍 나오는 가지부터 간다.</li>
+      <li><b>최적화라면 한정을 더한다.</b> 쉽게 계산되는 낙관적 상한(완화한 문제의 값)을 찾고, 처음 최선값을 탐욕해로 채운다.</li>
+      <li><b>노드 수를 센다.</b> 작은 입력에서 노드 수가 n에 따라 몇 배씩 느는지 재서 실제 입력에서 걸릴 시간을 어림한다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>백트래킹은 상태 공간 트리를 깊이 우선으로 돌며 선택·탐색·되돌리기를 되풀이한다. 메모리는 트리의 크기가 아니라 깊이만큼 든다.</li>
+    <li>가지치기는 그 아래에 해가 없다는 것이 확실할 때만 한다. 그러면 남은 탐색만으로 모든 해를 찾는다.</li>
+    <li>8-퀸의 모든 해 92개를 찾을 때 전수 탐색은 노드 19,173,961개, 열과 대각선을 표시 배열로 바로 검사하는 백트래킹은 2,057개를 지난다.</li>
+    <li>부분집합의 합은 수가 양수일 때 정렬 + 넘침 + 남은 합 상한으로 자른다. 음수가 섞이면 이 조건들은 틀린다.</li>
+    <li>순열은 쓰지 않은 수, 조합은 마지막 수보다 큰 수를 고르는 차이뿐이다. 출력은 P(n, k), C(n, k)개이고 사전식 순서로 나온다.</li>
+    <li>스도쿠 같은 제약 충족 문제에서는 후보가 가장 적은 칸부터 고르고 확실한 칸을 전파로 채우면 시도 수가 크게 준다(어려운 퍼즐에서 49,558번 → 2,024번).</li>
+    <li>가지치기는 지수의 밑을 줄일 뿐 지수를 없애지 못한다. n이 1 늘 때 노드 수가 몇 배가 되는지 재서 한계를 어림한다.</li>
+    <li>분기 한정법은 낙관적 상한이 현재 최선 이하인 가지를 자른다. 0/1 배낭에서는 분할 가능 배낭의 값이 안전하고 빡빡한 상한이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>5×5 판의 0행 0열과 1행 2열에 퀸이 있다. 2행에서 퀸을 놓을 수 있는 열은?</p><div class="opts">
+      <button class="opt">1열과 4열</button><button class="opt">3열과 4열</button><button class="opt">놓을 수 있는 열이 없다</button><button class="opt" data-correct>4열만</button>
+    </div><div class="quiz-exp">0열과 2열은 같은 열이다. 1열은 r + c = 3이 (1, 2)의 1 + 2 = 3과 같아 ↙ 대각선이 겹치고, 3열은 r − c = −1이 (1, 2)의 1 − 2 = −1과 같아 ↘ 대각선이 겹친다. 4열은 r − c = −2, r + c = 6으로 두 퀸과 모두 다르다.</div></div>
+    <div class="quiz-q"><p>정수(음수 포함)의 집합에서 합이 T인 부분집합을 찾는다. 동료가 “지금 합이 T를 넘으면 자른다”는 가지치기를 넣었다. 무엇이 문제인가?</p><div class="opts">
+      <button class="opt">문제없다. 노드 수만 준다</button><button class="opt" data-correct>뒤에 음수를 더해 T로 돌아오는 해를 놓칠 수 있다</button><button class="opt">해를 두 번 출력한다</button><button class="opt">정렬하지 않았으므로 무한 루프에 빠진다</button>
+    </div><div class="quiz-exp">넘치면 자르기는 “앞으로 더할 수가 모두 0 이상”일 때만 안전하다. 예를 들어 {5, −3}, T = 2에서 5를 넣은 순간 합이 2를 넘지만 −3을 더하면 해가 된다. 가지치기는 아래에 해가 없다는 것이 확실할 때만 해야 한다. 노드 수가 줄어도 답이 틀리면 소용없다.</div></div>
+    <div class="quiz-q"><p>아래 순열 생성 코드에서 <code>used[x] = False</code> 줄을 빠뜨렸다. <code>n = 3</code>이면 무엇이 출력될까?<br><code>for x in 1..n: if not used[x]: used[x] = True; path.append(x); gen(); path.pop()</code></p><div class="opts">
+      <button class="opt" data-correct>[1, 2, 3] 하나만</button><button class="opt">6개 모두, 순서만 다르게</button><button class="opt">[1, 2, 3]과 [1, 3, 2] 두 개</button><button class="opt">아무것도 출력되지 않는다</button>
+    </div><div class="quiz-exp">처음 [1, 2, 3]을 출력하고 돌아오면 3, 2, 1이 모두 ‘쓴 것’으로 남는다. 그 뒤로는 어느 깊이에서도 고를 수가 없어 출력이 더 나오지 않는다. 되돌리기는 상태를 선택 전으로 완전히 돌려놓아야 한다. path만 되돌리고 표시를 지우지 않은 것이 버그다.</div></div>
+    <div class="quiz-q"><p>분기 한정법으로 0/1 배낭을 푸는 중이다. 어떤 노드에서 지금 가치는 20, 남은 용량은 5, 남은 물건은 가치 밀도 순으로 (무게 2, 가치 12), (무게 4, 가치 16)이다. 지금까지의 최선이 45라면?</p><div class="opts">
+      <button class="opt">상한이 48이므로 내려간다</button><button class="opt">상한이 36이므로 자른다</button><button class="opt" data-correct>상한이 44이므로 자른다</button><button class="opt">상한을 알 수 없으므로 반드시 내려간다</button>
+    </div><div class="quiz-exp">분할 가능 배낭으로 상한을 구하면 20 + 12(첫 물건을 통째로, 남은 용량 3) + 16 × 3/4 = 20 + 12 + 12 = 44다. 44 ≤ 45이므로 이 가지를 끝까지 가도 최선을 이길 수 없다. 48은 둘째 물건을 통째로 넣은 값인데 용량을 넘는다. 36은 둘째 물건을 아예 빼서 상한이 아니다.</div></div>
+    <div class="quiz-q"><p>스도쿠 풀이기가 다음 칸을 고를 때 후보가 가장 적은 칸을 고르는(MRV) 가장 중요한 이유는?</p><div class="opts">
+      <button class="opt">후보를 세는 비용이 가장 적어서</button><button class="opt" data-correct>틀릴 가지를 트리 위쪽에서 일찍 드러내 한꺼번에 잘라 내려고</button><button class="opt">해가 여러 개일 때 사전식으로 가장 앞선 해를 찾으려고</button><button class="opt">단서가 많은 퍼즐에서만 정답을 보장하려고</button>
+    </div><div class="quiz-exp">후보가 둘인 칸에서는 틀린 가지가 하나뿐이고, 후보가 0이면 즉시 실패를 안다. 실패를 위쪽에서 발견하면 그 아래의 서브트리 전체를 건너뛴다(실패 우선 원칙). 후보를 세는 일은 오히려 비용을 더한다. 정답 보장은 고르는 순서와 관계없이 백트래킹이 이미 해 준다.</div></div>
+    <div class="quiz-q"><p>1~5에서 3개를 고르는 조합을 “마지막 수보다 큰 수만 고른다”는 규칙으로 생성한다(다른 가지치기 없음). 생성 트리의 노드는 루트를 포함해 몇 개인가?</p><div class="opts">
+      <button class="opt">10개</button><button class="opt">16개</button><button class="opt" data-correct>26개</button><button class="opt">31개</button>
+    </div><div class="quiz-exp">깊이 0에 1개, 깊이 1에 5개(4와 5에서 시작하는 것도 만든다), 깊이 2에 C(5, 2) = 10개, 깊이 3에 C(5, 3) = 10개로 26개다. 10개는 출력(잎) 수다. 남은 수가 모자란 노드를 자르면 깊이 1의 [4], [5]와 깊이 2의 [1, 5], [2, 5], [3, 5], [4, 5] 같은 노드가 사라진다.</div></div>
+    <div class="quiz-q"><p>가지가 2개씩인 이진 트리에서 답이 깊이 10에 있다. 반복 깊이 증가가 깊이 제한 0, 1, …, 10을 차례로 돌며 방문하는 노드의 총수는, 깊이 10까지 한 번 도는 노드 수(2,047개)의 약 몇 배인가?</p><div class="opts">
+      <button class="opt">약 1.1배</button><button class="opt" data-correct>약 2배</button><button class="opt">약 10배</button><button class="opt">약 11배</button>
+    </div><div class="quiz-exp">깊이 d까지의 노드 수는 2^(d+1) − 1이므로 d = 0~10을 모두 더하면 4,094 − 11 = 4,083개로 2,047개의 약 2배다. 일반적으로 가지 수가 b이면 약 b/(b − 1)배다. b = 10이면 1.1배이지만 b = 2이면 마지막 층이 나머지를 합친 것과 비슷해 낭비가 두 배가 된다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const mark = (code, k) => code.querySelectorAll(".ln").forEach((l, i) => l.classList.toggle("on", i === k));
+  const vars = (id, o) => { $(id).innerHTML = Object.entries(o).map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join(""); };
+  const msg = (el, text, kind) => { el.className = "practice-msg" + (kind ? " " + kind : ""); el.textContent = text; };
+  const cnt = (v) => ST.num(v) + "<small>개</small>";
+  const drawBoard = (ctx, w, h, n, paint, pad = 10) => {
+    const S = Math.floor(Math.min(w - 2 * pad, h - 2 * pad) / n), x0 = Math.round((w - S * n) / 2) + (pad > 10 ? 6 : 0), y0 = Math.round((h - S * n) / 2) + (pad > 10 ? 6 : 0), P = ST.palette();
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) { ctx.fillStyle = P.surface; ctx.fillRect(x0 + c * S, y0 + r * S, S, S); if ((r + c) % 2) { ctx.fillStyle = P.faint; ctx.globalAlpha = 0.12; ctx.fillRect(x0 + c * S, y0 + r * S, S, S); ctx.globalAlpha = 1; } }
+    paint(x0, y0, S, P);
+    ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 + 0.5, S * n, S * n);
+    return { x0, y0, S };
+  };
+  const queen = (ctx, x, y, S, color, txt) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x + S / 2, y + S / 2, S * 0.34, 0, 7); ctx.fill(); ST.text(ctx, "Q", x + S / 2, y + S / 2 + 1, { align: "center", size: Math.max(10, S * 0.36), bold: true, color: txt }); };
+  const attacked = (q, r, c) => queensConflict(q, r, c) != null;
+
+  /* N-퀸 단계 재생 */
+  {
+    let run = null, view = null, sp = null;
+    const n = ST.range("nq-n", (v) => v + "×" + v, () => calc()), mode = ST.seg("nq-mode", () => calc());
+    const code = $("nq-code");
+    const state = (k) => {
+      const q = new Array(n()).fill(-1); let nodes = 1, tries = 0, sols = 0;
+      for (let i = 0; i < k; i++) { const e = run.trace[i]; if (e[0] === "place") { q[e[1]] = e[2]; nodes++; } else if (e[0] === "remove") q[e[1]] = -1; else if (e[0] === "try") tries++; else if (e[0] === "sol") sols++; }
+      return { q, nodes, tries, sols, e: k ? run.trace[k - 1] : null };
+    };
+    const calc = () => {
+      run = queensRun(n(), mode() === "first", true);
+      const brute = queensBrute(n(), mode() === "first" ? run.first : null);
+      ST.stat("nq-o1", cnt(run.nodes)); ST.stat("nq-o2", ST.num(run.tries) + "<small>번</small>"); ST.stat("nq-o3", run.sols + "<small>개</small>");
+      ST.stat("nq-o4", ST.num(brute) + `<small>개 (×${ST.num(brute / run.nodes, 0)})</small>`);
+      if (sp) sp.reset();
+    };
+    calc();
+    let cur = null;
+    view = ST.canvas("#cv-nq", (ctx, w, h) => {
+      if (!cur) return;
+      const N = n(), { q, e } = cur;
+      drawBoard(ctx, w, h, N, (x0, y0, S, P) => {
+        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (q[r] < 0 && attacked(q, r, c)) { ctx.fillStyle = P.bad; ctx.globalAlpha = 0.1; ctx.fillRect(x0 + c * S, y0 + r * S, S, S); ctx.globalAlpha = 1; }
+        const solved = e && e[0] === "sol";
+        if (e && e[0] === "try") {
+          const [, r, c, ok] = e; ctx.fillStyle = ok ? P.accent : P.bad; ctx.globalAlpha = 0.35; ctx.fillRect(x0 + c * S, y0 + r * S, S, S); ctx.globalAlpha = 1;
+          ctx.strokeStyle = ok ? P.accent : P.bad; ctx.lineWidth = 2.5; ctx.strokeRect(x0 + c * S + 1.5, y0 + r * S + 1.5, S - 3, S - 3);
+          if (!ok) { const cf = queensConflict(q, r, c); if (cf) { ST.arrow(ctx, x0 + cf[1] * S + S / 2, y0 + cf[0] * S + S / 2, x0 + c * S + S / 2, y0 + r * S + S / 2, { color: P.bad, lw: 2 }); ST.text(ctx, "×", x0 + c * S + S / 2, y0 + r * S + S / 2, { align: "center", size: S * 0.5, bold: true, color: P.bad }); } }
+        }
+        if (e && e[0] === "remove") { ST.text(ctx, "↶", x0 + e[2] * S + S / 2, y0 + e[1] * S + S / 2, { align: "center", size: S * 0.5, color: P.dim }); }
+        q.forEach((c, r) => { if (c >= 0) queen(ctx, x0 + c * S, y0 + r * S, S, solved ? P.ok : e && e[0] === "place" && e[1] === r ? P.accent : P.c2, P.onAccent); });
+      });
+    }, { aspect: 1, maxHeight: 360, minHeight: 240 });
+    sp = ST.stepper("nq-step", {
+      total: () => run.trace.length, speed: 4,
+      onStep: (k) => {
+        cur = state(k); const e = cur.e, ln = !e ? 0 : { try: 3, place: 4, remove: 6, sol: 1 }[e[0]];
+        mark(code, ln);
+        let verdict = "—";
+        if (e && e[0] === "try") { const cf = e[3] ? null : queensConflict(cur.q, e[1], e[2]); verdict = e[3] ? "비었음 → 놓는다" : `(${cf[0]}, ${cf[1]})와 같은 ${cf[2]}`; }
+        else if (e && e[0] === "place") verdict = "놓고 다음 행으로"; else if (e && e[0] === "remove") verdict = "되돌림"; else if (e && e[0] === "sol") verdict = "해!";
+        vars("nq-vars", { r: e ? e[1] : 0, c: e && e[2] >= 0 ? e[2] : "—", "퀸(행별 열)": "[" + cur.q.filter((c) => c >= 0).join(", ") + "]", 판정: verdict, "노드": cur.nodes, "해": cur.sols });
+        if (view) view.redraw();
+      },
+    });
+  }
+  function queensRun(n, first, record) {
+    const cols = [], C = new Array(n).fill(false), D1 = new Array(2 * n).fill(false), D2 = new Array(2 * n).fill(false), trace = [];
+    let nodes = 1, tries = 0, sols = 0, firstSol = null;
+    const go = (r) => {
+      if (r === n) { sols++; if (!firstSol) firstSol = cols.slice(); if (record) trace.push(["sol", r, -1]); return first; }
+      for (let c = 0; c < n; c++) {
+        tries++;
+        const ok = !C[c] && !D1[r - c + n] && !D2[r + c];
+        if (record) trace.push(["try", r, c, ok]);
+        if (!ok) continue;
+        nodes++; cols.push(c); C[c] = D1[r - c + n] = D2[r + c] = true;
+        if (record) trace.push(["place", r, c]);
+        if (go(r + 1)) return true;
+        cols.pop(); C[c] = D1[r - c + n] = D2[r + c] = false;
+        if (record) trace.push(["remove", r, c]);
+      }
+      return false;
+    };
+    go(0);
+    return { nodes, tries, sols, first: firstSol, trace };
+  }
+  function queensBrute(n, firstSol) {
+    let nodes = 0, val = 0;
+    for (let k = 0; k <= n; k++) { if (firstSol) { nodes += val + 1; if (k < n) val = val * n + firstSol[k]; } else nodes += Math.pow(n, k); }
+    return nodes;
+  }
+  function queensPermNodes(n) {
+    let s = 0, p = 1;
+    for (let k = 0; k <= n; k++) { s += p; p *= n - k; }
+    return s;
+  }
+  function queensConflict(queens, r, c) {
+    for (let i = 0; i < queens.length; i++) {
+      const q = queens[i]; if (q < 0 || i === r) continue;
+      if (q === c) return [i, q, "열"];
+      if (i - q === r - c) return [i, q, "↘ 대각선"];
+      if (i + q === r + c) return [i, q, "↙ 대각선"];
+    }
+    return null;
+  }
+  function queensComplete(queens) {
+    const n = queens.length, q = queens.slice();
+    for (let r = 0; r < n; r++) if (q[r] >= 0) { const v = q[r]; q[r] = -1; if (queensConflict(q, r, v)) return null; q[r] = v; }
+    const go = (r) => {
+      if (r === n) return true;
+      if (q[r] >= 0) return go(r + 1);
+      for (let c = 0; c < n; c++) if (!queensConflict(q, r, c)) { q[r] = c; if (go(r + 1)) return true; q[r] = -1; }
+      return false;
+    };
+    return go(0) ? q : null;
+  }
+  function queensBlockedRow(queens) {
+    for (let r = 0; r < queens.length; r++) if (queens[r] < 0 && queens.every((_, c) => queensConflict(queens, r, c) != null)) return r;
+    return -1;
+  }
+  function queensPuzzle(n, seed) {
+    const r = AL.rng(seed);
+    for (;;) { const q = new Array(n).fill(-1), row = r.int(n); q[row] = r.int(n); if (queensComplete(q)) return q; }
+  }
+
+  /* 직접 해보기: 퀸 놓기 */
+  {
+    let n = 6, seed = 1, q = [], fixed = [], hist = [], hint = null, ok = 0, tried = 0, undos = 0, layout = null, view = null;
+    const el = $("qp-msg");
+    const score = () => { ST.stat("qp-o1", `${ok} / ${tried}`); ST.stat("qp-o2", undos + "<small>번</small>"); ST.stat("qp-o3", `${q.filter((c) => c >= 0).length} / ${n}`); };
+    const reset = () => { q = queensPuzzle(n, seed); fixed = q.map((c) => c >= 0); hist = []; hint = null; score(); const r0 = q.findIndex((c) => c >= 0); msg(el, `${r0}행 ${q[r0]}열의 퀸은 고정이다. 나머지 ${n - 1}개를 놓아 보자.`); if (view) view.redraw(); };
+    const size = ST.seg("qp-n", (v) => { n = +v; reset(); });
+    const click = (x, y) => {
+      if (!layout) return;
+      const c = Math.floor((x - layout.x0) / layout.S), r = Math.floor((y - layout.y0) / layout.S);
+      if (r < 0 || c < 0 || r >= n || c >= n) return;
+      hint = null;
+      if (q[r] === c) { if (fixed[r]) msg(el, "미리 놓은 퀸은 치울 수 없다.", "bad"); else { q[r] = -1; hist = hist.filter((h) => h !== r); undos++; msg(el, `${r}행의 퀸을 치웠다.`); } score(); view.redraw(); return; }
+      if (q[r] >= 0) { msg(el, `${r}행에는 이미 퀸이 있다. 한 행에 하나만 놓는다(먼저 그 퀸을 눌러 치운다).`, "bad"); return; }
+      tried++;
+      const cf = queensConflict(q, r, c);
+      if (cf) { msg(el, `충돌: (${r}, ${c}) 칸은 (${cf[0]}, ${cf[1]})의 퀸과 같은 ${cf[2]} 위에 있다.`, "bad"); score(); view.redraw(); return; }
+      q[r] = c; hist.push(r); ok++;
+      if (q.every((v) => v >= 0)) msg(el, `성공! 퀸 ${n}개를 서로 공격하지 않게 놓았다: (${q.join(", ")}). ‘새 문제’로 다른 판을 해 보자.`, "ok");
+      else { const b = queensBlockedRow(q); if (b >= 0) msg(el, `충돌은 없지만 막혔다: ${b}행에는 놓을 칸이 하나도 없다. ‘되돌리기’로 마지막 퀸을 치우고 다른 칸을 시도한다.`, "bad"); else msg(el, `좋다. (${r}, ${c}) 칸은 앞의 퀸과 충돌하지 않는다.`, "ok"); }
+      score(); view.redraw();
+    };
+    view = ST.canvas("#cv-qp", (ctx, w, h) => {
+      layout = drawBoard(ctx, w, h, n, (x0, y0, S, P) => {
+        if ($("qp-show").checked) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q[r] !== c && attacked(q, r, c)) { ctx.fillStyle = P.bad; ctx.globalAlpha = 0.14; ctx.fillRect(x0 + c * S, y0 + r * S, S, S); ctx.globalAlpha = 1; }
+        if (hint) { ctx.strokeStyle = P.ok; ctx.lineWidth = 3; ctx.setLineDash([5, 4]); ctx.strokeRect(x0 + hint[1] * S + 2, y0 + hint[0] * S + 2, S - 4, S - 4); ctx.setLineDash([]); }
+        q.forEach((c, r) => { if (c < 0) return; queen(ctx, x0 + c * S, y0 + r * S, S, q.every((v) => v >= 0) ? P.ok : P.c2, P.onAccent); if (fixed[r]) { ctx.strokeStyle = P.text; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x0 + c * S + S / 2, y0 + r * S + S / 2, S * 0.38, 0, 7); ctx.stroke(); } });
+        for (let i = 0; i < n; i++) { ST.text(ctx, String(i), x0 - 8, y0 + i * S + S / 2, { align: "right", size: 10.5, color: P.dim, mono: true }); ST.text(ctx, String(i), x0 + i * S + S / 2, y0 - 8, { align: "center", size: 10.5, color: P.dim, mono: true }); }
+      }, 22);
+    }, { aspect: 1, maxHeight: 380, minHeight: 250 });
+    ST.drag("#cv-qp", { hit: () => null, move: () => {}, empty: click });
+    $("qp-show").addEventListener("change", () => view.redraw());
+    $("qp-undo").onclick = () => { const r = hist.pop(); if (r == null) { msg(el, "되돌릴 퀸이 없다.", "bad"); return; } msg(el, `${r}행 ${q[r]}열의 퀸을 되돌렸다. 같은 행의 다른 칸을 시도해 보자.`); q[r] = -1; undos++; hint = null; score(); view.redraw(); };
+    $("qp-hint").onclick = () => {
+      const comp = queensComplete(q);
+      if (!comp) { const last = hist[hist.length - 1]; hint = null; msg(el, last == null ? "이 판에는 해가 없다." : `지금 배치로는 끝까지 갈 수 없다. ${last}행 ${q[last]}열의 퀸부터 되돌려야 한다.`, "bad"); }
+      else { const r = q.findIndex((c) => c < 0); if (r < 0) { msg(el, "이미 다 놓았다.", "ok"); return; } hint = [r, comp[r]]; msg(el, `힌트: ${r}행 ${comp[r]}열(초록 점선)에 놓으면 끝까지 이을 수 있다.`); }
+      view.redraw();
+    };
+    $("qp-new").onclick = () => { seed++; reset(); };
+    reset();
+  }
+
+  /* 부분집합의 합 */
+  {
+    const EX = { book: ["3, 5, 6, 7", 15], big: ["12, 7, 19, 3, 25, 9, 14, 6, 21, 17, 4, 11", 60] };
+    let run = null, a = [], T = 15, view = null, sp = null, cur = 0, err = "";
+    const code = $("ss-code");
+    const parse = () => {
+      a = $("ss-a").value.split(/[,\s]+/).filter((s) => s !== "").map(Number).filter((v) => Number.isInteger(v) && v >= 1 && v <= 99).slice(0, 12);
+      T = Math.round(ST.clamp(Number($("ss-t").value) || 1, 1, 999));
+      err = a.length ? "" : "1~99의 정수를 쉼표로 적는다";
+    };
+    const calc = () => {
+      parse();
+      run = subsetRun(a, T, { sort: $("ss-sort").checked, over: $("ss-over").checked, rest: $("ss-rest").checked, first: mode() === "first" });
+      const full = Math.pow(2, a.length + 1) - 1;
+      ST.stat("ss-o1", cnt(run.nodes)); ST.stat("ss-o2", cnt(full)); ST.stat("ss-o3", run.sols.length + "<small>개</small>");
+      ST.stat("ss-o4", run.sols.length ? run.sols[0].map((i) => a[i]).sort((x, y) => x - y).join(" + ") + " = " + T : err || "없음");
+      if (sp) sp.reset();
+    };
+    const mode = ST.seg("ss-mode", calc);
+    ST.seg("ss-ex", (v) => { $("ss-a").value = EX[v][0]; $("ss-t").value = EX[v][1]; calc(); });
+    ["ss-a", "ss-t"].forEach((id) => $(id).addEventListener("input", calc));
+    ["ss-sort", "ss-over", "ss-rest"].forEach((id) => $(id).addEventListener("change", calc));
+    calc();
+    const KIND = { open: "더 내려간다", sol: "해", leaf: "끝(합이 다름)", "cut-rest": "남은 합 부족 → 자름", "cut-over": "다음 수가 넘침 → 자름", skip: "넣으면 넘침 → 넣는 가지 생략" };
+    view = ST.canvas("#cv-ss", (ctx, w, h) => {
+      const P = ST.palette(), n = a.length, tr = run.trace.slice(0, cur);
+      if (!n) { ST.text(ctx, err, w / 2, h / 2, { align: "center", color: P.dim }); return; }
+      if (n <= 6) {
+        const depth = (id) => Math.floor(Math.log2(id + 1)), X = (id) => { const d = depth(id); return 12 + ((id - (2 ** d - 1) + 0.5) * (w - 24)) / 2 ** d; }, Y = (d) => 22 + (d * (h - 44)) / n;
+        const r = Math.max(2.5, Math.min(13, (w - 24) / 2 ** n / 2 - 1)), big = r >= 11;
+        ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+        for (let id = 1; id < 2 ** (n + 1) - 1; id++) { const p = (id - 1) >> 1; ctx.beginPath(); ctx.moveTo(X(p), Y(depth(p))); ctx.lineTo(X(id), Y(depth(id))); ctx.stroke(); }
+        for (let id = 0; id < 2 ** (n + 1) - 1; id++) { ctx.fillStyle = P.faint; ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(X(id), Y(depth(id)), Math.max(1.5, r * 0.35), 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+        tr.forEach((e) => { if (e.id) { const p = (e.id - 1) >> 1; ctx.strokeStyle = e.kind === "skip" ? P.bad : P.c2; ctx.lineWidth = 2; ctx.setLineDash(e.kind === "skip" ? [3, 3] : []); ctx.beginPath(); ctx.moveTo(X(p), Y(depth(p))); ctx.lineTo(X(e.id), Y(depth(e.id))); ctx.stroke(); ctx.setLineDash([]); } });
+        tr.forEach((e, i) => {
+          const last = i === tr.length - 1, col = last ? P.accent : e.kind === "sol" ? P.ok : e.kind.startsWith("cut") || e.kind === "skip" ? P.bad : P.c2;
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(e.id), Y(depth(e.id)), r, 0, 7); ctx.fill();
+          if (big) ST.text(ctx, String(e.s), X(e.id), Y(depth(e.id)) + 0.5, { align: "center", size: 10.5, bold: true, color: P.onAccent, mono: true });
+        });
+        for (let d = 0; d < n; d++) ST.text(ctx, "+" + run.order[d], 4, (Y(d) + Y(d + 1)) / 2, { size: 10.5, color: P.dim, mono: true });
+      } else {
+        const per = new Array(n + 1).fill(0); tr.forEach((e) => { if (e.kind !== "skip") per[e.i]++; });
+        const top = Math.max(2, ...run.trace.filter((e) => e.kind !== "skip").reduce((m, e) => (m[e.i]++, m), new Array(n + 1).fill(0)));
+        const ch = ST.chart(ctx, { x: 58, y: 16, w: w - 76, h: h - 62 }, { x: [-0.5, n + 0.5], y: [1, Math.pow(2, n) * 1.2], logY: true, xLabel: "깊이 i", yLabel: "노드 수(로그)", xTicks: AL.range(n + 1).filter((i) => w > 480 || i % 2 === 0), yFmt: (v) => ST.kn(v),
+          series: [{ data: AL.range(n + 1, (i) => [i, Math.pow(2, i)]), color: P.faint, width: 1.5, dash: [4, 4] }] });
+        ST.bars(ctx, ch, per.map((v, i) => [i - 0.35, i + 0.35, Math.max(1, v)]).filter((b, i) => per[i] > 0), { color: P.c2 });
+        ST.text(ctx, "점선: 전체 트리의 깊이별 노드 2^i · 막대 최대 " + ST.num(top), 64, 10, { size: 11, color: P.dim });
+      }
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 340 });
+    sp = ST.stepper("ss-step", {
+      total: () => run.trace.length, speed: 3,
+      onStep: (k) => {
+        cur = k; const e = k ? run.trace[k - 1] : null;
+        mark(code, !e ? 0 : { open: 5, sol: 1, leaf: 2, "cut-rest": 3, "cut-over": 4, skip: 4 }[e.kind]);
+        const n = a.length, rest = e ? AL.sum(run.order.slice(Math.min(e.i, n))) : AL.sum(a);
+        vars("ss-vars", { i: e ? e.i : 0, s: e ? e.s : 0, T, "남은 합": rest, 판정: e ? KIND[e.kind] : "시작", "정렬 순서": run.order.join(" ") });
+        if (view) view.redraw();
+      },
+    });
+  }
+  function subsetRun(a0, T, o) {
+    const idx = a0.map((_, i) => i);
+    if (o.sort) idx.sort((p, q) => a0[p] - a0[q] || p - q);
+    const a = idx.map((i) => a0[i]), n = a.length, rest = new Array(n + 1).fill(0), trace = [], sols = [];
+    for (let i = n - 1; i >= 0; i--) rest[i] = rest[i + 1] + a[i];
+    const prune = o.over || o.rest, pick = [];
+    let nodes = 0, stop = false;
+    const go = (i, s, id) => {
+      nodes++;
+      const ev = { id, i, s, kind: "open" }; if (!o.norec) trace.push(ev);
+      if (prune && s === T) { ev.kind = "sol"; sols.push(pick.map((k) => idx[k])); stop = !!o.first; return; }
+      if (i === n) { if (s === T) { ev.kind = "sol"; sols.push(pick.map((k) => idx[k])); stop = !!o.first; } else ev.kind = "leaf"; return; }
+      if (o.rest && s + rest[i] < T) { ev.kind = "cut-rest"; return; }
+      if (o.over && o.sort && s + a[i] > T) { ev.kind = "cut-over"; return; }
+      if (!o.over || s + a[i] <= T) { pick.push(i); go(i + 1, s + a[i], id * 2 + 1); pick.pop(); if (stop) return; }
+      else if (!o.norec) trace.push({ id: id * 2 + 1, i: i + 1, s: s + a[i], kind: "skip" });
+      go(i + 1, s, id * 2 + 2);
+    };
+    go(0, 0, 0);
+    return { nodes, sols, trace, order: a, idx };
+  }
+
+  /* 생성 트리 */
+  {
+    let run = null, nodes = [], view = null, sp = null, cur = null;
+    const code = $("gn-code");
+    const calc = () => {
+      const N = n(), K = Math.min(k(), N);
+      run = genRun(N, K, kind());
+      nodes = []; const byKey = {};
+      run.trace.forEach((e) => { if (e[0] === "enter") { const key = e[1].join(","); byKey[key] = nodes.length; nodes.push({ path: e[1], kids: [] }); if (e[1].length) nodes[byKey[e[1].slice(0, -1).join(",")]].kids.push(nodes.length - 1); } });
+      let leaf = 0; const lay = (i, d) => { const nd = nodes[i]; nd.d = d; if (!nd.kids.length) { nd.x = leaf++; return nd.x; } const xs = nd.kids.map((c) => lay(c, d + 1)); nd.x = (xs[0] + xs[xs.length - 1]) / 2; return nd.x; };
+      lay(0, 0); nodes.leaves = leaf;
+      const f = kind() === "perm" ? `P(${N}, ${K}) = ${run.out.length}` : kind() === "comb" ? `C(${N}, ${K}) = ${run.out.length}` : `2${AL.sup(N)} = ${run.out.length}`;
+      ST.stat("gn-o1", run.out.length + "<small>개</small>"); ST.stat("gn-o2", run.nodes + "<small>개</small>"); ST.stat("gn-o3", f);
+      $("gn-k").disabled = kind() === "sub";
+      if (sp) sp.reset();
+    };
+    const kind = ST.seg("gn-kind", calc), n = ST.range("gn-n", (v) => v, () => { if (k() > n()) k.set(n()); else calc(); }), k = ST.range("gn-k", (v) => v, () => { if (k() > n()) k.set(n()); else calc(); });
+    calc();
+    view = ST.canvas("#cv-gn", (ctx, w, h) => {
+      if (!cur) return;
+      const P = ST.palette(), D = Math.max(1, ...nodes.map((nd) => nd.d)), X = (x) => 16 + (nodes.leaves > 1 ? (x * (w - 32)) / (nodes.leaves - 1) : (w - 32) / 2), Y = (d) => 20 + (d * (h - 50)) / D;
+      const key = cur.path.join(","), done = new Set(cur.seen), labels = nodes.leaves <= 60;
+      nodes.forEach((nd) => nd.kids.forEach((c) => { const on = done.has(nodes[c].path.join(",")); ctx.strokeStyle = on ? P.c2 : P.grid; ctx.lineWidth = on ? 1.6 : 1; ctx.beginPath(); ctx.moveTo(X(nd.x), Y(nd.d)); ctx.lineTo(X(nodes[c].x), Y(nodes[c].d)); ctx.stroke(); }));
+      const r = Math.max(2, Math.min(9, (w - 32) / Math.max(1, nodes.leaves) / 2 - 0.5));
+      nodes.forEach((nd) => {
+        const kk = nd.path.join(","), isCur = kk === key, seen = done.has(kk), out = cur.outs.has(kk);
+        ctx.fillStyle = isCur ? P.accent : out ? P.ok : seen ? P.c2 : P.faint; ctx.globalAlpha = seen || isCur ? 1 : 0.4; ctx.beginPath(); ctx.arc(X(nd.x), Y(nd.d), r, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+        if (labels && nd.path.length && (nd.d === D || nodes.leaves <= 24)) ST.text(ctx, String(nd.path[nd.path.length - 1]), X(nd.x), Y(nd.d) + r + 9, { align: "center", size: w < 480 ? 9 : 10.5, color: P.dim, mono: true });
+      });
+    }, { aspect: 0.55, minHeight: 220, maxHeight: 320 });
+    sp = ST.stepper("gn-step", {
+      total: () => run.trace.length, speed: 4,
+      onStep: (s) => {
+        const seen = [""], outs = new Set(), outList = []; let path = [];
+        for (let i = 0; i < s; i++) { const e = run.trace[i]; path = e[1]; if (e[0] === "enter") seen.push(e[1].join(",")); if (e[0] === "out") { outs.add(e[1].join(",")); outList.push(e[1]); } }
+        cur = { path, seen, outs };
+        const e = s ? run.trace[s - 1] : null;
+        mark(code, !e ? 0 : { enter: 0, out: 1, push: 4, pop: 6 }[e[0]]);
+        vars("gn-vars", { path: "[" + path.join(", ") + "]", "사건": !e ? "시작" : { enter: "gen 호출", out: "출력", push: "붙임", pop: "뗌" }[e[0]], "출력한 수": outList.length });
+        $("gn-out").innerHTML = outList.length ? outList.map((p, i) => `<span class="cell${i === outList.length - 1 && e && e[0] === "out" ? " hot" : ""}">${p.length ? p.join("") : "∅"}</span>`).join("") : '<span class="scale-note">아직 출력이 없다</span>';
+        if (view) view.redraw();
+      },
+    });
+  }
+  function genRun(n, k, kind) {
+    const trace = [], out = [], path = [], used = new Array(n + 1).fill(false);
+    let nodes = 0;
+    const go = (start) => {
+      nodes++; trace.push(["enter", path.slice()]);
+      if (kind === "sub") { out.push(path.slice()); trace.push(["out", path.slice()]); }
+      else if (path.length === k) { out.push(path.slice()); trace.push(["out", path.slice()]); return; }
+      for (let x = kind === "perm" ? 1 : start; x <= n; x++) {
+        if (kind === "perm" && used[x]) continue;
+        path.push(x); used[x] = true; trace.push(["push", path.slice()]);
+        go(x + 1);
+        path.pop(); used[x] = false; trace.push(["pop", path.slice()]);
+      }
+    };
+    go(1);
+    return { trace, out, nodes };
+  }
+
+  /* 스도쿠 */
+  {
+    const PUZ = { easy: "530070000600195000098000060800060003400803001700020006060000280000419005000080079", hard: "800000000003600000070090200050007000000045700000100030001000068008500010090000400", empty: "0".repeat(81) };
+    const NAMES = ["단순", "MRV만", "MRV + 전파"], WHY = { guess: "갈림길에서 고름", only: "후보가 하나뿐", single: "유일 후보(전파)", hidden: "숨은 유일 후보(전파)" };
+    let grid = [], sel = 40, res = [], run = null, view = null, sp = null, cur = null;
+    const code = $("sd-code");
+    const conflicts = () => { const bad = new Set(); for (let i = 0; i < 81; i++) if (grid[i]) for (let j = i + 1; j < 81; j++) if (grid[j] === grid[i] && (Math.floor(i / 9) === Math.floor(j / 9) || i % 9 === j % 9 || (Math.floor(i / 27) === Math.floor(j / 27) && Math.floor((i % 9) / 3) === Math.floor((j % 9) / 3)))) { bad.add(i); bad.add(j); } return bad; };
+    const calc = () => {
+      res = [0, 1, 2].map((m) => sudokuSolve(grid, m, m === +mode() ? 20000 : 0, 1e6));
+      run = res[+mode()];
+      const st = (r) => (r.bad >= 0 ? "해 없음(단서 충돌)" : r.capped ? "100만 번에서 멈춤" : r.solved ? "풀림" : "해 없음");
+      $("sd-tab").innerHTML = "<thead><tr><th>방법</th><th>숫자를 쓴 횟수</th><th>갈림길에서 고른 횟수</th><th>결과</th></tr></thead><tbody>" + res.map((r, m) => `<tr${m === +mode() ? ' class="hl"' : ""}><td>${NAMES[m]}</td><td class="num">${ST.num(r.tries)}</td><td class="num">${ST.num(r.guesses)}</td><td>${st(r)}</td></tr>`).join("") + "</tbody>";
+      ST.stat("sd-o1", ST.num(run.tries) + "<small>번</small>"); ST.stat("sd-o2", ST.num(run.guesses) + "<small>번</small>"); ST.stat("sd-o3", st(run));
+      if (sp) sp.reset();
+    };
+    const load = (v) => { grid = PUZ[v].split("").map(Number); calc(); };
+    const puz = ST.seg("sd-puz", load), mode = ST.seg("sd-mode", calc);
+    grid = PUZ.easy.split("").map(Number); calc();
+    let lay = null;
+    view = ST.canvas("#cv-sd", (ctx, w, h) => {
+      if (!cur) return;
+      const P = ST.palette(), S = Math.floor(Math.min(w - 16, h - 16) / 9), x0 = Math.round((w - 9 * S) / 2), y0 = Math.round((h - 9 * S) / 2), bad = conflicts();
+      lay = { x0, y0, S };
+      for (let i = 0; i < 81; i++) {
+        const x = x0 + (i % 9) * S, y = y0 + Math.floor(i / 9) * S;
+        ctx.fillStyle = i === cur.at ? P.accent : bad.has(i) ? P.bad : i === sel ? P.c2 : P.surface; ctx.globalAlpha = i === cur.at ? 0.3 : bad.has(i) ? 0.3 : i === sel ? 0.18 : 1; ctx.fillRect(x, y, S, S); ctx.globalAlpha = 1;
+        const d = grid[i] || cur.g[i];
+        if (d) ST.text(ctx, String(d), x + S / 2, y + S / 2 + 1, { align: "center", size: S * 0.55, bold: !!grid[i], mono: true, color: grid[i] ? (bad.has(i) ? P.bad : P.text) : cur.why[i] === "guess" ? P.accent : P.c2 });
+      }
+      for (let k = 0; k <= 9; k++) { ctx.strokeStyle = k % 3 ? P.grid : P.text; ctx.lineWidth = k % 3 ? 1 : 2; ctx.beginPath(); ctx.moveTo(x0 + k * S, y0); ctx.lineTo(x0 + k * S, y0 + 9 * S); ctx.moveTo(x0, y0 + k * S); ctx.lineTo(x0 + 9 * S, y0 + k * S); ctx.stroke(); }
+    }, { aspect: 1, maxHeight: 380, minHeight: 260 });
+    sp = ST.stepper("sd-step", {
+      total: () => run.trace.length, speed: 30,
+      onStep: (k) => {
+        const g = new Array(81).fill(0), why = new Array(81).fill("");
+        for (let i = 0; i < k; i++) { const e = run.trace[i]; if (e[0] === "set") { g[e[1]] = e[2]; why[e[1]] = e[3]; } else g[e[1]] = 0; }
+        const e = k ? run.trace[k - 1] : null;
+        cur = { g, why, at: e ? e[1] : -1 };
+        mark(code, !e ? 0 : e[0] === "unset" ? 5 : e[3] === "single" || e[3] === "hidden" ? 1 : 4);
+        vars("sd-vars", { "칸(행, 열)": e ? `(${Math.floor(e[1] / 9)}, ${e[1] % 9})` : "—", "숫자": e && e[0] === "set" ? e[2] : "—", "이유": !e ? "시작" : e[0] === "unset" ? "되돌림" : WHY[e[3]], "단계": `${k} / ${run.trace.length}${run.trace.length >= 20000 ? "(기록 끝)" : ""}` });
+        if (view) view.redraw();
+      },
+    });
+    const setDigit = (d) => { if (sel < 0) return; grid[sel] = d; calc(); };
+    ST.drag("#cv-sd", { hit: () => null, move: () => {}, empty: (x, y) => { if (!lay) return; const c = Math.floor((x - lay.x0) / lay.S), r = Math.floor((y - lay.y0) / lay.S); if (r >= 0 && c >= 0 && r < 9 && c < 9) { sel = r * 9 + c; view.redraw(); } } });
+    $("sd-pad").querySelectorAll("button").forEach((b) => (b.onclick = () => setDigit(+b.dataset.d)));
+    $("cv-sd").addEventListener("keydown", (ev) => { if (/^[0-9]$/.test(ev.key)) { setDigit(+ev.key); ev.preventDefault(); } else if (ev.key === "Backspace" || ev.key === "Delete") { setDigit(0); ev.preventDefault(); } });
+    void puz;
+  }
+  function sudokuSolve(grid0, mode, cap, limit) {
+    const g = grid0.slice(), R = new Array(9).fill(0), Cm = new Array(9).fill(0), B = new Array(9).fill(0), trace = [], UNITS = [];
+    const box = (i) => 3 * Math.floor(i / 27) + Math.floor((i % 9) / 3), bits = (m) => { let c = 0; while (m) { m &= m - 1; c++; } return c; };
+    for (let k = 0; k < 9; k++) UNITS.push(AL.range(9, (j) => k * 9 + j), AL.range(9, (j) => j * 9 + k), AL.range(9, (j) => (3 * Math.floor(k / 3) + Math.floor(j / 3)) * 9 + 3 * (k % 3) + (j % 3)));
+    let tries = 0, guesses = 0, capped = false;
+    for (let i = 0; i < 81; i++) {
+      const d = g[i]; if (!d) continue; const b = 1 << d;
+      if ((R[Math.floor(i / 9)] | Cm[i % 9] | B[box(i)]) & b) return { solved: false, bad: i, grid: g, tries, guesses, trace, capped };
+      R[Math.floor(i / 9)] |= b; Cm[i % 9] |= b; B[box(i)] |= b;
+    }
+    const cand = (i) => 1022 & ~(R[Math.floor(i / 9)] | Cm[i % 9] | B[box(i)]);
+    const put = (i, d, why) => { const b = 1 << d; g[i] = d; R[Math.floor(i / 9)] |= b; Cm[i % 9] |= b; B[box(i)] |= b; tries++; if (why === "guess") guesses++; if (trace.length < cap) trace.push(["set", i, d, why]); };
+    const take = (i) => { const b = ~(1 << g[i]); R[Math.floor(i / 9)] &= b; Cm[i % 9] &= b; B[box(i)] &= b; g[i] = 0; if (trace.length < cap) trace.push(["unset", i]); };
+    const LIMIT = limit || 3e6;
+    const plain = (pos) => {
+      while (pos < 81 && g[pos]) pos++;
+      if (pos === 81) return true;
+      const m = cand(pos), many = bits(m) > 1;
+      for (let d = 1; d <= 9; d++) if (m & (1 << d)) {
+        if (tries >= LIMIT) { capped = true; return false; }
+        put(pos, d, many ? "guess" : "only"); if (plain(pos + 1)) return true; take(pos);
+        if (capped) return false;
+      }
+      return false;
+    };
+    const mrv = () => {
+      let best = -1, bc = 10;
+      for (let i = 0; i < 81; i++) if (!g[i]) { const c = bits(cand(i)); if (c < bc) { bc = c; best = i; if (c <= 1) break; } }
+      if (best < 0) return true;
+      const m = cand(best);
+      for (let d = 1; d <= 9; d++) if (m & (1 << d)) {
+        if (tries >= LIMIT) { capped = true; return false; }
+        put(best, d, bc > 1 ? "guess" : "only"); if (mrv()) return true; take(best);
+        if (capped) return false;
+      }
+      return false;
+    };
+    const prop = () => {
+      const forced = [], undo = () => { for (let k = forced.length - 1; k >= 0; k--) take(forced[k]); return false; };
+      for (;;) {
+        let best = -1, bc = 10, fi = -1, fd = 0, why = "";
+        for (let i = 0; i < 81 && fi < 0; i++) if (!g[i]) {
+          const m = cand(i), c = bits(m);
+          if (c === 0) return undo();
+          if (c === 1) { fi = i; fd = 31 - Math.clz32(m); why = "single"; } else if (c < bc) { bc = c; best = i; }
+        }
+        if (fi < 0 && best < 0) return true;
+        for (let u = 0; u < 27 && fi < 0; u++) for (let d = 1; d <= 9 && fi < 0; d++) {
+          let cnt = 0, at = -1, placed = false;
+          for (const i of UNITS[u]) { if (g[i] === d) { placed = true; break; } if (!g[i] && (cand(i) & (1 << d))) { cnt++; at = i; } }
+          if (placed) continue;
+          if (cnt === 0) return undo();
+          if (cnt === 1) { fi = at; fd = d; why = "hidden"; }
+        }
+        if (fi >= 0) { put(fi, fd, why); forced.push(fi); continue; }
+        if (tries >= LIMIT) { capped = true; return undo(); }
+        const m = cand(best);
+        for (let d = 1; d <= 9; d++) if (m & (1 << d)) { put(best, d, "guess"); if (prop()) return true; take(best); if (capped) return undo(); }
+        return undo();
+      }
+    };
+    const solved = mode === 2 ? prop() : mode === 1 ? mrv() : plain(0);
+    return { solved, bad: -1, grid: g, tries, guesses, trace, capped };
+  }
+
+  /* n에 따른 노드 수 */
+  {
+    let qData = null, sData = null, seed = 1, view = null;
+    const prob = ST.seg("gr-prob", () => { const q = prob() === "queens"; $("gr-n").min = q ? 4 : 6; $("gr-n").max = q ? 12 : 20; n.set(ST.clamp(n(), q ? 4 : 6, q ? 12 : 20)); });
+    const n = ST.range("gr-n", (v) => v, () => view && view.redraw());
+    $("gr-go").onclick = () => { seed++; sData = null; if (prob() !== "subset") prob.set("subset"); else view.redraw(); };
+    const data = () => {
+      if (prob() === "queens") return qData || (qData = AL.range(9, (i) => { const N = i + 4; return { n: N, all: queensBrute(N), mid: queensPermNodes(N), bt: queensRun(N, false, false).nodes, first: queensRun(N, true, false).nodes }; }));
+      return sData || (sData = AL.range(15, (i) => { const N = i + 6, r = AL.rng(seed * 100 + N), a = AL.range(N, () => 1 + r.int(50)), T = Math.floor(AL.sum(a) / 2); return { n: N, all: Math.pow(2, N + 1) - 1, mid: subsetRun(a, T, { over: true, norec: true }).nodes, bt: subsetRun(a, T, { sort: true, over: true, rest: true, norec: true }).nodes, first: subsetRun(a, T, { sort: true, over: true, rest: true, first: true, norec: true }).nodes }; }));
+    };
+    view = ST.canvas("#cv-gr", (ctx, w, h) => {
+      const P = ST.palette(), D = data(), lo = D[0].n, hi = D[D.length - 1].n, top = Math.pow(10, Math.ceil(Math.log10(Math.max(...D.map((d) => d.all)))));
+      const N = ST.clamp(n(), lo, hi), d = D.find((x) => x.n === N);
+      ST.chart(ctx, null, { x: [lo, hi], y: [1, top], logY: true, xLabel: "n", yLabel: "노드 수(로그)", yFmt: (v) => (v >= 1e4 ? "10" + AL.sup(Math.round(Math.log10(v))) : ST.num(v)), xTicks: D.map((x) => x.n).filter((v) => w > 480 || v % 2 === 0),
+        series: [["all", P.c1], ["mid", P.c2], ["bt", P.c3], ["first", P.c4]].map(([k, c]) => ({ data: D.map((x) => [x.n, Math.max(1, x[k])]), color: c, width: 2.5, dash: k === "first" ? [5, 4] : null })),
+        vlines: [{ x: N, color: P.dim }], points: [{ x: N, y: d.all, color: P.c1, r: 4 }, { x: N, y: d.bt, color: P.c3, r: 4 }] });
+      ST.stat("gr-o1", cnt(d.all)); ST.stat("gr-o2", cnt(d.bt)); ST.stat("gr-o3", "×" + ST.num(d.all / d.bt, d.all / d.bt < 10 ? 1 : 0)); ST.stat("gr-o4", AL.dur(d.bt * 1e-8));
+    }, { aspect: 0.55, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* 분기 한정법 */
+  {
+    const BOOK = { items: [{ w: 4, v: 40 }, { w: 7, v: 42 }, { w: 5, v: 25 }, { w: 3, v: 12 }], W: 10 };
+    let seed = 1, inst = BOOK, run = null, other = null, view = null, sp = null, cur = 0;
+    const code = $("bb-code");
+    const calc = () => {
+      inst = ex() === "book" ? BOOK : knapItems(nn(), seed);
+      run = knapBnb(inst.items, inst.W, mode() === "bnb", 4000);
+      other = knapBnb(inst.items, inst.W, false, 0);
+      const dp = AL.knapsack(inst.items, inst.W).best, nI = inst.items.length;
+      ST.stat("bb-o1", run.best + (run.capped ? "" : run.best === dp ? "<small> = DP ✓</small>" : `<small> ≠ DP ${dp}</small>`));
+      ST.stat("bb-o2", cnt(run.nodes) + (run.capped ? "<small>(멈춤)</small>" : "")); ST.stat("bb-o3", cnt(other.nodes) + (other.capped ? "<small> 넘게(멈춤)</small>" : "")); ST.stat("bb-o4", cnt(Math.pow(2, nI + 1) - 1));
+      $("bb-tab").innerHTML = "<thead><tr><th>순서</th><th>무게</th><th>가치</th><th>가치 ÷ 무게</th><th>최선해에 넣음</th></tr></thead><tbody>" + run.order.map((oi, k) => `<tr${run.chosen.includes(oi) ? ' class="hl"' : ""}><td>${k + 1}</td><td class="num">${inst.items[oi].w}</td><td class="num">${inst.items[oi].v}</td><td class="num">${(inst.items[oi].v / inst.items[oi].w).toFixed(2)}</td><td>${run.chosen.includes(oi) ? "✓" : ""}</td></tr>`).join("") + `</tbody><caption style="caption-side:bottom;text-align:left;padding-top:6px;color:var(--text-dim)">용량 W = ${inst.W}</caption>`;
+      if (sp) sp.reset();
+    };
+    const ex = ST.seg("bb-ex", calc), mode = ST.seg("bb-mode", calc), nn = ST.range("bb-n", (v) => v, () => { if (ex() === "rand") calc(); else ex.set("rand"); });
+    $("bb-go").onclick = () => { seed++; if (ex() === "rand") calc(); else ex.set("rand"); };
+    calc();
+    const KIND = { open: "더 내려간다", best: "최선 갱신", leaf: "잎", cut: "상한 ≤ 최선 → 자름", over: "용량 초과 → 만들지 않음" };
+    view = ST.canvas("#cv-bb", (ctx, w, h) => {
+      const P = ST.palette(), n = run.items.length, tr = run.trace.slice(0, cur);
+      if (n <= 6) {
+        const depth = (id) => Math.floor(Math.log2(id + 1)), X = (id) => { const d = depth(id); return 14 + ((id - (2 ** d - 1) + 0.5) * (w - 28)) / 2 ** d; }, Y = (d) => 24 + (d * (h - 68)) / n;
+        const big = (w - 28) / 2 ** n > 34, r = Math.max(3, Math.min(9, (w - 28) / 2 ** n / 2 - 1));
+        tr.forEach((e) => { if (e.id) { const p = (e.id - 1) >> 1; ctx.strokeStyle = e.kind === "over" ? P.bad : P.c2; ctx.lineWidth = 1.8; ctx.setLineDash(e.kind === "over" ? [3, 3] : []); ctx.beginPath(); ctx.moveTo(X(p), Y(depth(p))); ctx.lineTo(X(e.id), Y(depth(e.id))); ctx.stroke(); ctx.setLineDash([]); } });
+        tr.forEach((e, i) => {
+          const last = i === tr.length - 1, col = last ? P.accent : e.kind === "best" ? P.ok : e.kind === "cut" || e.kind === "over" ? P.bad : P.c2;
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(e.id), Y(depth(e.id)), r, 0, 7); ctx.fill();
+          if (big || n <= 4) { ST.text(ctx, String(e.v), X(e.id), Y(depth(e.id)) - r - 7, { align: "center", size: 10.5, bold: true, mono: true }); if (isFinite(e.ub)) ST.text(ctx, "≤" + (+e.ub.toFixed(1)), X(e.id), Y(depth(e.id)) + r + 8, { align: "center", size: 9.5, color: P.dim, mono: true }); }
+        });
+        ST.text(ctx, "노드 위: 가치 v · 아래: 상한", 8, h - 8, { size: 10.5, color: P.dim });
+      } else {
+        const T = tr.filter((e) => e.kind !== "over"), all = run.trace.filter((e) => e.kind !== "over"), m = Math.max(2, all.length);
+        const top = Math.max(1, ...all.map((e) => (isFinite(e.ub) ? e.ub : e.v)), run.best) * 1.05;
+        const ch = ST.chart(ctx, null, { x: [0, m], y: [0, top], xLabel: "방문 순서", yLabel: "가치", series: [{ data: T.map((e, i) => [i, e.best]), color: P.ok, width: 2.5 }] });
+        T.forEach((e, i) => { const y = isFinite(e.ub) ? e.ub : e.v; ctx.fillStyle = e.kind === "cut" ? P.bad : P.c2; ctx.beginPath(); ctx.arc(ch.X(i), ch.Y(y), all.length > 400 ? 1.5 : 3, 0, 7); ctx.fill(); });
+        ST.text(ctx, mode() === "bnb" ? "점: 노드의 상한(붉은 점은 자른 노드) · 선: 그때까지의 최선" : "점: 노드의 가치 · 선: 그때까지의 최선", 64, 12, { size: 11, color: P.dim });
+      }
+    }, { aspect: 0.6, minHeight: 240, maxHeight: 340 });
+    sp = ST.stepper("bb-step", {
+      total: () => run.trace.length, speed: 3,
+      onStep: (k) => {
+        cur = k; const e = k ? run.trace[k - 1] : null;
+        mark(code, !e ? 0 : { open: 4, best: 1, leaf: 2, cut: 3, over: 4 }[e.kind]);
+        vars("bb-vars", { i: e ? e.i : 0, "w / W": `${e ? e.w : 0} / ${inst.W}`, v: e ? e.v : 0, "상한": e && isFinite(e.ub) ? +e.ub.toFixed(1) : "—", "최선": e ? Math.max(e.best, e.kind === "best" ? e.v : 0) : 0, "판정": e ? KIND[e.kind] : "시작" });
+        if (view) view.redraw();
+      },
+    });
+  }
+  function fracBound(items, i, w, v, W) {
+    let cap = W - w, b = v;
+    for (let k = i; k < items.length && cap > 0; k++) { if (items[k].w <= cap) { cap -= items[k].w; b += items[k].v; } else { b += (items[k].v * cap) / items[k].w; cap = 0; } }
+    return b;
+  }
+  function knapBnb(items0, W, useBound, maxTrace) {
+    const order = items0.map((_, i) => i).sort((p, q) => items0[q].v * items0[p].w - items0[p].v * items0[q].w || p - q);
+    const it = order.map((i) => items0[i]), n = it.length, trace = [], take = [];
+    let best = 0, bestSet = [], nodes = 0, capped = false;
+    const go = (i, w, v, id) => {
+      if (nodes >= 3e6) { capped = true; return; }
+      nodes++;
+      const ub = useBound ? fracBound(it, i, w, v, W) : Infinity, ev = { id, i, w, v, ub, best, kind: "open" };
+      if (trace.length < maxTrace) trace.push(ev);
+      if (v > best) { best = v; bestSet = take.map((k) => order[k]); ev.kind = "best"; }
+      if (i === n) { if (ev.kind === "open") ev.kind = "leaf"; return; }
+      if (useBound && ub <= best) { ev.kind = "cut"; return; }
+      if (w + it[i].w <= W) { take.push(i); go(i + 1, w + it[i].w, v + it[i].v, id * 2 + 1); take.pop(); }
+      else if (trace.length < maxTrace) trace.push({ id: id * 2 + 1, i: i + 1, w: w + it[i].w, v: v + it[i].v, ub: NaN, best, kind: "over" });
+      go(i + 1, w, v, id * 2 + 2);
+    };
+    go(0, 0, 0, 0);
+    return { best, chosen: bestSet.sort((p, q) => p - q), nodes, trace, order, items: it, capped };
+  }
+  function knapItems(n, seed) {
+    const r = AL.rng(seed), items = AL.range(n, () => { const w = 5 + r.int(26); return { w, v: Math.max(1, Math.round(w * (0.6 + 0.8 * r()))) }; });
+    return { items, W: Math.floor(AL.sum(items.map((x) => x.w)) / 2) };
+  }
+})();
+</script>
+</body>
+</html>

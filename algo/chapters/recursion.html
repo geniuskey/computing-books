@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>재귀와 분할 정복 · AlgoBook</title>
+<meta name="description" content="기저 사례와 호출 스택, 피보나치의 중복 호출, 점화식과 재귀 트리, 마스터 정리의 세 경우, 하노이 탑, 빠른 거듭제곱, 카라츠바 곱셈, 분할 정복으로 푸는 최대 부분 배열을 한 단계씩 돌려 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .fb-table td, .fb-table th { white-space: nowrap; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="recursion">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 03</div>
+    <h1>재귀와 분할 정복</h1>
+    <p class="lead">골목지도의 가게 분류는 나무 모양이다. ‘음식’ 아래에 ‘한식’과 ‘분식’이 있고, ‘한식’ 아래에 다시 ‘국밥’과 ‘찌개’가 있다. ‘음식’에 속한 가게가 모두 몇 곳인지 세려면? 바로 아래 분류마다 가게 수를 세어 더하면 된다. 그 아래 분류도 똑같이 센다. 문제를 같은 모양의 더 작은 문제로 바꾸는 이 생각이 재귀다. 재귀는 우아하지만 함정도 있다. 피보나치 수를 곧이곧대로 재귀로 구하면 fib(30) 하나에 함수가 269만 번 넘게 불린다. 이 장에서는 재귀가 컴퓨터 안에서 어떻게 돌아가는지 보고, 재귀 알고리즘의 비용을 점화식으로 세고, 문제를 쪼개 푸는 분할 정복으로 하노이 탑, 거듭제곱, 큰 수의 곱셈, 최대 부분 배열을 푼다.</p>
+    <ul class="objectives">
+      <li>재귀 함수를 기저 사례와 진행 단계로 설계하고, 수학적 귀납법으로 정확성을 보인다.</li>
+      <li>호출 스택에 프레임이 쌓이고 풀리는 과정을 따라가며 재귀 깊이와 공간을 따진다.</li>
+      <li>피보나치 재귀가 느린 진짜 이유(중복 호출)를 호출 수로 설명한다.</li>
+      <li>점화식을 반복 대입과 재귀 트리로 풀고, 마스터 정리의 세 경우를 적용한다.</li>
+      <li>하노이 탑, 빠른 거듭제곱, 카라츠바 곱셈, 최대 부분 배열의 분할 정복 풀이와 비용을 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="structure">
+    <h2>재귀의 구조: 기저 사례와 진행</h2>
+    <p>자기 자신을 부르는 함수를 <span class="term">재귀</span><span class="en">(recursion)</span> 함수라고 한다. 재귀 함수는 두 부분으로 되어 있다. 더 쪼개지 않고 바로 답을 내는 <span class="term">기저 사례</span><span class="en">(base case)</span>와, 문제를 더 작은 같은 문제로 바꿔 자기 자신을 부르는 <span class="term">재귀 호출</span><span class="en">(recursive call)</span>이다. n! = n × (n − 1)!이고 1! = 1이라는 정의는 그대로 코드가 된다.</p>
+<pre class="codebox"><span class="k">def</span> fact(n):
+    <span class="k">if</span> n &lt;= <span class="n">1</span>:                  <span class="c"># 기저 사례</span>
+        <span class="k">return</span> <span class="n">1</span>
+    <span class="k">return</span> n * fact(n - <span class="n">1</span>)        <span class="c"># 더 작은 문제로 진행</span>
+
+<span class="k">def</span> count_shops(cat):            <span class="c"># 분류 나무의 가게 수</span>
+    total = len(cat.shops)
+    <span class="k">for</span> sub <span class="k">in</span> cat.children:
+        total += count_shops(sub)
+    <span class="k">return</span> total</pre>
+    <p>재귀가 끝나려면 두 조건이 필요하다. 모든 호출이 결국 기저 사례에 닿아야 하고(<b>진행</b>), 기저 사례가 실제로 있어야 한다. fact(n − 1) 대신 fact(n)을 부르거나, 음수가 들어올 수 있는데 기저 사례를 n == 1로만 두면 끝없이 내려간다. <code>count_shops</code>는 자식이 없는 분류에서 루프가 돌지 않으므로 그곳이 기저 사례다.</p>
+    <p>재귀 함수가 맞는다는 것은 <span class="term">수학적 귀납법</span><span class="en">(mathematical induction)</span>으로 보인다. fact(1)이 1을 돌려준다(기저). fact(n − 1)이 (n − 1)!을 돌려준다고 가정하면 fact(n)은 n × (n − 1)! = n!을 돌려준다(귀납 단계). 재귀를 짤 때도 이렇게 생각하면 쉽다. 더 작은 호출은 <b>이미 맞는 답을 준다고 믿고</b>, 그 답으로 지금 문제를 어떻게 풀지만 생각한다. 호출이 어떻게 펼쳐지는지 머릿속으로 끝까지 따라갈 필요는 없다. 그 일은 컴퓨터가 한다. 다음 절에서 그 과정을 직접 본다.</p>
+  </section>
+
+  <section id="stack">
+    <h2>호출 스택과 재귀 깊이</h2>
+    <p>함수를 부르면 컴퓨터는 그 호출의 매개 변수, 지역 변수, 돌아갈 위치를 담은 <span class="term">스택 프레임</span><span class="en">(stack frame)</span>을 만들어 <span class="term">호출 스택</span><span class="en">(call stack)</span>의 맨 위에 올린다. 호출이 끝나면 프레임을 내리고 부른 쪽으로 돌아간다. fact(4)를 부르면 fact(4), fact(3), fact(2), fact(1)의 프레임이 차례로 쌓이고, fact(1)이 1을 돌려주면 위에서부터 하나씩 풀리며 2, 6, 24가 계산된다. 곱셈은 내려갈 때가 아니라 돌아올 때 일어난다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 240" style="min-width:600px" role="img" aria-label="fact(4)를 부를 때 호출 스택에 프레임이 네 개까지 쌓였다가 돌아오며 24를 계산하는 과정">
+<text x="20" y="24" class="t-dim" style="font-size:12px">호출 스택(위가 가장 최근)</text>
+<rect x="40" y="170" width="120" height="30" rx="6" class="f-surface s-line"/><text x="100" y="190" text-anchor="middle" class="t-mono" style="font-size:13px">fact(4)</text>
+<rect x="190" y="170" width="120" height="30" rx="6" class="f-surface s-line"/><text x="250" y="190" text-anchor="middle" class="t-mono" style="font-size:13px">fact(4)</text><rect x="190" y="136" width="120" height="30" rx="6" class="f-surface s-line"/><text x="250" y="156" text-anchor="middle" class="t-mono" style="font-size:13px">fact(3)</text>
+<rect x="340" y="170" width="120" height="30" rx="6" class="f-surface s-line"/><text x="400" y="190" text-anchor="middle" class="t-mono" style="font-size:13px">fact(4)</text><rect x="340" y="136" width="120" height="30" rx="6" class="f-surface s-line"/><text x="400" y="156" text-anchor="middle" class="t-mono" style="font-size:13px">fact(3)</text><rect x="340" y="102" width="120" height="30" rx="6" class="f-surface s-line"/><text x="400" y="122" text-anchor="middle" class="t-mono" style="font-size:13px">fact(2)</text><rect x="340" y="68" width="120" height="30" rx="6" class="f-acc"/><text x="400" y="88" text-anchor="middle" class="t-mono" style="font-size:13px;fill:var(--on-accent)">fact(1) → 1</text>
+<rect x="490" y="170" width="120" height="30" rx="6" class="f-surface s-line"/><text x="550" y="190" text-anchor="middle" class="t-mono" style="font-size:13px">fact(4)</text><rect x="490" y="136" width="120" height="30" rx="6" class="f-acc"/><text x="550" y="156" text-anchor="middle" class="t-mono" style="font-size:13px;fill:var(--on-accent)">fact(3) → 6</text>
+<rect x="640" y="170" width="140" height="30" rx="6" class="f-ok-soft s-line"/><text x="710" y="190" text-anchor="middle" class="t-mono" style="font-size:13px">fact(4) → 24</text>
+<path d="M165 185 H185 M315 150 H335 M465 120 H485 M615 185 H635" class="s-line"/>
+<text x="100" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">호출</text><text x="250" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">쌓인다</text><text x="400" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">기저 사례(깊이 4)</text><text x="550" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">풀린다: 2 × 1, 3 × 2</text><text x="710" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">4 × 6</text>
+      </svg></div>
+      <figcaption><b>그림 3-1.</b> fact(4)의 호출 스택. 프레임은 n이 1이 될 때까지 쌓이고(가장 깊을 때 4개), 돌아오면서 곱셈을 한다. 스택에 동시에 있는 프레임 수의 최댓값이 재귀 깊이다.</figcaption>
+    </figure>
+    <p>스택에 동시에 쌓이는 프레임 수의 최댓값을 <span class="term">재귀 깊이</span><span class="en">(recursion depth)</span>라고 한다. fact(n)의 깊이는 n이고, 따라서 공간도 O(n)을 쓴다. 호출 스택은 크기가 정해져 있어서 너무 깊으면 <span class="term">스택 오버플로</span><span class="en">(stack overflow)</span>로 프로그램이 멈춘다. CPython은 기본 재귀 한도를 1,000으로 두고, 넘으면 <code>RecursionError</code>를 낸다. <code>sys.setrecursionlimit</code>로 늘릴 수는 있지만 운영체제가 준 실제 스택 크기를 넘으면 인터프리터가 통째로 죽을 수 있다. 연결 리스트를 재귀로 훑거나, 정렬된 입력에서 깊이가 n이 되는 퀵 정렬(<a href="fastsort.html">6장</a>)처럼 깊이가 n에 비례하는 재귀는 큰 입력에서 조심해야 한다.</p>
+    <p>재귀 호출이 함수의 <b>마지막 일</b>이라서 돌아온 뒤 할 일이 없는 경우를 <span class="term">꼬리 재귀</span><span class="en">(tail recursion)</span>라고 한다. fact는 돌아와서 곱셈을 해야 하므로 꼬리 재귀가 아니지만, 누적값을 매개 변수로 넘기면 꼬리 재귀가 된다. 꼬리 재귀는 지금 프레임을 다시 써도 되므로 스택을 쌓지 않는 반복문으로 바꿀 수 있다. Scheme 같은 언어는 언어 규칙으로 이 최적화를 보장하지만, CPython은 하지 않는다. 그래서 파이썬에서는 깊은 꼬리 재귀를 직접 반복문으로 바꾼다.</p>
+<pre class="codebox"><span class="k">def</span> fact_tail(n, acc=<span class="n">1</span>):       <span class="c"># 꼬리 재귀: 돌아와서 할 일이 없다</span>
+    <span class="k">if</span> n &lt;= <span class="n">1</span>:
+        <span class="k">return</span> acc
+    <span class="k">return</span> fact_tail(n - <span class="n">1</span>, acc * n)
+
+<span class="k">def</span> fact_loop(n):                <span class="c"># 같은 일을 반복문으로</span>
+    acc = <span class="n">1</span>
+    <span class="k">while</span> n > <span class="n">1</span>:
+        acc, n = acc * n, n - <span class="n">1</span>
+    <span class="k">return</span> acc</pre>
+    <p>꼬리 재귀가 아니어도 모든 재귀는 반복으로 바꿀 수 있다. 호출 스택이 하던 일을 직접 만든 스택(리스트)이 하게 하면 된다. 분류 나무를 셀 때는 스택에 분류를 넣고, 하나 꺼낼 때마다 가게 수를 더하고 자식들을 넣는다. 깊이 우선 탐색(<a href="graph.html">12장</a>)을 재귀와 명시적 스택 두 가지로 짜는 것도 같은 생각이다.</p>
+
+    <div class="sim" id="sim-stack">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>호출 스택을 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-st"></canvas></div>
+        <pre class="codebox trace" id="st-code"></pre>
+      </div>
+      <div class="vars" id="st-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>함수</span><div class="seg" id="st-f"><button data-value="fact" class="on">팩토리얼</button><button data-value="sum">1..n의 합</button><button data-value="fib">피보나치</button></div></div>
+        <label class="ctrl"><span>n <output id="st-n-out"></output></span><input type="range" id="st-n" min="0" max="7" value="4"></label>
+        <div class="stepper" id="st-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금까지 호출</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">지금 깊이</span><span class="v" id="st-o2">—</span></div>
+        <div class="stat"><span class="k">가장 깊었을 때</span><span class="v" id="st-o3">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="st-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 팩토리얼에서 한 단계씩 넘기며 프레임이 n개까지 쌓였다가 풀리는 것을 본다. 맨 위(빨강)가 지금 실행 중인 프레임이고, 각 프레임에는 그 호출의 n과 돌아온 값이 적힌다. ② 피보나치를 고르면 fib(n − 1)이 끝난 뒤에야 fib(n − 2)를 부른다. 깊이는 n을 넘지 않지만 호출 수는 훨씬 많다. n = 7이면 호출이 41번인데 가장 깊을 때도 프레임은 7개다. ③ 오른쪽 의사 코드의 강조된 줄이 맨 위 프레임이 실행하는 줄이다.</div>
+    </div>
+  </section>
+
+  <section id="fib">
+    <h2>재귀가 느려 보이는 진짜 이유: 중복 호출</h2>
+    <p>피보나치 수 F(0) = 0, F(1) = 1, F(n) = F(n − 1) + F(n − 2)도 정의를 그대로 코드로 옮길 수 있다. 그런데 이 코드는 n = 40만 되어도 눈에 띄게 느리다. “재귀는 느리다”는 말이 여기서 나오지만 원인은 재귀 자체가 아니다. 함수 호출 한 번의 비용은 상수다. 문제는 <b>같은 부분 문제를 몇 번이고 다시 푸는 것</b>이다. fib(5)는 fib(3)을 두 번, fib(2)를 세 번 부른다.</p>
+<pre class="codebox"><span class="k">def</span> fib(n):
+    <span class="k">if</span> n &lt;= <span class="n">1</span>:
+        <span class="k">return</span> n
+    <span class="k">return</span> fib(n - <span class="n">1</span>) + fib(n - <span class="n">2</span>)</pre>
+    <p>호출 수를 C(n)이라 하면 C(0) = C(1) = 1, C(n) = 1 + C(n − 1) + C(n − 2)이고, 풀면 C(n) = 2F(n + 1) − 1이다. F(n)이 대략 1.618ⁿ으로 자라므로 호출 수도 지수적으로 자란다. fib(30)은 2,692,537번, fib(40)은 331,160,281번 불린다. 1초에 10⁹번 호출한다고 가정해도 fib(50)은 407억 번이 넘어 약 40.7초가 걸린다. 그런데 서로 다른 부분 문제는 fib(0)부터 fib(n)까지 n + 1개뿐이다. 한 번 푼 답을 저장해 두고 다시 쓰면 호출이 선형으로 준다. 이것이 <a href="dp.html">18장</a>의 메모이제이션이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">위의 fib(30)을 부르면 fib 함수는 모두 몇 번 불릴까?</p><p class="wi-hint">아래 시뮬레이터의 표에서 n = 30 줄을 보자.</p><div class="opts">
+      <button class="opt">31번</button><button class="opt">900번</button><button class="opt" data-correct>약 269만 번</button>
+    </div><div class="quiz-exp">C(30) = 2F(31) − 1 = 2 × 1,346,269 − 1 = 2,692,537번이다. 서로 다른 인자는 31개뿐이므로 31번은 메모이제이션을 했을 때의 호출 수다. 900번(n²)처럼 다항식으로 자라는 것이 아니라 n이 1 늘 때마다 약 1.6배가 된다.</div></div>
+
+    <div class="sim" id="sim-fibtree">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>피보나치 호출 트리와 중복</h3></div>
+      <div class="sim-view"><canvas id="cv-fb"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>n <output id="fb-n-out"></output></span><input type="range" id="fb-n" min="2" max="8" value="6"></label>
+        <label class="ctrl"><span>강조할 인자 k <output id="fb-k-out"></output></span><input type="range" id="fb-k" min="0" max="8" value="2"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">전체 호출</span><span class="v" id="fb-o1">—</span></div>
+        <div class="stat"><span class="k">fib(k)를 부른 횟수</span><span class="v" id="fb-o2">—</span></div>
+        <div class="stat"><span class="k">서로 다른 호출</span><span class="v" id="fb-o3">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table class="fb-table" id="fb-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> 트리의 마디 하나가 fib 호출 하나다. 강조할 인자 k를 바꾸면 fib(k)를 부른 모든 마디가 빨갛게 칠해진다. 그 수는 F(n − k + 1)로, k가 작을수록 많다. 트리를 눌러도 그 마디의 인자가 강조된다. n을 하나 늘리면 트리가 약 1.6배로 커진다. 표는 트리를 그리지 않고 같은 점화식으로 센 호출 수와, 1초에 10⁹번 호출한다고 가정한 시간이다.</div>
+    </div>
+  </section>
+
+  <section id="recurrence">
+    <h2>점화식과 재귀 트리</h2>
+    <p>재귀 알고리즘의 비용은 자기 자신으로 정의된다. 크기 n의 문제를 반으로 나눠 각각 재귀로 풀고 둘을 합치는 데 n이 들면, 비용 T(n)은 T(n) = 2T(n/2) + n이다. 이렇게 함수를 더 작은 입력의 자기 값으로 정의한 식을 <span class="term">점화식</span><span class="en">(recurrence)</span>이라고 한다. 점화식을 푸는 첫 번째 방법은 식을 자기 자신에 거듭 넣어 보는 <span class="term">반복 대입법</span><span class="en">(iteration method)</span>이다. n = 2ᵏ이고 T(1) = 1이라 하자.</p>
+    <div class="formula">\[ T(n) = 2T(n/2) + n = 4T(n/4) + 2n = \cdots = 2^k\,T(1) + k\,n = n\log_2 n + n \]<div class="where">대입할 때마다 n이 하나씩 더 붙고, k = log₂ n번 대입하면 T(1)에 닿는다. n = 1024이면 1024 × 10 + 1024 = 11,264다. 병합 정렬(<a href="fastsort.html">6장</a>)의 비용이 이 모양이다.</div></div>
+    <p>두 번째 방법은 같은 계산을 그림으로 보는 <span class="term">재귀 트리</span><span class="en">(recursion tree)</span>다. 뿌리는 원래 문제, 자식은 재귀 호출이고, 마디마다 그 호출이 재귀 밖에서 하는 일의 비용을 적는다. 그리고 <b>층별로</b> 더한다. T(n) = 2T(n/2) + n에서 i층에는 크기 n/2ⁱ인 마디가 2ⁱ개 있으므로 층의 합은 언제나 n이고, 층은 log₂ n + 1개다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 290" style="min-width:600px" role="img" aria-label="T(n) = 2T(n/2) + n의 재귀 트리. n = 16에서 층마다 비용이 16이고 층이 다섯 개라 합이 80"><rect x="42" y="30" width="516" height="30" rx="5" class="f-surface s-line"/><text x="300" y="50" text-anchor="middle" class="t-mono" style="font-size:12px">16</text><text x="584" y="50" class="t-mono" style="font-size:13px">1 × 16 = 16</text><rect x="42" y="76" width="256" height="30" rx="5" class="f-surface s-line"/><text x="170" y="96" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><rect x="302" y="76" width="256" height="30" rx="5" class="f-surface s-line"/><text x="430" y="96" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><text x="584" y="96" class="t-mono" style="font-size:13px">2 × 8 = 16</text><rect x="42" y="122" width="126" height="30" rx="5" class="f-surface s-line"/><text x="105" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="172" y="122" width="126" height="30" rx="5" class="f-surface s-line"/><text x="235" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="302" y="122" width="126" height="30" rx="5" class="f-surface s-line"/><text x="365" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="432" y="122" width="126" height="30" rx="5" class="f-surface s-line"/><text x="495" y="142" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><text x="584" y="142" class="t-mono" style="font-size:13px">4 × 4 = 16</text><rect x="42" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="72.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="107" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="137.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="172" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="202.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="237" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="267.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="302" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="332.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="367" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="397.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="432" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="462.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="497" y="168" width="61" height="30" rx="5" class="f-surface s-line"/><text x="527.5" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="584" y="188" class="t-mono" style="font-size:13px">8 × 2 = 16</text><rect x="42" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="56.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="74.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="88.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="107" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="121.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="139.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="153.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="172" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="186.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="204.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="218.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="237" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="251.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="269.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="283.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="302" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="316.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="334.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="348.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="367" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="381.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="399.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="413.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="432" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="446.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="464.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="478.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="497" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="511.25" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="529.5" y="214" width="28.5" height="30" rx="5" class="f-ok-soft s-line"/><text x="543.75" y="234" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="584" y="234" class="t-mono" style="font-size:13px">16 × 1 = 16</text><text x="584" y="18" class="t-dim" style="font-size:12px">층마다 비용</text><text x="584" y="272" class="t" style="font-weight:700">5층 × 16 = 80</text><text x="584" y="292" class="t-dim" style="font-size:12px">(log₂16 + 1)층 × n</text><text x="40" y="18" class="t-dim" style="font-size:12px">상자 안의 수 = 부분 문제의 크기</text></svg></div>
+      <figcaption><b>그림 3-2.</b> T(n) = 2T(n/2) + n의 재귀 트리(n = 16). 아래로 갈수록 마디는 두 배로 늘고 크기는 반으로 줄어 층의 합이 16으로 같다. 층이 log₂ 16 + 1 = 5개라 합은 80 = n log₂ n + n이다.</figcaption>
+    </figure>
+    <p>층의 합이 늘 같은 것은 우연이다. 일반적인 꼴 T(n) = aT(n/b) + nᵈ(부분 문제 a개, 크기는 1/b, 나누고 합치는 비용 nᵈ)에서 i층의 합은 aⁱ(n/bⁱ)ᵈ = nᵈ(a/bᵈ)ⁱ이다. 층을 내려갈 때마다 비율 a/bᵈ가 곱해지는 등비수열이다. 그러니 답은 이 비율이 1보다 작은지, 같은지, 큰지로 갈린다. 이것이 <span class="term">마스터 정리</span><span class="en">(master theorem)</span>다.</p>
+    <div class="formula">\[ T(n) = aT(n/b) + \Theta(n^d) \;\Rightarrow\; T(n) = \begin{cases} \Theta(n^d) &amp; d > \log_b a \\ \Theta(n^d \log n) &amp; d = \log_b a \\ \Theta(n^{\log_b a}) &amp; d \lt \log_b a \end{cases} \]<div class="where">a ≥ 1, b &gt; 1, d ≥ 0. 첫째 경우는 비율 a/bᵈ &lt; 1이라 뿌리의 비용이 전체를 좌우하고, 둘째는 층마다 비용이 같아 층 수 log n이 곱해지고, 셋째는 비율이 1보다 커서 잎(모두 n^(log_b a)개)의 비용이 전체를 좌우한다.</div></div>
+    <p>예를 몇 개 보자. 이분 탐색 T(n) = T(n/2) + 1은 a = 1, b = 2, d = 0이고 log₂ 1 = 0 = d이므로 Θ(log n)이다. 병합 정렬 T(n) = 2T(n/2) + n은 둘째 경우로 Θ(n log n)이다. T(n) = 4T(n/2) + n은 log₂ 4 = 2 &gt; 1이라 셋째 경우로 Θ(n²)다. 반으로 나눴는데 부분 문제가 네 개라 아무것도 얻지 못한 셈이다. 뒤에서 볼 카라츠바 곱셈은 이 4를 3으로 줄여 Θ(n^log₂3) ≈ Θ(n^1.585)를 얻는다. 하노이 탑의 T(n) = 2T(n − 1) + 1처럼 크기가 비율이 아니라 1씩 주는 점화식에는 마스터 정리를 쓸 수 없다. 그럴 때는 반복 대입으로 푼다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 252" style="min-width:640px" role="img" aria-label="T(n) = aT(n/2) + n에서 n = 32일 때 a = 1, 2, 4의 층별 비용. 줄어들거나 고르거나 늘어난다"><text x="30" y="24" class="t" style="font-size:13px;font-weight:700">a = 1: 위가 무겁다 → Θ(n)</text><rect x="30" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="44" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="44" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">0층</text><rect x="66" y="197.65625" width="28" height="2.34375" class="f-acc2-soft s-acc2"/><text x="80" y="191.65625" text-anchor="middle" class="t-mono" style="font-size:11px">16</text><text x="80" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">1층</text><rect x="102" y="198.828125" width="28" height="1.5" class="f-acc2-soft s-acc2"/><text x="116" y="192.828125" text-anchor="middle" class="t-mono" style="font-size:11px">8</text><text x="116" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">2층</text><rect x="138" y="199.4140625" width="28" height="1.5" class="f-acc2-soft s-acc2"/><text x="152" y="193.4140625" text-anchor="middle" class="t-mono" style="font-size:11px">4</text><text x="152" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">3층</text><rect x="174" y="199.70703125" width="28" height="1.5" class="f-acc2-soft s-acc2"/><text x="188" y="193.70703125" text-anchor="middle" class="t-mono" style="font-size:11px">2</text><text x="188" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">4층</text><rect x="210" y="199.853515625" width="28" height="1.5" class="f-acc2-soft s-acc2"/><text x="224" y="193.853515625" text-anchor="middle" class="t-mono" style="font-size:11px">1</text><text x="224" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">5층</text><text x="30" y="240" class="t-dim" style="font-size:12px">합 63</text><text x="288" y="24" class="t" style="font-size:13px;font-weight:700">a = 2: 고르다 → Θ(n log n)</text><rect x="288" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="302" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="302" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">0층</text><rect x="324" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="338" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="338" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">1층</text><rect x="360" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="374" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="374" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">2층</text><rect x="396" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="410" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="410" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">3층</text><rect x="432" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="446" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="446" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">4층</text><rect x="468" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="482" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="482" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">5층</text><text x="288" y="240" class="t-dim" style="font-size:12px">합 192</text><text x="546" y="24" class="t" style="font-size:13px;font-weight:700">a = 4: 아래가 무겁다 → Θ(n²)</text><rect x="546" y="195.3125" width="28" height="4.6875" class="f-acc2-soft s-acc2"/><text x="560" y="189.3125" text-anchor="middle" class="t-mono" style="font-size:11px">32</text><text x="560" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">0층</text><rect x="582" y="190.625" width="28" height="9.375" class="f-acc2-soft s-acc2"/><text x="596" y="184.625" text-anchor="middle" class="t-mono" style="font-size:11px">64</text><text x="596" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">1층</text><rect x="618" y="181.25" width="28" height="18.75" class="f-acc2-soft s-acc2"/><text x="632" y="175.25" text-anchor="middle" class="t-mono" style="font-size:11px">128</text><text x="632" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">2층</text><rect x="654" y="162.5" width="28" height="37.5" class="f-acc2-soft s-acc2"/><text x="668" y="156.5" text-anchor="middle" class="t-mono" style="font-size:11px">256</text><text x="668" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">3층</text><rect x="690" y="125" width="28" height="75" class="f-acc2-soft s-acc2"/><text x="704" y="119" text-anchor="middle" class="t-mono" style="font-size:11px">512</text><text x="704" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">4층</text><rect x="726" y="50" width="28" height="150" class="f-acc2-soft s-acc2"/><text x="740" y="44" text-anchor="middle" class="t-mono" style="font-size:11px">1024</text><text x="740" y="216" text-anchor="middle" class="t-dim" style="font-size:11px">5층</text><text x="546" y="240" class="t-dim" style="font-size:12px">합 2016</text></svg></div>
+      <figcaption><b>그림 3-3.</b> 마스터 정리의 세 경우(b = 2, d = 1, n = 32). a = 1이면 층의 비용이 반씩 줄어 합 63이 뿌리 32의 두 배를 넘지 않는다. a = 2면 층마다 32로 같다. a = 4면 층마다 두 배로 늘어 맨 아래 층 1,024가 합 2,016의 절반을 넘는다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">T(n) = 4T(n/2) + n의 답은? (부분 문제 4개, 크기 절반, 합치는 비용 n)</p><p class="wi-hint">아래 시뮬레이터에서 a = 4, b = 2, d = 1로 맞춰 보자.</p><div class="opts">
+      <button class="opt">Θ(n log n)</button><button class="opt" data-correct>Θ(n²)</button><button class="opt">Θ(n⁴)</button>
+    </div><div class="quiz-exp">층의 비율이 a/bᵈ = 4/2 = 2라서 아래로 갈수록 비용이 두 배가 된다. 잎이 n^(log₂ 4) = n²개이므로 Θ(n²)이다. n log n은 a = 2일 때, n⁴는 부분 문제가 크기 n/2짜리 4개라는 것을 n⁴로 잘못 읽은 것이다.</div></div>
+
+    <div class="sim" id="sim-master">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>재귀 트리로 T(n) = aT(n/b) + nᵈ 풀기</h3></div>
+      <div class="sim-view"><canvas id="cv-ms"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>a: 부분 문제 수 <output id="ms-a-out"></output></span><input type="range" id="ms-a" min="1" max="9" value="2"></label>
+        <div class="ctrl"><span>b: 크기를 나누는 수</span><div class="seg" id="ms-b"><button data-value="2" class="on">2</button><button data-value="3">3</button><button data-value="4">4</button></div></div>
+        <label class="ctrl"><span>d: 나누고 합치는 비용 nᵈ <output id="ms-d-out"></output></span><input type="range" id="ms-d" min="0" max="6" value="2"></label>
+        <label class="ctrl"><span>깊이 k (n = bᵏ) <output id="ms-k-out"></output></span><input type="range" id="ms-k" min="2" max="12" value="8"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">층의 비율 a / bᵈ</span><span class="v" id="ms-o1">—</span></div>
+        <div class="stat"><span class="k">마스터 정리</span><span class="v" id="ms-o2">—</span></div>
+        <div class="stat"><span class="k">실제 합 T(n)</span><span class="v" id="ms-o3">—</span></div>
+        <div class="stat"><span class="k">T(n) ÷ 예측 함수</span><span class="v" id="ms-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 막대 하나가 재귀 트리의 한 층이고 높이가 그 층 비용의 합 aⁱ(n/bⁱ)ᵈ이다(로그 눈금). ① a = 2, b = 2, d = 1이면 막대가 평평하다(둘째 경우). ② a를 1로 줄이면 막대가 오른쪽으로 내려가고(첫째 경우), 4로 키우면 올라간다(셋째 경우). ③ 깊이 k를 키우며 ‘T(n) ÷ 예측 함수’가 일정한 값에 머무는지 확인하자. 그 값이 마스터 정리가 버린 상수다. d는 0, 0.5, 1, …, 3에서 고르고, T(1) = 1로 둔다.</div>
+    </div>
+  </section>
+
+  <section id="hanoi">
+    <h2>하노이 탑</h2>
+    <p>기둥 세 개와 크기가 모두 다른 원판 n개가 있다. 원판은 처음에 왼쪽 기둥에 큰 것부터 쌓여 있다. 한 번에 맨 위 원판 하나만 옮길 수 있고, 큰 원판을 작은 원판 위에 놓을 수 없다. 모두 오른쪽 기둥으로 옮기려면? 1883년 프랑스 수학자 에두아르 뤼카가 퍼즐로 내놓은 이 문제는 재귀로 생각하면 세 줄로 풀린다. 가장 큰 원판을 옮기려면 그 위의 n − 1개가 모두 가운데 기둥에 가 있어야 한다. 그러니 ① n − 1개를 가운데로 옮기고, ② 가장 큰 원판을 오른쪽으로 옮기고, ③ n − 1개를 다시 오른쪽으로 옮긴다. ①과 ③은 원판이 하나 적은 같은 문제다.</p>
+<pre class="codebox"><span class="k">def</span> hanoi(n, src, dst, via):
+    <span class="k">if</span> n == <span class="n">0</span>:
+        <span class="k">return</span>
+    hanoi(n - <span class="n">1</span>, src, via, dst)     <span class="c"># ① 위의 n − 1개를 비켜 놓고</span>
+    print(src, <span class="s">"→"</span>, dst)           <span class="c"># ② 가장 큰 원판을 옮기고</span>
+    hanoi(n - <span class="n">1</span>, via, dst, src)     <span class="c"># ③ n − 1개를 그 위로</span></pre>
+    <p>이동 횟수는 T(n) = 2T(n − 1) + 1, T(0) = 0이다. 반복 대입하면 T(n) = 2ⁿ − 1이다. 이보다 적게는 안 된다. 가장 큰 원판이 처음 움직이는 순간 나머지 n − 1개는 모두 다른 한 기둥에 모여 있어야 하므로 그 전에 적어도 T(n − 1)번, 가장 큰 원판을 한 번, 그 뒤 다시 n − 1개를 그 위로 모으는 데 적어도 T(n − 1)번이 필요하다. 그래서 2ⁿ − 1은 최솟값이기도 하다. 원판이 64개면 2⁶⁴ − 1 = 18,446,744,073,709,551,615번이고, 1초에 한 번씩 옮기면 약 5,850억 년이 걸린다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 200" style="min-width:600px" role="img" aria-label="하노이 탑의 재귀 풀이 세 단계: n − 1개를 가운데로, 가장 큰 원판을 오른쪽으로, n − 1개를 오른쪽으로">
+<g><path d="M30 160 H230 M63 70 V160 M130 70 V160 M197 70 V160" class="s-axis"/><rect x="33" y="140" width="60" height="18" rx="4" class="f-acc"/><rect x="43" y="120" width="40" height="18" rx="4" class="f-acc2-soft s-acc2"/><rect x="48" y="100" width="30" height="18" rx="4" class="f-acc2-soft s-acc2"/><text x="130" y="188" text-anchor="middle" class="t-dim" style="font-size:12px">처음: 큰 원판 위에 n − 1개</text></g>
+<g><path d="M290 160 H490 M323 70 V160 M390 70 V160 M457 70 V160" class="s-axis"/><rect x="293" y="140" width="60" height="18" rx="4" class="f-acc"/><rect x="370" y="140" width="40" height="18" rx="4" class="f-acc2-soft s-acc2"/><rect x="375" y="120" width="30" height="18" rx="4" class="f-acc2-soft s-acc2"/><text x="390" y="188" text-anchor="middle" class="t-dim" style="font-size:12px">① n − 1개를 가운데로(T(n − 1)번)</text></g>
+<g><path d="M550 160 H770 M583 70 V160 M660 70 V160 M737 70 V160" class="s-axis"/><rect x="707" y="140" width="60" height="18" rx="4" class="f-acc"/><rect x="717" y="120" width="40" height="18" rx="4" class="f-acc2-soft s-acc2"/><rect x="722" y="100" width="30" height="18" rx="4" class="f-acc2-soft s-acc2"/><text x="660" y="188" text-anchor="middle" class="t-dim" style="font-size:12px">② 큰 원판 1번 → ③ n − 1개를 위로</text></g>
+<path d="M235 115 H282 M495 115 H542" class="s-line"/><path d="M276 110 L284 115 L276 120 M536 110 L544 115 L536 120" class="s-line"/>
+      </svg></div>
+      <figcaption><b>그림 3-4.</b> 하노이 탑의 재귀 풀이. 가장 큰 원판(빨강) 위의 n − 1개(파랑)를 한 덩어리로 보면, 문제는 “덩어리 옮기기 → 한 칸 옮기기 → 덩어리 옮기기”가 된다. 덩어리 옮기기는 원판이 하나 적은 같은 문제다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">원판이 64개인 하노이 탑을 1초에 한 번씩 쉬지 않고 옮기면 얼마나 걸릴까?</p><p class="wi-hint">원판이 하나 늘 때마다 이동 수가 두 배쯤 된다. 아래에서 n을 키우며 최소 이동을 보자.</p><div class="opts">
+      <button class="opt">약 1시간</button><button class="opt">약 2,000년</button><button class="opt" data-correct>약 5,850억 년</button>
+    </div><div class="quiz-exp">최소 이동이 2⁶⁴ − 1 ≈ 1.84×10¹⁹번이고, 1년이 약 3.16×10⁷초이므로 약 5.85×10¹¹년이다. 원판 수에 대해 지수적으로 자라기 때문에 64처럼 작아 보이는 수에서도 상상하기 어려운 시간이 된다.</div></div>
+
+    <div class="sim" id="sim-hanoi">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>하노이 탑을 직접 옮기기</h3></div>
+      <div class="sim-view"><canvas id="cv-hn"></canvas></div>
+      <div class="practice-msg" id="hn-msg"></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>원판 수 n <output id="hn-n-out"></output></span><input type="range" id="hn-n" min="2" max="7" value="3"></label>
+        <div class="btn-row"><button class="btn" id="hn-hint">힌트</button><button class="btn primary" id="hn-auto">자동 풀이</button><button class="btn" id="hn-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">나의 이동</span><span class="v" id="hn-o1">—</span></div>
+        <div class="stat"><span class="k">최소 이동 2ⁿ − 1</span><span class="v" id="hn-o2">—</span></div>
+        <div class="stat"><span class="k">여기서 남은 최소 이동</span><span class="v" id="hn-o3">—</span></div>
+        <div class="stat"><span class="k">규칙 위반 시도</span><span class="v" id="hn-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 옮길 원판이 있는 기둥을 누르고(맨 위 원판이 들린다), 놓을 기둥을 누른다. 큰 원판을 작은 원판 위에 놓으려 하면 거부하고 위반으로 센다. 목표는 모든 원판을 오른쪽 기둥으로 옮기는 것이다. ‘남은 최소 이동’은 지금 상태에서 목표까지 필요한 가장 적은 이동 수로, 재귀로 계산한다. 좋은 이동이면 1 줄고, 헛된 이동이면 오히려 는다. ‘힌트’는 최적의 다음 이동을, ‘자동 풀이’는 지금 상태에서부터 최적으로 끝까지 옮긴다. 손으로 2ⁿ − 1번에 끝내 보자.</div>
+    </div>
+  </section>
+
+  <section id="dc">
+    <h2>분할 정복: 거듭제곱과 큰 수의 곱셈</h2>
+    <p>문제를 같은 모양의 작은 문제 여러 개로 <b>나누고</b>(divide), 각각 재귀로 <b>풀고</b>(conquer), 답을 <b>합치는</b>(combine) 설계 방법을 <span class="term">분할 정복</span><span class="en">(divide and conquer)</span>이라고 한다. 병합 정렬과 퀵 정렬(<a href="fastsort.html">6장</a>)이 대표적이고, 여기서는 수의 계산 두 가지를 본다.</p>
+    <h3>빠른 거듭제곱</h3>
+    <p>xⁿ을 x를 n − 1번 곱해 구하면 곱셈이 n − 1번이다. 그런데 x¹⁰⁰ = (x⁵⁰)²이고 x⁵⁰ = (x²⁵)², x²⁵ = x · (x¹²)²이다. 지수를 반으로 줄이며 제곱하면 곱셈이 로그 번으로 준다. 이 방법을 <span class="term">빠른 거듭제곱</span><span class="en">(exponentiation by squaring)</span>이라고 한다. 곱셈 수는 ⌊log₂ n⌋(제곱) + (n을 이진수로 쓸 때 1의 개수 − 1)(x를 곱하기)이다. x¹³(13 = 1101₂)은 제곱 3번과 곱하기 2번, 모두 5번이고 단순한 방법은 12번이다. x¹⁰⁰은 8번 대 99번, x^(10억)은 41번 대 10억 − 1번이다. 암호에서 수백 자리 지수의 거듭제곱(나머지 연산과 함께)을 계산할 수 있는 것이 이 덕분이다.</p>
+<pre class="codebox"><span class="k">def</span> power(x, n):                  <span class="c"># T(n) = T(n/2) + O(1) → O(log n)</span>
+    <span class="k">if</span> n == <span class="n">0</span>:
+        <span class="k">return</span> <span class="n">1</span>
+    half = power(x, n // <span class="n">2</span>)
+    <span class="k">return</span> half * half <span class="k">if</span> n % <span class="n">2</span> == <span class="n">0</span> <span class="k">else</span> half * half * x</pre>
+    <p>“제곱하기”와 “x를 곱하기” 두 동작만 쓸 때는 이 방법이 가장 적은 곱셈을 쓴다. 다만 이미 만든 거듭제곱끼리 아무렇게나 곱해도 된다면 더 줄 때가 있다. x¹⁵는 이진 방법으로 6번이지만 x → x² → x³ → x⁶ → x¹² → x¹⁵(x¹² · x³)로 5번이면 된다. 가장 짧은 방법을 찾는 문제(덧셈 사슬)는 어렵다고 알려져 있다.</p>
+
+    <div class="sim" id="sim-power">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>곱셈을 가장 적게 써서 xⁿ 만들기</h3></div>
+      <div class="sim-view"><canvas id="cv-pw"></canvas></div>
+      <div class="practice-msg" id="pw-msg"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="pw-sq">제곱하기 (지수 × 2)</button><button class="btn primary" id="pw-mul">x 곱하기 (지수 + 1)</button></div>
+        <div class="btn-row"><button class="btn" id="pw-hint">힌트</button><button class="btn" id="pw-undo">되돌리기</button><button class="btn" id="pw-new">새 문제</button></div>
+        <label class="ctrl"><span>목표 지수 직접 넣기(2~1000)</span><input type="number" id="pw-in" min="2" max="1000" value="13"></label>
+        <div class="btn-row"><button class="btn" id="pw-use">이 지수로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 가진 것</span><span class="v" id="pw-o1">—</span></div>
+        <div class="stat"><span class="k">쓴 곱셈</span><span class="v" id="pw-o2">—</span></div>
+        <div class="stat"><span class="k">최소 곱셈 / 단순한 방법</span><span class="v" id="pw-o3">—</span></div>
+        <div class="stat"><span class="k">최적으로 둔 수 / 시도</span><span class="v" id="pw-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> x¹(지수 1)에서 시작해 두 버튼으로 목표 지수에 정확히 닿게 한다. 지수가 목표를 넘으면 되돌릴 수밖에 없다. 버튼을 누를 때마다 그 수가 최적(남은 최소 곱셈이 정확히 하나 줄어드는 수)인지 판정한다. 최소 곱셈 수는 모든 지수에서 거꾸로 너비 우선으로 세어 구한 값이고, ⌊log₂ n⌋ + (1의 개수) − 1과 같다. 요령은 목표의 이진 표현을 앞자리부터 읽는 것이다. 다음 자리가 0이면 제곱, 1이면 제곱한 뒤 x 곱하기. 그림의 막대는 지금까지 만든 지수들이다.</div>
+    </div>
+
+    <h3>카라츠바 곱셈</h3>
+    <p>n자리 수 두 개를 학교에서 배운 대로 곱하면 한 자리 곱셈이 n²번이다. 1960년 무렵까지는 이것이 최선이라고 여겨졌지만, 아나톨리 카라츠바가 더 빠른 방법을 찾았고 1962년에 발표되었다. 두 수를 각각 반으로 나눠 x = x₁·10ᵐ + x₀, y = y₁·10ᵐ + y₀라 하면</p>
+    <div class="formula">\[ xy = x_1y_1\cdot 10^{2m} + (x_1y_0 + x_0y_1)\cdot 10^{m} + x_0y_0, \qquad x_1y_0 + x_0y_1 = (x_1+x_0)(y_1+y_0) - x_1y_1 - x_0y_0 \]<div class="where">곧이곧대로면 반 크기의 곱셈이 넷(x₁y₁, x₁y₀, x₀y₁, x₀y₀) 필요하지만, 오른쪽 식을 쓰면 x₁y₁, x₀y₀, (x₁ + x₀)(y₁ + y₀) 셋으로 된다. 대신 덧셈과 뺄셈이 몇 번 늘어난다.</div></div>
+    <p>곱셈이 넷이면 T(n) = 4T(n/2) + O(n) = Θ(n²)으로 학교 방법과 같지만, 셋이면 T(n) = 3T(n/2) + O(n) = Θ(n^log₂3) ≈ Θ(n^1.585)다. 덧셈은 빼고 한 자리 곱셈만 세면 1,024자리에서 학교 방법은 1,048,576번이다. 카라츠바는 점화식 M(n) = 3M(n/2), M(1) = 1대로라면 3¹⁰ = 59,049번으로 약 17.8배 적다. (x₁ + x₀)에서 받아올림으로 자리가 하나 늘 수 있어 실제로 세면 이보다 조금 많다. 덧셈과 재귀의 부담 때문에 작은 수에서는 학교 방법이 빨라서, 실제 구현은 일정 크기 아래에서 학교 방법으로 바꾼다. CPython의 큰 정수 곱셈도 자릿수가 충분히 크면 카라츠바 방법을 쓴다.</p>
+
+    <div class="sim" id="sim-karatsuba">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>카라츠바 대 학교 곱셈: 한 자리 곱셈 세기</h3></div>
+      <div class="sim-view"><canvas id="cv-ka"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>학교 곱셈 n²</span><span><i style="background:var(--c2)"></i>카라츠바(실제 재귀로 셈)</span><span><i style="background:var(--c3)"></i>n^1.585</span></div>
+      <div class="vars" id="ka-vars"></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>자릿수 n <output id="ka-n-out"></output></span><input type="range" id="ka-n" min="1" max="64" value="16"></label>
+        <div class="btn-row"><button class="btn primary" id="ka-go">다른 수 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">학교 곱셈</span><span class="v" id="ka-o1">—</span></div>
+        <div class="stat"><span class="k">카라츠바</span><span class="v" id="ka-o2">—</span></div>
+        <div class="stat"><span class="k">비율</span><span class="v" id="ka-o3">—</span></div>
+        <div class="stat"><span class="k">곱이 맞는가</span><span class="v" id="ka-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 무작위 n자리 수 두 개를 카라츠바 방법으로 실제로 곱하며 한 자리 곱셈을 센다. 두 수 중 하나가 한 자리가 되면 그 자리를 다른 수의 각 자리에 곱한다. 결과는 학교 곱셈의 결과와 비교해 확인한다. 자릿수가 작을 때는 카라츠바가 오히려 많거나 비슷하다. (x₁ + x₀)처럼 받아올림으로 한 자리가 늘어난 수를 곱하기 때문이다. 자릿수를 키우면 차이가 벌어진다. 그래프는 n = 1~64에서 지금의 시드로 센 값이고 두 축 모두 로그 눈금이다. 덧셈과 뺄셈은 세지 않았다.</div>
+    </div>
+  </section>
+
+  <section id="dcmax">
+    <h2>최대 부분 배열, 분할 정복으로</h2>
+    <p><a href="intro.html">1장</a>의 최대 부분 배열 문제를 분할 정복으로 풀어 보자. 배열을 가운데 mid에서 나누면 답이 되는 구간은 세 곳 중 하나에 있다. 왼쪽 절반 안, 오른쪽 절반 안, 또는 가운데를 가로지르는 곳이다. 앞의 둘은 같은 문제이므로 재귀로 푼다. 가로지르는 구간은 반드시 a[mid]와 a[mid + 1]을 품으므로, mid에서 왼쪽으로 가며 합이 가장 커지는 곳과 mid + 1에서 오른쪽으로 가며 합이 가장 커지는 곳을 따로 찾아 이으면 된다. 이 일은 구간 길이만큼, 곧 O(n)이 든다.</p>
+<pre class="codebox"><span class="k">def</span> best(a, lo, hi):
+    <span class="k">if</span> lo == hi:
+        <span class="k">return</span> a[lo]
+    mid = (lo + hi) // <span class="n">2</span>
+    left, right = best(a, lo, mid), best(a, mid + <span class="n">1</span>, hi)
+    s, lbest = <span class="n">0</span>, float(<span class="s">"-inf"</span>)
+    <span class="k">for</span> i <span class="k">in</span> range(mid, lo - <span class="n">1</span>, -<span class="n">1</span>):     <span class="c"># 가운데에서 왼쪽으로</span>
+        s += a[i]; lbest = max(lbest, s)
+    s, rbest = <span class="n">0</span>, float(<span class="s">"-inf"</span>)
+    <span class="k">for</span> j <span class="k">in</span> range(mid + <span class="n">1</span>, hi + <span class="n">1</span>):    <span class="c"># 가운데에서 오른쪽으로</span>
+        s += a[j]; rbest = max(rbest, s)
+    <span class="k">return</span> max(left, right, lbest + rbest)</pre>
+    <p>비용은 T(n) = 2T(n/2) + n이므로 Θ(n log n)이다. 구간마다 다시 더하는 Θ(n³) 풀이보다 훨씬 빠르지만 카데인 알고리즘의 Θ(n)보다는 느리다. 분할 정복이 늘 최선은 아니라는 좋은 예다. 그래도 이 풀이에는 장점이 있다. 왼쪽과 오른쪽을 따로 풀 수 있어 여러 코어에 나눠 맡기기 쉽고, 구간마다 (합, 가장 큰 접두사, 가장 큰 접미사, 답) 네 값을 저장해 두면 배열의 값이 바뀔 때 일부만 다시 계산하는 자료구조(세그먼트 트리)로 이어진다.</p>
+
+    <div class="sim" id="sim-dcmax">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>분할 정복 최대 부분 배열을 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-dm"></canvas></div>
+        <pre class="codebox trace" id="dm-code"><span class="ln">function best(lo, hi):</span><span class="ln">    if lo = hi: return a[lo]</span><span class="ln">    mid ← ⌊(lo + hi) / 2⌋</span><span class="ln">    L ← best(lo, mid)</span><span class="ln">    R ← best(mid + 1, hi)</span><span class="ln">    C ← 가운데를 지나는 최대 합</span><span class="ln">    return max(L, R, C)</span></pre>
+      </div>
+      <div class="vars" id="dm-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>배열</span><div class="seg" id="dm-a"><button data-value="book" class="on">1장의 예</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn" id="dm-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="dm-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">호출 수</span><span class="v" id="dm-o1">—</span></div>
+        <div class="stat"><span class="k">가운데 구간 덧셈</span><span class="v" id="dm-o2">—</span></div>
+        <div class="stat"><span class="k">돌려준 값</span><span class="v" id="dm-o3">—</span></div>
+        <div class="stat"><span class="k">카데인의 답</span><span class="v" id="dm-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위쪽 배열에서 지금 호출이 맡은 구간이 빨간 테두리로, 가운데를 지나는 최대 구간이 계산될 때는 파랗게 칠해진다. 아래쪽은 재귀 트리로, 호출마다 구간과 돌려준 값을 적고 지금 호출을 빨갛게 표시한다. 1장의 예(원소 10개)에서는 호출이 2n − 1 = 19번이고, 마지막에 돌려준 값이 카데인의 답 7과 같다. ‘가운데 구간 덧셈’은 층마다 대략 n번이라 모두 약 n log n번이다.</div>
+    </div>
+  </section>
+
+  <section id="choose">
+    <h2>재귀를 쓸 때의 판단</h2>
+    <p>재귀는 나무 모양의 데이터(분류, 디렉터리, 구문 트리)와 분할 정복 알고리즘을 짧고 바르게 쓰게 해 준다. 반면 깊이가 입력에 비례하면 스택이 넘칠 수 있고, 부분 문제가 겹치면 지수 시간이 될 수 있다. 다음 순서로 판단하자.</p>
+    <ol class="steps-box">
+      <li><b>기저 사례와 진행을 적는다.</b> 가장 작은 입력의 답은 무엇이고, 모든 호출이 그 입력으로 다가가는가? 빈 입력, 음수, 원소 하나를 확인한다.</li>
+      <li><b>재귀 깊이를 어림한다.</b> 반씩 줄면 log n이라 안전하고, 1씩 줄면 n이다. 파이썬에서 깊이가 수천을 넘을 수 있으면 반복문이나 명시적 스택으로 바꾼다.</li>
+      <li><b>부분 문제가 겹치는지 본다.</b> 같은 인자로 여러 번 불리면(피보나치) 메모이제이션이나 표 채우기(<a href="dp.html">18장</a>)로 바꾼다.</li>
+      <li><b>점화식을 세워 비용을 구한다.</b> T(n) = aT(n/b) + nᵈ 꼴이면 마스터 정리, 1씩 주는 꼴이면 반복 대입으로 푼다.</li>
+      <li><b>더 단순한 반복 풀이가 있는지 확인한다.</b> 최대 부분 배열처럼 분할 정복보다 빠른 한 번 훑기가 있을 수 있다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>재귀 함수는 기저 사례와 더 작은 문제로의 재귀 호출로 되어 있고, 정확성은 수학적 귀납법으로 보인다. 작은 호출은 맞는 답을 준다고 믿고 지금 문제만 푼다.</li>
+    <li>호출마다 스택 프레임이 쌓이고, 동시에 쌓이는 최대 수가 재귀 깊이다. 깊이만큼 공간이 들고, CPython은 기본 한도 1,000에서 멈춘다.</li>
+    <li>꼬리 재귀는 반복문으로 바꿀 수 있고, 모든 재귀는 명시적 스택으로 바꿀 수 있다. CPython은 꼬리 호출을 최적화하지 않는다.</li>
+    <li>재귀가 느려지는 진짜 이유는 중복 호출이다. 단순한 fib(n)은 2F(n + 1) − 1번 불린다(fib(30)은 2,692,537번). 서로 다른 부분 문제는 n + 1개뿐이다.</li>
+    <li>점화식은 반복 대입이나 재귀 트리의 층별 합으로 푼다. T(n) = aT(n/b) + nᵈ는 a/bᵈ가 1보다 작으면 Θ(nᵈ), 같으면 Θ(nᵈ log n), 크면 Θ(n^log_b a)다.</li>
+    <li>하노이 탑의 최소 이동은 T(n) = 2T(n − 1) + 1 = 2ⁿ − 1번이다. 64개면 1초에 한 번씩 약 5,850억 년이다.</li>
+    <li>빠른 거듭제곱은 곱셈을 ⌊log₂ n⌋ + (1의 개수) − 1번만 쓰고, 카라츠바 곱셈은 반 크기 곱셈을 4개에서 3개로 줄여 Θ(n^1.585)를 얻는다.</li>
+    <li>최대 부분 배열의 분할 정복 풀이는 Θ(n log n)으로, 카데인의 Θ(n)보다 느리다. 분할 정복이 늘 최선은 아니다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>다음 함수에 n = 5를 넣으면 어떻게 될까? <code>def f(n): return 1 if n == 0 else n * f(n - 2)</code></p><div class="opts">
+      <button class="opt">15를 돌려준다</button><button class="opt">0을 돌려준다</button><button class="opt" data-correct>n이 5, 3, 1, −1, …로 내려가며 기저 사례에 닿지 못해 재귀 한도를 넘는다</button><button class="opt">120을 돌려준다</button>
+    </div><div class="quiz-exp">2씩 줄면 홀수 n은 0을 건너뛴다. 기저 사례가 n == 0 하나뿐이라 진행 조건을 어긴다. 기저 사례를 n &lt;= 0이나 n &lt;= 1로 고쳐야 한다. 15는 그렇게 고쳤을 때 5 × 3 × 1의 값이다.</div></div>
+    <div class="quiz-q"><p>재귀로 구현한 이진 트리 순회의 재귀 깊이를 결정하는 것은?</p><div class="opts">
+      <button class="opt">마디의 수</button><button class="opt" data-correct>트리의 높이</button><button class="opt">잎의 수</button><button class="opt">한 마디의 자식 수</button>
+    </div><div class="quiz-exp">스택에는 뿌리에서 지금 마디까지의 경로만 쌓이므로 깊이는 높이 + 1을 넘지 않는다. 균형 잡힌 트리면 log n이지만 한쪽으로 늘어진 트리(<a href="tree.html">11장</a>)면 마디 수만큼 깊어진다. 호출 수는 마디 수에 비례하지만 깊이와는 다르다.</div></div>
+    <div class="quiz-q"><p>T(n) = 3T(n/3) + n을 마스터 정리로 풀면?</p><div class="opts">
+      <button class="opt">Θ(n)</button><button class="opt" data-correct>Θ(n log n)</button><button class="opt">Θ(n²)</button><button class="opt">Θ(n^1.585)</button>
+    </div><div class="quiz-exp">a = 3, b = 3, d = 1이고 log₃ 3 = 1 = d이므로 둘째 경우, Θ(n log n)이다. 층마다 비용이 3ⁱ × n/3ⁱ = n으로 같고 층이 log₃ n개다. n^1.585는 a = 3, b = 2일 때(카라츠바)의 답이다.</div></div>
+    <div class="quiz-q"><p>원판 10개짜리 하노이 탑을 최소 이동으로 풀 때, 가장 큰 원판은 몇 번 움직이고 전체 이동은 몇 번일까?</p><div class="opts">
+      <button class="opt">1번, 1,024번</button><button class="opt">10번, 1,023번</button><button class="opt">2번, 2,047번</button><button class="opt" data-correct>1번, 1,023번</button>
+    </div><div class="quiz-exp">최소 풀이에서 가장 큰 원판은 정확히 한 번 움직이고 전체는 2¹⁰ − 1 = 1,023번이다. 가장 작은 원판은 2⁹ = 512번, 곧 두 번에 한 번꼴로 움직인다. 1,024는 2¹⁰을 그대로 쓴 것이다.</div></div>
+    <div class="quiz-q"><p>빠른 거듭제곱으로 x⁶⁴를 계산하는 데 필요한 곱셈 수는?</p><div class="opts">
+      <button class="opt" data-correct>6번</button><button class="opt">7번</button><button class="opt">8번</button><button class="opt">63번</button>
+    </div><div class="quiz-exp">64 = 2⁶이므로 x를 여섯 번 제곱하면 된다(x → x² → x⁴ → … → x⁶⁴). 1의 개수가 하나라 x를 따로 곱할 일이 없다. 공식 ⌊log₂ 64⌋ + 1 − 1 = 6이다. 63번은 단순한 방법의 곱셈 수다.</div></div>
+    <div class="quiz-q"><p>동료가 카라츠바 곱셈을 짰는데 (x₁ + x₀)(y₁ + y₀) 대신 x₁y₀와 x₀y₁을 따로 재귀로 계산했다. 비용은 어떻게 될까?</p><div class="opts">
+      <button class="opt">Θ(n log n)으로 더 빨라진다</button><button class="opt">Θ(n^1.585) 그대로다</button><button class="opt" data-correct>반 크기 곱셈이 4개라 T(n) = 4T(n/2) + O(n) = Θ(n²)이 되어 학교 곱셈과 같아진다</button><button class="opt">Θ(n³)으로 느려진다</button>
+    </div><div class="quiz-exp">카라츠바의 핵심은 반 크기 곱셈 넷을 셋으로 줄이는 것이다. 넷이면 log₂ 4 = 2 &gt; 1이라 마스터 정리의 셋째 경우로 Θ(n²)이다. 덧셈이 조금 줄어도 성장률은 학교 방법과 같다.</div></div>
+    <div class="quiz-q"><p>분할 정복 최대 부분 배열 풀이에서 “가운데를 지나는 최대 합”을 구간 안의 모든 (i, j) 쌍을 확인하는 방법으로 바꾸면 전체 비용은?</p><div class="opts">
+      <button class="opt">Θ(n log n) 그대로</button><button class="opt" data-correct>Θ(n²)</button><button class="opt">Θ(n)</button><button class="opt">Θ(n² log n)</button>
+    </div><div class="quiz-exp">합치는 비용이 길이의 제곱이 되므로 T(n) = 2T(n/2) + n²이다. a/bᵈ = 2/4 &lt; 1이라 첫째 경우로 Θ(n²)이다. 뿌리의 비용이 전체를 좌우하므로 log 인자가 붙지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const neg = (v) => (v < 0 ? "−" + -v : String(v));
+  const msgTo = (id) => (t, cls) => { const el = $(id); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+
+  /* 호출 스택 */
+  {
+    const CODE = {
+      fact: ["function fact(n):", "    if n ≤ 1: return 1", "    r ← fact(n − 1)", "    return n × r"],
+      sum: ["function sum(n):", "    if n = 0: return 0", "    r ← sum(n − 1)", "    return n + r"],
+      fib: ["function fib(n):", "    if n ≤ 1: return n", "    a ← fib(n − 1)", "    b ← fib(n − 2)", "    return a + b"],
+    };
+    let ev = [], cur = null, view = null, sp = null;
+    const rebuild = () => { $("st-code").innerHTML = CODE[f()].map((l) => `<span class="ln">${l}</span>`).join(""); ev = callTrace(f(), n()); if (sp) sp.reset(); };
+    const f = ST.seg("st-f", rebuild), n = ST.range("st-n", (v) => String(v), rebuild);
+    const show = (k) => {
+      cur = ev[Math.min(k, ev.length - 1)];
+      [...$("st-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === cur.line));
+      const top = cur.stack[cur.stack.length - 1];
+      $("st-vars").innerHTML = top ? `지금 프레임: <b>${f()}(${top.n})</b><span></span>` + Object.entries(top.v).map(([a, b]) => `${a} = <b>${b}</b>`).join("<span></span>") : `결과 = <b>${cur.result}</b>`;
+      ST.stat("st-o1", cur.calls + "<small>번</small>"); ST.stat("st-o2", String(cur.stack.length)); ST.stat("st-o3", String(cur.maxDepth)); ST.stat("st-o4", cur.result == null ? "—" : String(cur.result));
+      if (view) view.redraw();
+    };
+    $("st-code").innerHTML = CODE.fact.map((l) => `<span class="ln">${l}</span>`).join("");
+    ev = callTrace("fact", n());
+    view = ST.canvas("#cv-st", (ctx, w, h) => {
+      if (!cur) return;
+      const P = ST.palette(), st = cur.stack, bh = Math.min(30, (h - 40) / 8 - 4), bw = Math.min(260, w - 40);
+      ST.text(ctx, "호출 스택 (위가 가장 최근)", 20, 14, { size: 12, color: P.dim });
+      st.forEach((fr, i) => {
+        const y = h - 16 - (i + 1) * (bh + 4), top = i === st.length - 1;
+        const txt = `${f()}(${fr.n})  ` + Object.entries(fr.v).map(([a, b]) => `${a}=${b}`).join(" ");
+        ST.box(ctx, 20, y, bw, bh, { fill: top ? P.accent : P.surface, text: txt, size: 12, mono: true, color: top ? P.onAccent : P.text });
+      });
+      if (!st.length && cur.result != null) ST.text(ctx, `${f()}(${n()}) = ${cur.result}`, 20, h / 2, { size: 16, bold: true, mono: true });
+    }, { height: 300 });
+    sp = ST.stepper("st-step", { total: () => ev.length - 1, onStep: show, speed: 3 });
+  }
+  function callTrace(fn, n) {
+    const ev = [], stack = [];
+    let calls = 0, maxDepth = 0;
+    const snap = () => stack.map((f) => ({ n: f.n, v: Object.assign({}, f.v) }));
+    const push = (line, result) => ev.push({ line, stack: snap(), calls, maxDepth, result: result == null ? null : result });
+    const rec = (k) => {
+      calls++; const fr = { n: k, v: {} }; stack.push(fr); maxDepth = Math.max(maxDepth, stack.length); push(0);
+      let ret;
+      if (fn === "fib") {
+        if (k <= 1) { fr.v.ret = k; push(1); stack.pop(); return k; }
+        push(1); push(2); const a = rec(k - 1); fr.v.a = a; push(2);
+        push(3); const b = rec(k - 2); fr.v.b = b; push(3);
+        ret = a + b; fr.v.ret = ret; push(4);
+      } else {
+        const base = fn === "fact" ? k <= 1 : k === 0;
+        if (base) { ret = fn === "fact" ? 1 : 0; fr.v.ret = ret; push(1); stack.pop(); return ret; }
+        push(1); push(2); const r = rec(k - 1); fr.v.r = r; push(2);
+        ret = fn === "fact" ? k * r : k + r; fr.v.ret = ret; push(3);
+      }
+      stack.pop(); return ret;
+    };
+    const out = rec(n); push(fn === "fib" ? 4 : 3, out);
+    return ev;
+  }
+
+  /* 피보나치 호출 트리 */
+  {
+    let view = null, tree = null, hits = [];
+    const calc = () => { tree = fibTree(n()); ST.stat("fb-o1", tree.nodes.length + "<small>번</small>"); const kk = Math.min(k(), n()); ST.stat("fb-o2", tree.nodes.filter((d) => d.k === kk).length + "<small>번</small>"); ST.stat("fb-o3", n() + 1 + "<small>개</small>"); if (view) view.redraw(); };
+    const n = ST.range("fb-n", (v) => String(v), (v) => { if (k() > v) k.set(v); calc(); }), k = ST.range("fb-k", (v) => String(v), calc);
+    calc();
+    $("fb-tab").innerHTML = "<thead><tr><th>n</th><th>fib(n)</th><th>호출 수 2F(n + 1) − 1</th><th>시간(10⁹번/초)</th></tr></thead><tbody>" +
+      [10, 20, 30, 40, 50].map((m) => { const c = fibCalls(m); return `<tr><td class="num">${m}</td><td class="num">${ST.num(fibValue(m))}</td><td class="num">${ST.num(c)}</td><td class="num">${AL.dur(Number((c / 1e9).toPrecision(3)))}</td></tr>`; }).join("") + "</tbody>";
+    view = ST.canvas("#cv-fb", (ctx, w, h) => {
+      const P = ST.palette(), N = tree.nodes, maxX = Math.max(1, AL.max(N.map((d) => d.x))), depth = AL.max(N.map((d) => d.d)) || 1;
+      const r = Math.max(4, Math.min(13, (w - 32) / (maxX + 1) / 2 - 1)), X = (x) => r + 4 + (x / maxX) * (w - 2 * r - 8), Y = (d) => 22 + (d / depth) * (h - 44), kk = Math.min(k(), n());
+      hits = N.map((d) => [X(d.x), Y(d.d), d.k]);
+      ctx.strokeStyle = P.border; ctx.lineWidth = 1;
+      N.forEach((d) => { if (d.p >= 0) { const q = N[d.p]; ctx.beginPath(); ctx.moveTo(X(q.x), Y(q.d)); ctx.lineTo(X(d.x), Y(d.d)); ctx.stroke(); } });
+      N.forEach((d) => { const on = d.k === kk; ctx.fillStyle = on ? P.accent : P.surface; ctx.beginPath(); ctx.arc(X(d.x), Y(d.d), r, 0, 7); ctx.fill(); ctx.strokeStyle = on ? P.accent : P.border; ctx.stroke(); if (r >= 7) ST.text(ctx, String(d.k), X(d.x), Y(d.d), { align: "center", size: Math.min(12, r + 1), mono: true, bold: true, color: on ? P.onAccent : P.text }); });
+    }, { height: 300 });
+    ST.drag("#cv-fb", { hit: () => null, move: () => {}, empty: (x, y) => { let best = null, bd = 400; hits.forEach(([hx, hy, kk]) => { const dd = (hx - x) ** 2 + (hy - y) ** 2; if (dd < bd) { bd = dd; best = kk; } }); if (best != null) k.set(best); } });
+  }
+  function fibTree(n) {
+    const nodes = [];
+    let leaf = 0;
+    const rec = (k, d, p) => {
+      const id = nodes.length; nodes.push({ k, d, p, x: 0 });
+      if (k <= 1) { nodes[id].x = leaf++; return id; }
+      const a = rec(k - 1, d + 1, id), b = rec(k - 2, d + 1, id);
+      nodes[id].x = (nodes[a].x + nodes[b].x) / 2; return id;
+    };
+    rec(n, 0, -1);
+    return { nodes };
+  }
+  function fibValue(n) {
+    let a = 0, b = 1;
+    for (let i = 0; i < n; i++) { const t = a + b; a = b; b = t; }
+    return a;
+  }
+  function fibCalls(n) {
+    return n < 0 ? 0 : 2 * fibValue(n + 1) - 1;
+  }
+
+  /* 마스터 정리 */
+  {
+    const DS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
+    let view = null;
+    const draw = () => view && view.redraw();
+    const a = ST.range("ms-a", (v) => String(v), draw), b = ST.seg("ms-b", draw), d = ST.range("ms-d", (i) => String(DS[i]), draw), k = ST.range("ms-k", (v) => String(v), draw);
+    view = ST.canvas("#cv-ms", (ctx, w, h) => {
+      const P = ST.palette(), r = masterLevels(a(), +b(), DS[d()], k()), M = masterCase(a(), +b(), DS[d()]);
+      const lo = Math.pow(10, Math.floor(Math.log10(Math.max(1e-9, AL.min(r.levels))))), hi = Math.pow(10, Math.ceil(Math.log10(AL.max(r.levels) * 1.01)));
+      const ch = ST.chart(ctx, null, { x: [0, r.levels.length], y: [Math.min(lo, 1), Math.max(hi, 10)], logY: true, xTicks: [], yLabel: "층의 비용(로그)", yFmt: (v) => (v >= 1e4 || v < 1 ? "10" + AL.sup(Math.round(Math.log10(v))) : String(v)) });
+      ST.bars(ctx, ch, r.levels.map((v, i) => [i + 0.12, i + 0.88, v]), { color: (i) => (i === 0 ? P.c1 : i === r.levels.length - 1 ? P.c3 : P.c2), alpha: 0.8, base: Math.min(lo, 1) });
+      const step = Math.ceil(r.levels.length / (w < 480 ? 7 : 13));
+      r.levels.forEach((v, i) => { if (i % step === 0 || i === r.levels.length - 1) ST.text(ctx, i + "층", ch.X(i + 0.5), ch.box.y + ch.box.h + 12, { align: "center", size: 11, color: P.dim }); });
+      ST.text(ctx, "뿌리(0층) → 잎(" + k() + "층)", ch.box.x + ch.box.w / 2, ch.box.y + ch.box.h + 32, { align: "center", size: 12, color: P.dim });
+      ST.stat("ms-o1", ST.fmt(a() / Math.pow(+b(), DS[d()]), 3)); ST.stat("ms-o2", M.text); ST.stat("ms-o3", AL.big(r.total, 3)); ST.stat("ms-o4", ST.fmt(r.total / masterPredict(M, Math.pow(+b(), k())), 3));
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+  }
+  function masterLevels(a, b, d, k) {
+    const n = Math.pow(b, k), levels = [];
+    for (let i = 0; i <= k; i++) levels.push(Math.pow(a, i) * Math.pow(n / Math.pow(b, i), d));
+    return { n, levels, total: AL.sum(levels) };
+  }
+  function masterCase(a, b, d) {
+    const c = Math.log(a) / Math.log(b), eps = 1e-9;
+    const pw = (e) => (e === 1 ? "n" : Number.isInteger(e) ? "n" + AL.sup(e) : "n^" + e);
+    if (d > c + eps) return { kind: 1, e: d, text: "Θ(" + pw(d) + ")" };
+    if (Math.abs(d - c) <= eps) return { kind: 2, e: d, text: d === 0 ? "Θ(log n)" : "Θ(" + pw(d) + " log n)" };
+    const ce = Math.abs(c - Math.round(c)) < eps ? Math.round(c) : Number(c.toFixed(3));
+    return { kind: 3, e: c, text: "Θ(" + pw(ce) + ")" };
+  }
+  function masterPredict(M, n) {
+    return M.kind === 2 ? Math.pow(n, M.e) * Math.max(1, Math.log2(n)) : Math.pow(n, M.e);
+  }
+
+  /* 하노이 탑 */
+  {
+    let N = 3, pegs = [], held = null, moves = 0, bad = 0, anim = null, view = null;
+    const msg = msgTo("hn-msg");
+    const reset = () => { N = n(); pegs = [AL.range(N, (i) => N - i), [], []]; held = null; moves = 0; bad = 0; stopAuto(); msg("원판을 옮길 기둥을 누르자. 목표는 오른쪽 기둥이다."); upd(); };
+    const upd = () => { const r = hanoiRemain(pegs, N, 2); ST.stat("hn-o1", moves + "<small>번</small>"); ST.stat("hn-o2", (Math.pow(2, N) - 1) + "<small>번</small>"); ST.stat("hn-o3", r + "<small>번</small>"); ST.stat("hn-o4", bad + "<small>번</small>"); if (view) view.redraw(); };
+    const tryMove = (s, t) => {
+      const v = hanoiMove(pegs, s, t);
+      if (!v.ok) { bad++; msg(v.why, "bad"); upd(); return false; }
+      const before = hanoiRemain(pegs, N, 2); pegs = v.pegs; moves++;
+      const after = hanoiRemain(pegs, N, 2);
+      if (after === 0) msg(moves === Math.pow(2, N) - 1 ? `완성! 최소 이동 ${moves}번 그대로 끝냈다.` : `완성! ${moves}번 걸렸다. 최소는 ${Math.pow(2, N) - 1}번이다.`, "ok");
+      else msg(after < before ? `좋은 이동이다. 남은 최소 이동 ${after}번.` : `옮길 수는 있지만 목표에서 멀어졌다. 남은 최소 이동이 ${before}번에서 ${after}번이 되었다.`, after < before ? "ok" : "bad");
+      upd(); return true;
+    };
+    const stopAuto = () => { if (anim) { anim.stop(); anim = null; } };
+    const n = ST.range("hn-n", (v) => String(v), reset);
+    reset();
+    let pegX = [], baseY = 0;
+    view = ST.canvas("#cv-hn", (ctx, w, h) => {
+      const P = ST.palette(), dh = Math.min(24, (h - 60) / (N + 1)), maxW = Math.min(150, w / 3 - 16);
+      pegX = [w / 6, w / 2, (5 * w) / 6]; baseY = h - 24;
+      ctx.strokeStyle = P.axis; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(10, baseY); ctx.lineTo(w - 10, baseY); ctx.stroke();
+      pegX.forEach((x, i) => { ctx.lineWidth = 4; ctx.strokeStyle = held === i ? P.accent : P.border; ctx.beginPath(); ctx.moveTo(x, baseY); ctx.lineTo(x, baseY - (N + 1.5) * dh); ctx.stroke(); ST.text(ctx, ["A", "B", "C (목표)"][i], x, baseY + 13, { align: "center", size: 12, color: P.dim }); });
+      pegs.forEach((pg, i) => pg.forEach((dk, j) => {
+        const ww = 24 + ((maxW - 24) * dk) / N, lift = held === i && j === pg.length - 1 ? 14 : 0;
+        ST.box(ctx, pegX[i] - ww / 2, baseY - (j + 1) * dh - lift, ww, dh - 2, { fill: lift ? P.accent : P.c2, stroke: false, text: String(dk), size: 11, bold: true, color: P.onAccent, r: 5 });
+      }));
+    }, { height: 240 });
+    ST.drag("#cv-hn", { hit: () => null, move: () => {}, empty: (x) => {
+      if (anim) return;
+      const i = pegX.length ? [0, 1, 2].reduce((b, j) => (Math.abs(pegX[j] - x) < Math.abs(pegX[b] - x) ? j : b), 0) : 0;
+      if (held == null) { if (!pegs[i].length) { msg("빈 기둥에서는 들 원판이 없다.", "bad"); return; } held = i; msg(`원판 ${pegs[i][pegs[i].length - 1]}을 들었다. 놓을 기둥을 누르자.`); upd(); }
+      else if (held === i) { held = null; msg("내려놓았다."); upd(); }
+      else { const s = held; held = null; tryMove(s, i); }
+    } });
+    $("hn-hint").onclick = () => { const m = hanoiNext(pegs, N, 2); msg(m ? `다음 최적 이동: ${"ABC"[m[0]]} → ${"ABC"[m[1]]} (원판 ${pegs[m[0]][pegs[m[0]].length - 1]})` : "이미 끝났다."); };
+    $("hn-reset").onclick = reset;
+    $("hn-auto").onclick = () => {
+      if (anim) { stopAuto(); return; } held = null; let acc = 0;
+      anim = ST.loop($("cv-hn"), (dt) => { acc += dt; if (acc < 0.45) return; acc = 0; const m = hanoiNext(pegs, N, 2); if (!m) { stopAuto(); return; } tryMove(m[0], m[1]); });
+    };
+  }
+  function hanoiMove(pegs, s, t) {
+    if (!pegs[s].length) return { ok: false, why: "빈 기둥에서는 옮길 원판이 없다." };
+    const d = pegs[s][pegs[s].length - 1], top = pegs[t][pegs[t].length - 1];
+    if (top != null && top < d) return { ok: false, why: `원판 ${d}는 더 작은 원판 ${top} 위에 놓을 수 없다.` };
+    const np = pegs.map((p) => p.slice()); np[s].pop(); np[t].push(d);
+    return { ok: true, pegs: np };
+  }
+  function hanoiWhere(pegs, d) {
+    for (let i = 0; i < 3; i++) if (pegs[i].includes(d)) return i;
+    return -1;
+  }
+  function hanoiRemain(pegs, n, target) {
+    let t = target, total = 0;
+    for (let d = n; d >= 1; d--) { const p = hanoiWhere(pegs, d); if (p !== t) { total += Math.pow(2, d - 1); t = 3 - p - t; } }
+    return total;
+  }
+  function hanoiNext(pegs, n, target) {
+    let t = target, move = null;
+    for (let d = n; d >= 1; d--) { const p = hanoiWhere(pegs, d); if (p !== t) { move = [p, t]; t = 3 - p - t; } }
+    return move;
+  }
+
+  /* 빠른 거듭제곱 직접 해보기 */
+  {
+    let target = 13, hist = [1], dist = [], ok = 0, tries = 0, seed = 1, view = null;
+    const msg = msgTo("pw-msg");
+    const start = (t) => { target = t; hist = [1]; dist = powDist(t); msg(`x¹에서 시작해 x${AL.sup(t)}을 만들자. 목표 ${t} = ${t.toString(2)}₂.`); upd(); };
+    const upd = () => {
+      const e = hist[hist.length - 1];
+      ST.stat("pw-o1", "x" + AL.sup(e)); ST.stat("pw-o2", hist.length - 1 + "<small>번</small>"); ST.stat("pw-o3", `${dist[1]}<small> / ${target - 1}</small>`); ST.stat("pw-o4", `${ok}<small> / ${tries}</small>`);
+      if (view) view.redraw();
+    };
+    const step = (kind) => {
+      const e = hist[hist.length - 1]; if (e === target) { msg("이미 목표에 닿았다. ‘새 문제’를 누르자."); return; }
+      const ne = kind === "sq" ? 2 * e : e + 1;
+      if (ne > target) { tries++; msg(`x${AL.sup(ne)}은 목표 x${AL.sup(target)}을 넘는다. 지수는 줄일 수 없으니 이 수는 둘 수 없다.`, "bad"); upd(); return; }
+      tries++; const good = dist[ne] === dist[e] - 1; if (good) ok++;
+      hist.push(ne);
+      if (ne === target) msg(hist.length - 1 === dist[1] ? `완성! 곱셈 ${hist.length - 1}번, 최소와 같다. 단순한 방법은 ${target - 1}번이다.` : `완성! 곱셈 ${hist.length - 1}번. 최소는 ${dist[1]}번이다.`, hist.length - 1 === dist[1] ? "ok" : "bad");
+      else msg(good ? `최적의 수다. 여기서 남은 최소 곱셈 ${dist[ne]}번.` : `둘 수는 있지만 최적이 아니다. 남은 최소 곱셈이 ${dist[ne]}번으로, 하나 줄지 않았다.`, good ? "ok" : "bad");
+      upd();
+    };
+    $("pw-sq").onclick = () => step("sq"); $("pw-mul").onclick = () => step("mul");
+    $("pw-undo").onclick = () => { if (hist.length > 1) { hist.pop(); msg("한 수 되돌렸다."); upd(); } };
+    $("pw-hint").onclick = () => { const e = hist[hist.length - 1]; if (e === target) return; const sq = 2 * e <= target && dist[2 * e] === dist[e] - 1; msg(`힌트: 지금은 ${sq ? "제곱하기" : "x 곱하기"}가 최적이다.` + (dist[e] >= 99 ? "" : ` (남은 최소 ${dist[e]}번)`)); };
+    $("pw-new").onclick = () => { seed++; const r = AL.rng(seed * 11 + 5); start(10 + r.int(191)); };
+    $("pw-use").onclick = () => { const t = Math.round(Number($("pw-in").value)); if (!(t >= 2 && t <= 1000)) msg("2부터 1000 사이의 정수를 넣어 주세요.", "bad"); else start(t); };
+    start(13);
+    view = ST.canvas("#cv-pw", (ctx, w, h) => {
+      const P = ST.palette(), top = target, ch = ST.chart(ctx, null, { x: [0, Math.max(dist[1] + 2, hist.length + 1)], y: [0, top * 1.15], xLabel: "곱셈 횟수", yLabel: "지수", hlines: [{ y: target, color: P.ok, label: "목표 " + target }] });
+      ST.bars(ctx, ch, hist.map((e, i) => [i + 0.15, i + 0.85, e]), { color: (i) => (i === hist.length - 1 ? P.accent : i > 0 && hist[i] === 2 * hist[i - 1] ? P.c2 : P.c3), alpha: 0.85 });
+      hist.forEach((e, i) => ST.text(ctx, String(e), ch.X(i + 0.5), ch.Y(e) - 9, { align: "center", size: 11, mono: true }));
+    }, { aspect: 0.42, minHeight: 230, maxHeight: 300 });
+  }
+  function powDist(n) {
+    const dist = new Array(n + 1).fill(Infinity), q = [n];
+    dist[n] = 0;
+    while (q.length) {
+      const e = q.shift(), prev = [];
+      if (e % 2 === 0) prev.push(e / 2);
+      if (e - 1 >= 1) prev.push(e - 1);
+      prev.forEach((p) => { if (dist[p] === Infinity) { dist[p] = dist[e] + 1; q.push(p); } });
+    }
+    return dist;
+  }
+
+  /* 카라츠바 */
+  {
+    let seed = 1, view = null, curve = [], res = null;
+    const calc = () => {
+      curve = AL.range(64, (i) => { const d = i + 1, r = AL.rng(seed * 100 + d), x = randDigits(r, d), y = randDigits(r, d); return karatsuba(x, y).mults; });
+      const d = n(), r = AL.rng(seed * 100 + d), x = randDigits(r, d), y = randDigits(r, d);
+      res = karatsuba(x, y); const school = schoolMul(x, y);
+      const same = res.prod.join("") === school.prod.join("");
+      const s = (a) => a.slice().reverse().join("");
+      $("ka-vars").innerHTML = d <= 24 ? `x = <b>${s(x)}</b><span></span>y = <b>${s(y)}</b>` : `x, y: 무작위 ${d}자리 수 두 개`;
+      ST.stat("ka-o1", ST.num(school.mults) + "<small>번</small>"); ST.stat("ka-o2", ST.num(res.mults) + "<small>번</small>"); ST.stat("ka-o3", ST.fmt(school.mults / res.mults, 3) + "<small>배</small>"); ST.stat("ka-o4", same ? "맞다" : "틀림");
+      if (view) view.redraw();
+    };
+    const n = ST.range("ka-n", (v) => String(v), calc);
+    calc();
+    view = ST.canvas("#cv-ka", (ctx, w, h) => {
+      const P = ST.palette(), xs = AL.range(64, (i) => i + 1);
+      ST.chart(ctx, null, { x: [1, 64], y: [1, 5000], logX: true, logY: true, xTicks: [1, 2, 4, 8, 16, 32, 64], yTicks: [1, 10, 100, 1000], xLabel: "자릿수 n (로그)", yLabel: "한 자리 곱셈(로그)",
+        series: [{ data: xs.map((x) => [x, x * x]), color: P.c1, width: 2.2 }, { data: xs.map((x, i) => [x, curve[i]]), color: P.c2, width: 2.2 }, { data: xs.map((x) => [x, Math.pow(x, Math.log2(3))]), color: P.c3, width: 1.6, dash: [5, 4] }],
+        vlines: [{ x: n(), color: P.dim }], points: [{ x: n(), y: n() * n(), color: P.c1, r: 5 }, { x: n(), y: res.mults, color: P.c2, r: 5 }] });
+    }, { aspect: 0.5, minHeight: 260, maxHeight: 340 });
+    $("ka-go").onclick = () => { seed++; calc(); };
+  }
+  function randDigits(r, d) {
+    const a = AL.range(d, () => r.int(10));
+    if (d > 1 && a[d - 1] === 0) a[d - 1] = 1 + r.int(9);
+    return a;
+  }
+  function digitsTrim(a) {
+    const b = a.slice();
+    while (b.length > 1 && b[b.length - 1] === 0) b.pop();
+    return b;
+  }
+  function digitsAdd(a, b) {
+    const out = [];
+    let c = 0;
+    for (let i = 0; i < Math.max(a.length, b.length) || c; i++) { const s = (a[i] || 0) + (b[i] || 0) + c; out.push(s % 10); c = Math.floor(s / 10); }
+    return digitsTrim(out.length ? out : [0]);
+  }
+  function digitsSub(a, b) {
+    const out = [];
+    let br = 0;
+    for (let i = 0; i < a.length; i++) { let s = a[i] - (b[i] || 0) - br; br = s < 0 ? 1 : 0; out.push(s < 0 ? s + 10 : s); }
+    return digitsTrim(out);
+  }
+  function schoolMul(x, y) {
+    const out = new Array(x.length + y.length).fill(0);
+    let mults = 0;
+    for (let i = 0; i < x.length; i++) for (let j = 0; j < y.length; j++) { out[i + j] += x[i] * y[j]; mults++; }
+    let c = 0;
+    for (let i = 0; i < out.length; i++) { const s = out[i] + c; out[i] = s % 10; c = Math.floor(s / 10); }
+    return { prod: digitsTrim(out), mults };
+  }
+  function karatsuba(x, y) {
+    x = digitsTrim(x); y = digitsTrim(y);
+    if (x.length === 1 || y.length === 1) return schoolMul(x, y);
+    const m = Math.floor(Math.max(x.length, y.length) / 2);
+    const x0 = digitsTrim(x.slice(0, m)), x1 = digitsTrim(x.length > m ? x.slice(m) : [0]), y0 = digitsTrim(y.slice(0, m)), y1 = digitsTrim(y.length > m ? y.slice(m) : [0]);
+    const z0 = karatsuba(x0, y0), z2 = karatsuba(x1, y1), z1 = karatsuba(digitsAdd(x1, x0), digitsAdd(y1, y0));
+    const mid = digitsSub(digitsSub(z1.prod, z2.prod), z0.prod);
+    const shift = (a, k) => (a.length === 1 && a[0] === 0 ? [0] : new Array(k).fill(0).concat(a));
+    const prod = digitsAdd(digitsAdd(shift(z2.prod, 2 * m), shift(mid, m)), z0.prod);
+    return { prod, mults: z0.mults + z1.mults + z2.mults };
+  }
+
+  /* 분할 정복 최대 부분 배열 */
+  {
+    let seed = 1, a = [], tr = null, view = null, sp = null, cur = null;
+    const build = () => { if (src() === "book") a = [2, -3, 4, -1, 3, -5, 2, 4, -6, 1]; else { const r = AL.rng(seed * 13); a = AL.range(8 + r.int(5), () => r.int(19) - 9); } tr = dcTrace(a); if (sp) sp.reset(); };
+    const src = ST.seg("dm-a", build);
+    build();
+    const show = (k) => {
+      cur = tr.events[Math.min(k, tr.events.length - 1)];
+      [...$("dm-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === cur.line));
+      $("dm-vars").innerHTML = `구간 = <b>[${cur.lo}, ${cur.hi}]</b>` + (cur.mid != null ? `<span></span>mid = <b>${cur.mid}</b>` : "") + (cur.L != null ? `<span></span>L = <b>${neg(cur.L)}</b>` : "") + (cur.R != null ? `<span></span>R = <b>${neg(cur.R)}</b>` : "") + (cur.C != null ? `<span></span>C = <b>${neg(cur.C)}</b>` : "");
+      ST.stat("dm-o1", cur.calls + "<small>번</small>"); ST.stat("dm-o2", cur.adds + "<small>번</small>"); ST.stat("dm-o3", cur.ret == null ? "—" : neg(cur.ret)); ST.stat("dm-o4", neg(tr.kadane));
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-dm", (ctx, w, h) => {
+      if (!cur) return;
+      const P = ST.palette(), n = a.length, cw = (w - 20) / n;
+      a.forEach((v, i) => {
+        const inR = i >= cur.lo && i <= cur.hi, inC = cur.cl != null && i >= cur.cl && i <= cur.cr;
+        ST.box(ctx, 10 + i * cw + 1, 12, cw - 2, 30, { fill: inC ? P.c2 : P.surface, stroke: inR ? P.accent : P.border, lw: inR ? 2.5 : 1, text: neg(v), size: w < 420 ? 11 : 13, mono: true, color: inC ? P.onAccent : P.text });
+      });
+      if (cur.mid != null) { const x = 10 + (cur.mid + 1) * cw; ctx.strokeStyle = P.accent; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, 6); ctx.lineTo(x, 48); ctx.stroke(); ctx.setLineDash([]); }
+      const depth = AL.max(tr.nodes.map((d) => d.d)) || 1, rowH = (h - 70) / (depth + 1);
+      tr.nodes.forEach((d, i) => {
+        if (d.seen > cur.idx) return;
+        const x0 = 10 + d.lo * cw, x1 = 10 + (d.hi + 1) * cw, y = 60 + d.d * rowH, on = d.lo === cur.lo && d.hi === cur.hi;
+        const done = d.doneAt <= cur.idx;
+        ST.box(ctx, x0 + 2, y, x1 - x0 - 4, Math.min(24, rowH - 4), { fill: on ? P.accent : done ? P.ok : P.surface, stroke: false, text: done ? neg(d.ret) : "", size: 11, mono: true, color: on || done ? P.onAccent : P.text, r: 4 });
+      });
+    }, { height: 280 });
+    sp = ST.stepper("dm-step", { total: () => tr.events.length - 1, onStep: show, speed: 3 });
+    $("dm-go").onclick = () => { seed++; src.set("rand"); };
+  }
+  function dcTrace(a) {
+    const events = [], nodes = [];
+    let calls = 0, adds = 0;
+    const push = (o) => events.push(Object.assign({ calls, adds, idx: events.length }, o));
+    const rec = (lo, hi, d) => {
+      calls++; const node = { lo, hi, d, seen: events.length, doneAt: Infinity, ret: null }; nodes.push(node);
+      push({ line: 0, lo, hi });
+      if (lo === hi) { node.ret = a[lo]; node.doneAt = events.length; push({ line: 1, lo, hi, ret: a[lo] }); return a[lo]; }
+      const mid = Math.floor((lo + hi) / 2); push({ line: 2, lo, hi, mid });
+      const L = rec(lo, mid, d + 1); push({ line: 3, lo, hi, mid, L });
+      const R = rec(mid + 1, hi, d + 1); push({ line: 4, lo, hi, mid, L, R });
+      let s = 0, lb = -Infinity, cl = mid;
+      for (let i = mid; i >= lo; i--) { s += a[i]; adds++; if (s > lb) { lb = s; cl = i; } }
+      s = 0; let rb = -Infinity, cr = mid + 1;
+      for (let j = mid + 1; j <= hi; j++) { s += a[j]; adds++; if (s > rb) { rb = s; cr = j; } }
+      const C = lb + rb; push({ line: 5, lo, hi, mid, L, R, C, cl, cr });
+      const ret = Math.max(L, R, C); node.ret = ret; node.doneAt = events.length; push({ line: 6, lo, hi, mid, L, R, C, ret });
+      return ret;
+    };
+    const best = rec(0, a.length - 1, 0);
+    let cur = a[0], kad = a[0];
+    for (let i = 1; i < a.length; i++) { cur = Math.max(a[i], cur + a[i]); kad = Math.max(kad, cur); }
+    return { events, nodes, best, kadane: kad, calls, adds };
+  }
+})();
+</script>
+</body>
+</html>

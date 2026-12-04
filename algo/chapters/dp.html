@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>동적 계획법 · AlgoBook</title>
+<meta name="description" content="피보나치의 중복 호출에서 출발해 메모이제이션과 표 채우기, 상태·전이·기저 세우기, 계단 오르기·거스름돈·격자 경로·0/1 배낭을 한 칸씩 채우고 답을 역추적하며 의사 다항 시간의 뜻을 확인한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .dp-tab { border-collapse: separate; border-spacing: 3px; font-family: var(--mono); font-size: 13px; margin: 0 auto; }
+  .dp-tab th { font-weight: 600; color: var(--text-dim); padding: 2px 6px; white-space: nowrap; font-size: 12px; }
+  .dp-tab td { min-width: 30px; height: 30px; text-align: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 4px; }
+  .dp-tab td.empty { color: transparent; background: transparent; }
+  .dp-tab td.cur { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; }
+  .dp-tab td.dep { box-shadow: inset 0 0 0 2px var(--c2); background: color-mix(in srgb, var(--c2) 14%, transparent); }
+  .dp-tab td.path { background: color-mix(in srgb, var(--ok) 22%, transparent); border-color: var(--ok); font-weight: 700; }
+  .dp-tab td.ask { box-shadow: inset 0 0 0 2px var(--accent); color: var(--accent); font-weight: 700; }
+  .dp-tab td.wrong { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+  .dp-wrap { overflow-x: auto; padding: 14px 10px; }
+  .cp-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 18px; border-top: 1px solid var(--border); }
+  .cp-row input { font: inherit; font-family: var(--mono); width: 90px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+  .cp-row .q { font-size: 14.5px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="dp">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 18</div>
+    <h1>동적 계획법</h1>
+    <p class="lead">피보나치 수를 정의대로 재귀로 짜면 f(30)을 구하는 데 함수 호출이 2,692,537번 일어난다. 그런데 서로 다른 계산은 f(0)부터 f(30)까지 31개뿐이다. 같은 문제를 수만 번씩 다시 푼 것이다. 한 번 푼 답을 적어 두기만 해도 호출은 59번으로 준다. 이 장은 이 단순한 생각, <b>겹치는 부분 문제를 한 번만 풀기</b>가 계단 오르기, 거스름돈, 막힌 골목을 피하는 길 세기, 배낭 꾸리기를 어떻게 푸는지 표를 한 칸씩 채우며 보여 준다.</p>
+    <ul class="objectives">
+      <li>단순 재귀가 느린 진짜 이유(겹치는 부분 문제)를 호출 수로 확인하고, 메모이제이션과 표 채우기로 고친다.</li>
+      <li>문제를 상태·전이·기저로 쪼개어 점화식을 세우고, 표를 채우는 순서를 정한다.</li>
+      <li>거스름돈의 최소 동전 수와 경우의 수를 구하고, 반복문 순서에 따라 경우의 수가 달라지는 이유를 안다.</li>
+      <li>격자 경로와 0/1 배낭의 표를 채우고, 역추적으로 실제 답(경로, 고른 물건)을 복원한다.</li>
+      <li>0/1 배낭을 1차원 배열로 줄일 때 용량을 뒤에서부터 도는 이유를 설명한다.</li>
+      <li>O(nW)가 왜 다항 시간이 아니라 의사 다항 시간인지 입력 크기로 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="fib">
+    <h2>같은 문제를 몇 번이나 푸는가</h2>
+    <p>피보나치 수는 \(F_0 = 0,\ F_1 = 1,\ F_n = F_{n-1} + F_{n-2}\)로 정의된다. 정의를 그대로 옮긴 재귀 함수는 짧고 틀린 데가 없다.</p>
+<pre class="codebox"><span class="k">def</span> fib(n):
+    <span class="k">if</span> n &lt; <span class="n">2</span>:
+        <span class="k">return</span> n
+    <span class="k">return</span> fib(n - <span class="n">1</span>) + fib(n - <span class="n">2</span>)</pre>
+    <p>그런데 fib(40)을 부르면 한참을 기다려야 한다. 호출이 어떻게 퍼지는지 fib(5)로 그려 보자.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 310" style="min-width:600px" role="img" aria-label="fib(5)의 호출 트리. 호출 15번 중 9번은 이미 계산한 값을 다시 계산한다">
+<path d="M475.4 34L293.3 96" class="s-line"/><path d="M293.3 96L187.5 158" class="s-line"/><path d="M187.5 158L117 220" class="s-line"/><path d="M117 220L70 282" class="s-line"/><path d="M117 220L164 282" class="s-line"/><path d="M187.5 158L258 220" class="s-line"/><path d="M293.3 96L399 158" class="s-line"/><path d="M399 158L352 220" class="s-line"/><path d="M399 158L446 220" class="s-line"/><path d="M475.4 34L657.5 96" class="s-line"/><path d="M657.5 96L587 158" class="s-line"/><path d="M587 158L540 220" class="s-line"/><path d="M587 158L634 220" class="s-line"/><path d="M657.5 96L728 158" class="s-line"/><rect x="449.4" y="19" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="475.4" y="39" text-anchor="middle" class="t-mono">f(5)</text><rect x="267.3" y="81" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="293.3" y="101" text-anchor="middle" class="t-mono">f(4)</text><rect x="161.5" y="143" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="187.5" y="163" text-anchor="middle" class="t-mono">f(3)</text><rect x="91" y="205" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="117" y="225" text-anchor="middle" class="t-mono">f(2)</text><rect x="44" y="267" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="70" y="287" text-anchor="middle" class="t-mono">f(1)</text><rect x="138" y="267" width="52" height="30" rx="8" class="f-acc-soft s-line"/><text x="164" y="287" text-anchor="middle" class="t-mono">f(0)</text><rect x="232" y="205" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="258" y="225" text-anchor="middle" class="t-mono">f(1)</text><rect x="373" y="143" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="399" y="163" text-anchor="middle" class="t-mono">f(2)</text><rect x="326" y="205" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="352" y="225" text-anchor="middle" class="t-mono">f(1)</text><rect x="420" y="205" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="446" y="225" text-anchor="middle" class="t-mono">f(0)</text><rect x="631.5" y="81" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="657.5" y="101" text-anchor="middle" class="t-mono">f(3)</text><rect x="561" y="143" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="587" y="163" text-anchor="middle" class="t-mono">f(2)</text><rect x="514" y="205" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="540" y="225" text-anchor="middle" class="t-mono">f(1)</text><rect x="608" y="205" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="634" y="225" text-anchor="middle" class="t-mono">f(0)</text><rect x="702" y="143" width="52" height="30" rx="8" class="f-warn-soft s-line"/><text x="728" y="163" text-anchor="middle" class="t-mono">f(1)</text>
+      </svg></div>
+      <figcaption><b>그림 18-1.</b> fib(5)의 호출 트리. 호출은 15번인데 서로 다른 인자는 f(0)~f(5)의 6개뿐이다. 노란 칸 9개는 왼쪽 어딘가에서 이미 계산한 값을 처음부터 다시 계산하는 호출이다. f(3)은 두 번, f(2)는 세 번 계산된다.</figcaption>
+    </figure>
+    <p>호출 수를 \(C(n)\)이라 하면 \(C(n) = 1 + C(n-1) + C(n-2)\), \(C(0) = C(1) = 1\)이다. 풀면 \(C(n) = 2F_{n+1} - 1\)이어서 피보나치 수만큼, 즉 지수적으로(대략 1.618ⁿ배로) 늘어난다. fib(30)은 2,692,537번, fib(40)은 331,160,281번 호출한다. 1초에 함수 호출을 10⁸번 한다고 가정해도 fib(40)에 3초 넘게 걸린다. <a href="recursion.html">3장</a>에서 보았듯 재귀 호출 자체의 비용은 상수다. 느린 진짜 이유는 <b>같은 부분 문제를 반복해서 푸는 것</b>이다. 이런 성질을 <span class="term">겹치는 부분 문제</span><span class="en">(overlapping subproblems)</span>라고 한다.</p>
+    <p>고치는 방법은 두 가지다. 첫째, 함수가 답을 구할 때마다 표에 적어 두고, 같은 인자로 다시 불리면 표에서 꺼내 준다. 이것이 <span class="term">메모이제이션</span><span class="en">(memoization)</span>이다. 위에서 큰 문제부터 내려가며 필요한 부분 문제만 풀기 때문에 <span class="term">하향식</span><span class="en">(top-down)</span>이라고 부른다. 둘째, 작은 문제부터 차례로 풀어 표를 채워 올라간다. 이것이 <span class="term">상향식</span><span class="en">(bottom-up)</span> 표 채우기다.</p>
+<pre class="codebox"><span class="k">from</span> functools <span class="k">import</span> lru_cache
+
+<span class="k">@lru_cache</span>(maxsize=<span class="k">None</span>)          <span class="c"># 하향식: 한 번 구한 fib(k)를 기억한다</span>
+<span class="k">def</span> fib_memo(n):
+    <span class="k">if</span> n &lt; <span class="n">2</span>:
+        <span class="k">return</span> n
+    <span class="k">return</span> fib_memo(n - <span class="n">1</span>) + fib_memo(n - <span class="n">2</span>)
+
+<span class="k">def</span> fib_table(n):                <span class="c"># 상향식: 작은 것부터 표를 채운다</span>
+    f = [<span class="n">0</span>, <span class="n">1</span>] + [<span class="n">0</span>] * max(<span class="n">0</span>, n - <span class="n">1</span>)
+    <span class="k">for</span> i <span class="k">in</span> range(<span class="n">2</span>, n + <span class="n">1</span>):
+        f[i] = f[i - <span class="n">1</span>] + f[i - <span class="n">2</span>]
+    <span class="k">return</span> f[n]</pre>
+    <p>메모이제이션을 하면 fib(k)는 k마다 한 번만 계산되고, 그때마다 호출이 두 번 생긴다. 호출은 모두 2n − 1번, fib(30)이면 59번이다. 표 채우기는 덧셈 n − 1번이면 된다. 이렇게 <b>부분 문제의 답을 표에 저장해 겹치는 계산을 없애는 설계 기법</b>을 <span class="term">동적 계획법</span><span class="en">(dynamic programming, DP)</span>이라고 한다. 이름의 ‘계획(programming)’은 코드를 짠다는 뜻이 아니라 표를 짜서 푼다는 옛 용법이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">단순 재귀로 fib(30)을 구할 때 fib 함수는 모두 몇 번 호출될까?</p><p class="wi-hint">아래 시뮬레이터에서 n을 30으로 놓고 확인하자.</p><div class="opts">
+      <button class="opt">약 60번</button><button class="opt">약 900번</button><button class="opt">약 27만 번</button><button class="opt" data-correct>약 270만 번</button>
+    </div><div class="quiz-exp">2F₃₁ − 1 = 2 × 1,346,269 − 1 = 2,692,537번이다. 약 60번은 메모이제이션을 했을 때(59번), 약 900번은 n²이라고 짐작했을 때의 값이다. n이 1 늘 때마다 호출이 약 1.6배가 되므로 n = 30에서 이미 수백만이 된다.</div></div>
+
+    <div class="sim" id="sim-fib">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>피보나치 호출 수: 단순 재귀 vs 메모이제이션 vs 표</h3></div>
+      <div class="sim-view"><canvas id="cv-fb"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>단순 재귀의 호출 수</span><span><i style="background:var(--c2)"></i>메모이제이션의 호출 수</span><span><i style="background:var(--c3)"></i>표 채우기의 덧셈 수</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>n <output id="fb-n-out"></output></span><input type="range" id="fb-n" min="1" max="50" value="30"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">단순 재귀</span><span class="v" id="fb-o1">—</span></div>
+        <div class="stat"><span class="k">메모이제이션</span><span class="v" id="fb-o2">—</span></div>
+        <div class="stat"><span class="k">표 채우기</span><span class="v" id="fb-o3">—</span></div>
+        <div class="stat"><span class="k">단순 재귀 예상 시간</span><span class="v" id="fb-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> n을 1씩 올려 보자. 단순 재귀는 세로축이 로그 눈금인데도 직선으로 올라간다. 지수적으로 는다는 뜻이다. 메모이제이션과 표는 바닥에 깔린 채 거의 움직이지 않는다. 호출 수는 n마다 실제로 메모이제이션 함수를 돌려 센 값과 점화식 C(n) = 1 + C(n − 1) + C(n − 2)로 구한 값이다. 예상 시간은 1초에 호출 10⁸번이라는 가정이다.</div>
+    </div>
+  </section>
+
+  <section id="state">
+    <h2>상태, 전이, 기저: 점화식 세우기</h2>
+    <p>피보나치는 점화식이 처음부터 주어졌다. 실제 문제에서는 점화식을 직접 세워야 한다. 골목지도(1장의 가상 서비스)의 배달 기사가 계단 n칸을 올라가는데 한 번에 1칸, 2칸, 3칸 중 하나씩 오를 수 있다. 꼭대기에 오르는 방법은 몇 가지일까? 동적 계획법으로 풀려면 세 가지를 정한다.</p>
+    <ul>
+      <li><span class="term">상태</span><span class="en">(state)</span>: 부분 문제를 무엇으로 구분하는가. 여기서는 “지금 서 있는 칸 i”다. ways[i] = i칸까지 오르는 방법의 수.</li>
+      <li><span class="term">전이</span><span class="en">(transition)</span>: 상태의 답을 더 작은 상태의 답으로 어떻게 만드는가. i칸에 도착하는 마지막 걸음은 1칸, 2칸, 3칸 중 하나이므로 ways[i] = ways[i − 1] + ways[i − 2] + ways[i − 3]이다.</li>
+      <li><span class="term">기저 상태</span><span class="en">(base case)</span>: 더 쪼개지 않고 답을 아는 상태. ways[0] = 1(아무 걸음도 안 하는 방법 하나). 음수 칸은 0으로 친다.</li>
+    </ul>
+    <p>전이가 언제나 <b>더 작은</b> 상태만 참조하면 표를 작은 것부터 채울 수 있다. 계단은 ways[0] = 1에서 시작해 1, 2, 4, 7, 13, 24, 44, 81, 149, 274로 이어지고, 10칸이면 274가지다. 마지막 걸음을 기준으로 나누는 것이 핵심이다. 마지막 걸음이 다른 방법끼리는 겹치지 않고, 마지막 걸음 앞까지는 더 작은 같은 문제이기 때문이다. 이렇게 답이 부분 문제의 답으로 이루어지는 성질이 <a href="greedy.html">17장</a>에서 본 <span class="term">최적 부분 구조</span><span class="en">(optimal substructure)</span>의 일반형이다. 탐욕은 마지막(또는 첫) 선택 하나만 믿지만 동적 계획법은 가능한 선택을 모두 따진다.</p>
+
+    <div class="sim" id="sim-stairs">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>계단 오르기: 표를 한 칸씩 채우기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-st"></canvas></div>
+        <pre class="codebox trace" id="st-code"><span class="ln">ways[0] ← 1</span><span class="ln">for i = 1 … n:</span><span class="ln">  if i가 부서진 칸: ways[i] ← 0</span><span class="ln">  else: ways[i] ← Σ ways[i − s] (s ∈ 보폭, i − s ≥ 0)</span><span class="ln">return ways[n]</span></pre>
+      </div>
+      <div class="vars" id="st-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 채우는 칸</span><span><i style="background:var(--c2)"></i>참조하는 칸</span><span><i style="background:var(--ok)"></i>채운 칸</span><span><i style="background:var(--bad)"></i>부서진 칸(눌러서 바꾸기)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>계단 수 n <output id="st-n-out"></output></span><input type="range" id="st-n" min="1" max="12" value="10"></label>
+        <div class="ctrl"><span>한 번에 오르는 칸</span><div class="seg" id="st-s"><button data-value="1,2">1·2칸</button><button data-value="1,2,3" class="on">1·2·3칸</button><button data-value="1,3">1·3칸</button></div></div>
+        <div class="stepper" id="st-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">ways[n]</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">채운 칸 수</span><span class="v" id="st-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 지금 칸이 어떤 칸을 참조하는지 화살표로 본다. 참조하는 칸은 언제나 이미 채워져 있다. ② 칸을 눌러 부서진 칸으로 만들어 보자(골목 계단의 공사 구간). 그 칸은 0이 되고, 뒤의 값이 모두 줄어든다. 10칸, 1·2·3칸에서 4번째 칸이 부서지면 274가 106이 된다. ③ 1·2칸만 쓰면 값이 피보나치 수가 된다.</div>
+    </div>
+
+    <p>하향식과 상향식은 같은 점화식을 쓰지만 계산하는 칸이 다를 수 있다. 상향식은 0부터 n까지 모든 칸을 채운다. 하향식은 n에서 출발해 실제로 필요한 칸만 방문한다. 계단 오르기처럼 모든 칸이 필요하면 차이가 없지만, 거스름돈처럼 일부 칸만 필요한 문제에서는 하향식이 훨씬 적은 칸을 계산한다. 반대로 상향식은 재귀 호출이 없어 호출 스택이 깊어질 걱정이 없고(<a href="recursion.html">3장</a>), 다음 절의 배낭처럼 표의 앞줄만 남기고 버리는 공간 절약도 쉽다.</p>
+
+    <div class="sim" id="sim-td">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>하향식 vs 상향식: 실제로 계산한 칸</h3></div>
+      <div class="sim-view"><canvas id="cv-td"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>하향식(메모이제이션)이 계산한 칸</span><span><i style="background:var(--c2)"></i>상향식만 계산한 칸</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>동전과 금액</span><div class="seg" id="td-set"><button data-value="krw" class="on">원화로 760원</button><button data-value="134">1·3·4로 30</button><button data-value="711">7·11로 100</button><button data-value="57">5·7로 60</button></div></div>
+        <label class="ctrl"><span>금액 <output id="td-x-out"></output></span><input type="range" id="td-x" min="1" max="1000" value="760"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">상향식 칸 수</span><span class="v" id="td-o1">—</span></div>
+        <div class="stat"><span class="k">하향식 칸 수</span><span class="v" id="td-o2">—</span></div>
+        <div class="stat"><span class="k">최소 동전 수</span><span class="v" id="td-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 최소 동전 수 문제(다음 절)를 두 방식으로 푼다. 칸 하나가 금액 하나다. 원화로 760원을 만들면 상향식은 0~760원 761칸을 모두 채우지만, 하향식은 760에서 동전을 빼 가며 닿는 77칸(10원 단위)만 계산한다. 1·3·4로 30을 만들 때는 모든 칸에 닿으므로 차이가 없다. 하향식의 대가는 재귀 호출과 해시 표의 오버헤드다.</div>
+    </div>
+  </section>
+
+  <section id="coins">
+    <h2>거스름돈: 최소 동전 수와 경우의 수</h2>
+    <p><a href="greedy.html">17장</a>에서 동전 {1, 3, 4}로 6원을 만들 때 큰 동전부터 고르는 탐욕이 틀렸다. 동적 계획법은 마지막 동전을 하나로 정하지 않고 모두 따진다. 상태는 금액 x, best[x] = x원을 만드는 최소 동전 수다. 마지막에 쓴 동전이 c라면 나머지 x − c원도 최소로 만들어야 하므로(최적 부분 구조) 다음 점화식이 나온다.</p>
+    <div class="formula">\[ \text{best}[x] = 1 + \min_{c \le x} \text{best}[x - c], \qquad \text{best}[0] = 0 \]<div class="where">만들 수 없는 금액은 ∞로 둔다. 동전 {1, 3, 4}이면 best[0..10] = 0, 1, 2, 1, 1, 2, 2, 2, 2, 3, 3이다. best[6] = 1 + min(best[5], best[3], best[2]) = 1 + 1 = 2(3 + 3).</div></div>
+    <p>동전 종류가 k개, 금액이 x면 칸 x + 1개를 각각 O(k)에 채우므로 O(kx)다. <b>경우의 수</b>는 조심해야 한다. “x원을 만드는 방법의 수”를 같은 식으로 세면, 1 + 2와 2 + 1을 다른 방법으로 센다. 금액을 바깥, 동전을 안쪽 반복문에 두면 <b>순서가 있는</b> 경우의 수가 되고, 동전을 바깥에 두면 동전을 정해진 순서로만 쓰게 되어 <b>조합</b>의 수가 된다. 동전 {1, 2, 5}로 5원을 만드는 조합은 4가지(5, 2 + 2 + 1, 2 + 1 + 1 + 1, 1 × 5)이지만, 순서를 따지면 9가지다.</p>
+<pre class="codebox"><span class="k">def</span> min_coins(coins, x):
+    INF = float(<span class="s">"inf"</span>)
+    best = [<span class="n">0</span>] + [INF] * x
+    <span class="k">for</span> a <span class="k">in</span> range(<span class="n">1</span>, x + <span class="n">1</span>):
+        <span class="k">for</span> c <span class="k">in</span> coins:
+            <span class="k">if</span> c &lt;= a <span class="k">and</span> best[a - c] + <span class="n">1</span> &lt; best[a]:
+                best[a] = best[a - c] + <span class="n">1</span>
+    <span class="k">return</span> best[x]                    <span class="c"># 못 만들면 inf</span>
+
+<span class="k">def</span> count_ways(coins, x):           <span class="c"># 조합의 수: 동전이 바깥 반복문</span>
+    ways = [<span class="n">1</span>] + [<span class="n">0</span>] * x
+    <span class="k">for</span> c <span class="k">in</span> coins:
+        <span class="k">for</span> a <span class="k">in</span> range(c, x + <span class="n">1</span>):
+            ways[a] += ways[a - c]
+    <span class="k">return</span> ways</pre>
+    <p>count_ways를 표로 펼치면 행이 “처음 i종류의 동전만 쓸 때”, 열이 금액인 2차원 표가 된다. ways[i][a] = ways[i − 1][a](동전 i를 안 씀) + ways[i][a − cᵢ](동전 i를 하나 더 씀). 아래 직접 해보기의 ‘경우의 수’ 모드가 이 표다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">count_ways에서 두 반복문의 순서를 바꿔 금액 a를 바깥, 동전 c를 안쪽에 두었다. 동전 {1, 2, 5}로 5원을 만드는 경우의 수는 얼마로 나올까?</p><p class="wi-hint">위 본문의 두 숫자를 떠올려 보자.</p><div class="opts">
+      <button class="opt">4</button><button class="opt">5</button><button class="opt" data-correct>9</button><button class="opt">12</button>
+    </div><div class="quiz-exp">금액이 바깥이면 각 금액에서 “마지막 동전”을 모든 종류로 바꿔 보므로 1 + 2와 2 + 1을 따로 센다. 5원의 순서 있는 경우의 수는 9가지(5 / 2+2+1 꼴 3가지 / 2+1+1+1 꼴 4가지 / 1×5)다. 조합 4가지를 원했다면 동전을 바깥에 두어야 한다.</div></div>
+
+    <div class="sim" id="sim-cp">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>거스름돈 표를 직접 채워 보자</h3></div>
+      <div class="dp-wrap"><table class="dp-tab" id="cp-tab"></table></div>
+      <div class="cp-row"><span class="q" id="cp-q">—</span><input type="text" id="cp-in" inputmode="numeric" aria-label="칸의 값" autocomplete="off"><button class="btn primary" id="cp-ok">확인</button><button class="btn" id="cp-hint">힌트</button><button class="btn" id="cp-new">새 문제</button></div>
+      <div class="practice-msg" id="cp-msg">빈칸의 값을 입력하자. 만들 수 없는 금액은 ∞(또는 x)로 쓴다.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>무엇을 셀까</span><div class="seg" id="cp-mode"><button data-value="min" class="on">최소 동전 수</button><button data-value="ways">경우의 수(조합)</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">동전</span><span class="v" id="cp-o1">—</span></div>
+        <div class="stat"><span class="k">채운 칸</span><span class="v" id="cp-o2">—</span></div>
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="cp-score">0 / 0</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 붉은 테두리 칸의 값을 계산해 입력하고 Enter(또는 확인)를 누른다. 최소 동전 수는 동전마다 1 + 표[x − c]를 보고 가장 작은 것을, 경우의 수는 바로 윗칸(이 동전을 안 씀)과 같은 줄 c칸 왼쪽(이 동전을 하나 더 씀)을 더한다. 틀리면 왜 틀렸는지 알려 주고, 힌트는 계산 과정과 답을 보여 준다. 정답은 브라우저가 실제로 표를 채워 구한 값이다.</div>
+    </div>
+  </section>
+
+  <section id="grid">
+    <h2>격자 경로: 막힌 골목을 피해서</h2>
+    <p>골목지도의 어느 동네는 길이 바둑판처럼 나 있다. 배달 기사가 왼쪽 위 교차로에서 오른쪽 아래 교차로까지 오른쪽이나 아래로만 움직여 가는 길은 몇 가지일까? 상태는 교차로 (r, c), paths[r][c] = 그곳까지 오는 길의 수다. 마지막 한 칸은 위에서 왔거나 왼쪽에서 왔으므로 paths[r][c] = paths[r − 1][c] + paths[r][c − 1]이다. 막힌 교차로는 0으로 둔다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:560px" role="img" aria-label="4행 5열 격자에서 한 교차로가 막혔을 때 각 칸까지의 경로 수. 오른쪽 아래는 17">
+<text x="20" y="60" class="t" style="font-weight:700">경로 수 표</text><text x="20" y="84" class="t-dim">위 칸 + 왼쪽 칸</text><text x="20" y="108" class="t-dim">막히지 않았다면 35</text>
+<rect x="230" y="30" width="66" height="52" rx="6" class="f-acc-soft s-line"/><text x="263" y="62" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="300" y="30" width="66" height="52" rx="6" class="f-surface s-line"/><text x="333" y="62" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="370" y="30" width="66" height="52" rx="6" class="f-surface s-line"/><text x="403" y="62" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="440" y="30" width="66" height="52" rx="6" class="f-surface s-line"/><text x="473" y="62" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="510" y="30" width="66" height="52" rx="6" class="f-surface s-line"/><text x="543" y="62" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="230" y="86" width="66" height="52" rx="6" class="f-surface s-line"/><text x="263" y="118" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="300" y="86" width="66" height="52" rx="6" class="f-surface s-line"/><text x="333" y="118" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="370" y="86" width="66" height="52" rx="6" class="f-bad-soft s-line"/><text x="403" y="118" text-anchor="middle" class="t-mono" style="font-weight:700">막힘</text><rect x="440" y="86" width="66" height="52" rx="6" class="f-surface s-line"/><text x="473" y="118" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="510" y="86" width="66" height="52" rx="6" class="f-surface s-line"/><text x="543" y="118" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="230" y="142" width="66" height="52" rx="6" class="f-surface s-line"/><text x="263" y="174" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="300" y="142" width="66" height="52" rx="6" class="f-surface s-line"/><text x="333" y="174" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><rect x="370" y="142" width="66" height="52" rx="6" class="f-surface s-line"/><text x="403" y="174" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><rect x="440" y="142" width="66" height="52" rx="6" class="f-surface s-line"/><text x="473" y="174" text-anchor="middle" class="t-mono" style="font-weight:700">4</text><rect x="510" y="142" width="66" height="52" rx="6" class="f-surface s-line"/><text x="543" y="174" text-anchor="middle" class="t-mono" style="font-weight:700">6</text><rect x="230" y="198" width="66" height="52" rx="6" class="f-surface s-line"/><text x="263" y="230" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="300" y="198" width="66" height="52" rx="6" class="f-surface s-line"/><text x="333" y="230" text-anchor="middle" class="t-mono" style="font-weight:700">4</text><rect x="370" y="198" width="66" height="52" rx="6" class="f-surface s-line"/><text x="403" y="230" text-anchor="middle" class="t-mono" style="font-weight:700">7</text><rect x="440" y="198" width="66" height="52" rx="6" class="f-surface s-line"/><text x="473" y="230" text-anchor="middle" class="t-mono" style="font-weight:700">11</text><rect x="510" y="198" width="66" height="52" rx="6" class="f-ok-soft s-line"/><text x="543" y="230" text-anchor="middle" class="t-mono" style="font-weight:700">17</text>
+      </svg></div>
+      <figcaption><b>그림 18-2.</b> 4 × 5 격자에서 둘째 줄 셋째 칸이 막혔을 때 각 교차로까지 오는 길의 수. 막힌 칸은 0으로 치고, 나머지 칸은 위 칸과 왼쪽 칸의 합이다. 오른쪽 아래에 오는 길은 17가지로, 막히지 않았을 때의 \(\binom{7}{3} = 35\)가지에서 절반 넘게 줄었다.</figcaption>
+    </figure>
+    <p>막힌 곳이 없으면 답은 조합으로 바로 나온다. R × C 격자에서는 아래로 R − 1번, 오른쪽으로 C − 1번 움직여야 하고, 그 순서를 고르는 방법이 \(\binom{R+C-2}{R-1}\)가지다. 5 × 5 격자면 \(\binom{8}{4} = 70\)가지다. 막힌 곳이 생기면 공식이 무너지지만 표 채우기는 그대로 돈다. 동적 계획법의 장점은 이처럼 문제를 조금 바꿔도 점화식의 한두 줄만 바뀐다는 데 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">5 × 5 격자(교차로 25개)의 가운데 교차로 하나가 막혔다. 왼쪽 위에서 오른쪽 아래로 가는 길은 70가지에서 몇 가지로 줄까?</p><p class="wi-hint">아래 시뮬레이터에서 5 × 5를 고르고 가운데 칸을 눌러 보자.</p><div class="opts">
+      <button class="opt">69가지</button><button class="opt">50가지</button><button class="opt" data-correct>34가지</button><button class="opt">0가지</button>
+    </div><div class="quiz-exp">가운데를 지나는 길은 (가운데까지 6가지) × (가운데부터 6가지) = 36가지이므로 70 − 36 = 34가지가 남는다. 가운데는 길이 가장 많이 모이는 곳이라 하나만 막아도 절반 넘게 사라진다. 모서리 근처 칸을 막으면 훨씬 적게 준다.</div></div>
+
+    <div class="sim" id="sim-grid">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>막힌 골목을 눌러 놓으면 경로 수 표가 바뀐다</h3></div>
+      <div class="sim-view"><canvas id="cv-gr"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>진할수록 길이 많이 지나는 칸</span><span><i style="background:var(--bad)"></i>막힌 교차로</span><span><i style="background:var(--ok)"></i>지나는 길이 가장 많은 교차로</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>격자 크기</span><div class="seg" id="gr-size"><button data-value="4x5">4 × 5</button><button data-value="5x5" class="on">5 × 5</button><button data-value="6x8">6 × 8</button><button data-value="8x10">8 × 10</button></div></div>
+        <div class="btn-row"><button class="btn" id="gr-clear">막힌 곳 모두 열기</button><button class="btn" id="gr-rand">무작위로 막기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">끝까지 가는 길</span><span class="v" id="gr-o1">—</span></div>
+        <div class="stat"><span class="k">막힌 곳이 없다면</span><span class="v" id="gr-o2">—</span></div>
+        <div class="stat"><span class="k">막힌 교차로</span><span class="v" id="gr-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 왼쪽 위가 출발, 오른쪽 아래가 도착이다. 칸을 누르면 막히고 다시 누르면 열린다(출발·도착은 막을 수 없다). 칸의 숫자는 그곳까지 오는 길의 수, 바탕색은 그 칸을 <b>지나</b> 도착까지 가는 길의 수(출발→칸 × 칸→도착)다. 가장 진한 칸을 막으면 가장 많이 준다. 한 줄을 통째로 막으면 0이 된다. 칸→도착의 수는 도착에서 거꾸로 같은 표를 한 번 더 채워 구한다.</div>
+    </div>
+  </section>
+
+  <section id="knapsack">
+    <h2>0/1 배낭: 2차원 표와 역추적</h2>
+    <p>가방 용량 W, 물건 n개, 물건 i는 무게 \(w_i\)와 가치 \(v_i\)다. 물건마다 담거나 안 담거나 둘 중 하나일 때 가치의 합을 최대로 하는 문제가 <span class="term">0/1 배낭 문제</span><span class="en">(0/1 knapsack problem)</span>다. <a href="greedy.html">17장</a>에서 가치 밀도 순 탐욕이 여기서 틀린다는 것을 보았다.</p>
+    <p>상태를 잡는 것이 첫 고비다. “지금까지 담은 물건의 집합”을 상태로 하면 2ⁿ개가 되어 전수 탐색과 다를 바 없다. 핵심은 미래의 선택에 영향을 주는 정보만 남기는 것이다. 앞으로 물건 i + 1, …, n을 고를 때 필요한 것은 <b>어떤 물건을 담았는지가 아니라 남은 용량</b>뿐이다. 그래서 상태는 (앞에서부터 i개의 물건만 생각함, 용량 c)이고, T[i][c]는 그 조건에서의 최대 가치다.</p>
+    <div class="formula">\[ T[i][c] = \max\bigl(\,T[i-1][c],\ \ T[i-1][c - w_i] + v_i\,\bigr), \qquad T[0][c] = 0 \]<div class="where">첫째 항은 물건 i를 안 담는 경우, 둘째 항은 담는 경우(\(w_i \le c\)일 때만)다. 답은 T[n][W]다. 표는 (n + 1) × (W + 1)칸이고 칸마다 O(1)이므로 O(nW) 시간이 든다.</div></div>
+    <p>물건 A(무게 2, 가치 3), B(3, 4), C(4, 5), D(5, 6)와 용량 8로 표를 채우면 그림 18-3이 된다. 답은 T[4][8] = 10이다. 그런데 어떤 물건을 담아야 10이 되는가? 표는 값만 알려 준다. 실제 선택은 표를 거꾸로 따라가며 복원한다. 이것을 <span class="term">역추적</span><span class="en">(traceback)</span>이라고 한다. T[i][c]가 T[i − 1][c]와 다르면 물건 i를 담은 것이니 c에서 \(w_i\)를 빼고 위 줄로, 같으면 담지 않은 것이니 그냥 위 줄로 간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="0/1 배낭 표. 물건 네 개와 용량 8의 최대 가치는 10이고 역추적은 D와 B를 고른다">
+<text x="230" y="14" class="t-dim">용량 c →</text>
+<text x="256" y="28" text-anchor="middle" class="t-dim t-mono">0</text><text x="312" y="28" text-anchor="middle" class="t-dim t-mono">1</text><text x="368" y="28" text-anchor="middle" class="t-dim t-mono">2</text><text x="424" y="28" text-anchor="middle" class="t-dim t-mono">3</text><text x="480" y="28" text-anchor="middle" class="t-dim t-mono">4</text><text x="536" y="28" text-anchor="middle" class="t-dim t-mono">5</text><text x="592" y="28" text-anchor="middle" class="t-dim t-mono">6</text><text x="648" y="28" text-anchor="middle" class="t-dim t-mono">7</text><text x="704" y="28" text-anchor="middle" class="t-dim t-mono">8</text><text x="20" y="65" class="t">물건 없음</text><rect x="230" y="40" width="52" height="36" rx="5" class="f-ok-soft s-line"/><text x="256" y="63" text-anchor="middle" class="t-mono">0</text><rect x="286" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="312" y="63" text-anchor="middle" class="t-mono">0</text><rect x="342" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="368" y="63" text-anchor="middle" class="t-mono">0</text><rect x="398" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="424" y="63" text-anchor="middle" class="t-mono">0</text><rect x="454" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="480" y="63" text-anchor="middle" class="t-mono">0</text><rect x="510" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="536" y="63" text-anchor="middle" class="t-mono">0</text><rect x="566" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="592" y="63" text-anchor="middle" class="t-mono">0</text><rect x="622" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="648" y="63" text-anchor="middle" class="t-mono">0</text><rect x="678" y="40" width="52" height="36" rx="5" class="f-surface s-line"/><text x="704" y="63" text-anchor="middle" class="t-mono">0</text><text x="20" y="105" class="t">A (무게 2, 가치 3)</text><rect x="230" y="80" width="52" height="36" rx="5" class="f-ok-soft s-line"/><text x="256" y="103" text-anchor="middle" class="t-mono">0</text><rect x="286" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="312" y="103" text-anchor="middle" class="t-mono">0</text><rect x="342" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="368" y="103" text-anchor="middle" class="t-mono">3</text><rect x="398" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="424" y="103" text-anchor="middle" class="t-mono">3</text><rect x="454" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="480" y="103" text-anchor="middle" class="t-mono">3</text><rect x="510" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="536" y="103" text-anchor="middle" class="t-mono">3</text><rect x="566" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="592" y="103" text-anchor="middle" class="t-mono">3</text><rect x="622" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="648" y="103" text-anchor="middle" class="t-mono">3</text><rect x="678" y="80" width="52" height="36" rx="5" class="f-surface s-line"/><text x="704" y="103" text-anchor="middle" class="t-mono">3</text><text x="20" y="145" class="t">B (무게 3, 가치 4)</text><rect x="230" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="256" y="143" text-anchor="middle" class="t-mono">0</text><rect x="286" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="312" y="143" text-anchor="middle" class="t-mono">0</text><rect x="342" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="368" y="143" text-anchor="middle" class="t-mono">3</text><rect x="398" y="120" width="52" height="36" rx="5" class="f-ok-soft s-line"/><text x="424" y="143" text-anchor="middle" class="t-mono">4</text><rect x="454" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="480" y="143" text-anchor="middle" class="t-mono">4</text><rect x="510" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="536" y="143" text-anchor="middle" class="t-mono">7</text><rect x="566" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="592" y="143" text-anchor="middle" class="t-mono">7</text><rect x="622" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="648" y="143" text-anchor="middle" class="t-mono">7</text><rect x="678" y="120" width="52" height="36" rx="5" class="f-surface s-line"/><text x="704" y="143" text-anchor="middle" class="t-mono">7</text><text x="20" y="185" class="t">C (무게 4, 가치 5)</text><rect x="230" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="256" y="183" text-anchor="middle" class="t-mono">0</text><rect x="286" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="312" y="183" text-anchor="middle" class="t-mono">0</text><rect x="342" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="368" y="183" text-anchor="middle" class="t-mono">3</text><rect x="398" y="160" width="52" height="36" rx="5" class="f-ok-soft s-line"/><text x="424" y="183" text-anchor="middle" class="t-mono">4</text><rect x="454" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="480" y="183" text-anchor="middle" class="t-mono">5</text><rect x="510" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="536" y="183" text-anchor="middle" class="t-mono">7</text><rect x="566" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="592" y="183" text-anchor="middle" class="t-mono">8</text><rect x="622" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="648" y="183" text-anchor="middle" class="t-mono">9</text><rect x="678" y="160" width="52" height="36" rx="5" class="f-surface s-line"/><text x="704" y="183" text-anchor="middle" class="t-mono">9</text><text x="20" y="225" class="t">D (무게 5, 가치 6)</text><rect x="230" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="256" y="223" text-anchor="middle" class="t-mono">0</text><rect x="286" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="312" y="223" text-anchor="middle" class="t-mono">0</text><rect x="342" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="368" y="223" text-anchor="middle" class="t-mono">3</text><rect x="398" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="424" y="223" text-anchor="middle" class="t-mono">4</text><rect x="454" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="480" y="223" text-anchor="middle" class="t-mono">5</text><rect x="510" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="536" y="223" text-anchor="middle" class="t-mono">7</text><rect x="566" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="592" y="223" text-anchor="middle" class="t-mono">8</text><rect x="622" y="200" width="52" height="36" rx="5" class="f-surface s-line"/><text x="648" y="223" text-anchor="middle" class="t-mono">9</text><rect x="678" y="200" width="52" height="36" rx="5" class="f-ok-soft s-line"/><text x="704" y="223" text-anchor="middle" class="t-mono">10</text>
+      </svg></div>
+      <figcaption><b>그림 18-3.</b> 0/1 배낭 표 T[i][c]. 초록 칸은 오른쪽 아래에서 시작한 역추적의 길이다. T[4][8] = 10 ≠ T[3][8] = 9이므로 D를 담고 용량 3으로, T[3][3] = T[2][3] = 4이므로 C는 안 담고, T[2][3] = 4 ≠ T[1][3] = 3이므로 B를 담는다. 답은 B + D(무게 8, 가치 10)다.</figcaption>
+    </figure>
+    <p><b>1차원으로 줄이기.</b> T[i]의 줄은 바로 위 줄 T[i − 1]만 참조한다. 그렇다면 줄 하나 d[c]만 두고 물건마다 덮어써도 된다. 단, 용량을 <b>큰 쪽에서 작은 쪽으로</b> 돌아야 한다. d[c]를 고칠 때 쓰는 d[c − w]는 “아직 물건 i를 반영하지 않은” 위 줄의 값이어야 하는데, 작은 쪽부터 돌면 d[c − w]가 이미 물건 i를 담은 값으로 바뀌어 있어 같은 물건을 여러 번 담게 된다. 위 예에서 앞에서부터 돌면 A를 네 번 담은 12가 나온다(무게 8, 가치 12). 물건을 몇 번이든 쓸 수 있는 배낭이라면 바로 그것이 정답이다. 줄을 두 개만 남기는 일반적인 공간 줄이기와 그때 잃는 것은 <a href="seqdp.html">19장</a>에서 다룬다.</p>
+<pre class="codebox"><span class="k">def</span> knapsack(items, W):           <span class="c"># [(무게, 가치), ...]</span>
+    d = [<span class="n">0</span>] * (W + <span class="n">1</span>)
+    <span class="k">for</span> w, v <span class="k">in</span> items:
+        <span class="k">for</span> c <span class="k">in</span> range(W, w - <span class="n">1</span>, -<span class="n">1</span>):  <span class="c"># 뒤에서부터: d[c - w]는 아직 위 줄의 값</span>
+            d[c] = max(d[c], d[c - w] + v)
+    <span class="k">return</span> d[W]</pre>
+
+    <div class="sim" id="sim-knap">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>0/1 배낭 표 채우기와 역추적</h3></div>
+      <div class="sim-body split">
+        <div class="dp-wrap" id="kn-wrap"><table class="dp-tab" id="kn-tab"></table></div>
+        <pre class="codebox trace" id="kn-code"><span class="ln">T[0][c] ← 0 (모든 c)</span><span class="ln">for i = 1 … n:</span><span class="ln">  for c = 0 … W:</span><span class="ln">    T[i][c] ← T[i−1][c]          # 안 담음</span><span class="ln">    if wᵢ ≤ c: T[i][c] ← max(…, T[i−1][c−wᵢ] + vᵢ)</span><span class="ln">역추적: T[i][c] ≠ T[i−1][c]면 i를 담고 c ← c − wᵢ</span><span class="ln">return T[n][W]</span></pre>
+      </div>
+      <div class="vars" id="kn-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 채우는 칸</span><span><i style="background:var(--c2)"></i>참조하는 칸(안 담음 · 담음)</span><span><i style="background:var(--ok)"></i>역추적 길</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>물건</span><div class="seg" id="kn-set"><button data-value="book" class="on">교과서 예</button><button data-value="rand">무작위</button></div></div>
+        <label class="ctrl"><span>용량 W <output id="kn-w-out"></output></span><input type="range" id="kn-w" min="1" max="12" value="8"></label>
+        <div class="btn-row"><button class="btn" id="kn-new">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="kn-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최대 가치 T[n][W]</span><span class="v" id="kn-o1">—</span></div>
+        <div class="stat"><span class="k">고른 물건</span><span class="v" id="kn-o2">—</span></div>
+        <div class="stat"><span class="k">1차원·뒤에서부터</span><span class="v" id="kn-o3">—</span></div>
+        <div class="stat"><span class="k">1차원·앞에서부터(틀림)</span><span class="v" id="kn-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 칸마다 “안 담음”(바로 위)과 “담음”(위 줄에서 wᵢ칸 왼쪽 + vᵢ)을 비교하는 것을 본다. ② 표를 다 채우면 오른쪽 아래에서 역추적이 시작되어 초록 길을 남긴다. ③ 오른쪽 아래 두 칸은 같은 물건으로 1차원 배열을 쓴 결과다. 뒤에서부터 돌면 2차원과 같고, 앞에서부터 돌면 같은 물건을 여러 번 담아 값이 더 커질 수 있다(교과서 예: 12). 무작위 물건은 4~5개, 무게 1~6이다.</div>
+    </div>
+  </section>
+
+  <section id="pseudo">
+    <h2>O(nW)는 빠른가: 의사 다항 시간</h2>
+    <p>0/1 배낭의 표는 (n + 1)(W + 1)칸이다. 물건 100개, 용량 1,000이면 약 10만 칸으로 순식간에 끝난다. 그렇다면 0/1 배낭은 다항 시간에 풀리는 쉬운 문제일까? 여기에 함정이 있다. 시간 복잡도는 <b>입력의 크기</b>, 즉 입력을 적는 데 드는 비트 수에 대해 잰다. 용량 W를 적는 데는 약 log₂ W비트면 된다. W를 10배로 키워도 입력은 3.3비트 남짓 늘 뿐인데 표는 10배가 된다. 입력 크기로 보면 W = 2^(비트 수)이므로 O(nW)는 비트 수에 대해 <b>지수</b> 시간이다.</p>
+    <p>이처럼 입력에 들어 있는 <b>수의 값</b>에 대해서는 다항식이지만 입력의 길이(비트 수)에 대해서는 다항식이 아닌 실행 시간을 <span class="term">의사 다항 시간</span><span class="en">(pseudo-polynomial time)</span>이라고 한다. 무게를 그램 대신 밀리그램으로 적기만 해도, 즉 모든 무게와 W에 1,000을 곱하기만 해도 답은 그대로인데 표는 약 1,000배가 된다. 그림 18-3의 예(5 × 9 = 45칸)에 1,000을 곱하면 W = 8,000이 되어 5 × 8,001 = 40,005칸이다. 0/1 배낭은 <a href="hard.html">22장</a>의 NP-완전 문제이고, 수가 작을 때만 이 동적 계획법이 실용적이다.</p>
+
+    <div class="sim" id="sim-pseudo">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>단위를 바꾸면 표가 커진다: 의사 다항 시간</h3></div>
+      <div class="sim-view"><canvas id="cv-ps"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>표의 칸 수 (n + 1)(W + 1)</span><span><i style="background:var(--c2)"></i>입력을 적는 비트 수</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>무게와 W에 곱하는 수 <output id="ps-k-out"></output></span><input type="range" id="ps-k" min="0" max="7" value="0"></label>
+        <label class="ctrl"><span>물건 수 n <output id="ps-n-out"></output></span><input type="range" id="ps-n" min="4" max="200" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">용량 W</span><span class="v" id="ps-o1">—</span></div>
+        <div class="stat"><span class="k">표의 칸 수</span><span class="v" id="ps-o2">—</span></div>
+        <div class="stat"><span class="k">입력 비트 수(어림)</span><span class="v" id="ps-o3">—</span></div>
+        <div class="stat"><span class="k">최대 가치(DP)</span><span class="v" id="ps-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 물건은 그림 18-3의 A~D를 되풀이해 n개로 늘리고, 모든 무게와 용량 8에 10ᵏ을 곱한다. 곱하는 수를 한 칸 올릴 때마다 입력 비트 수는 물건마다 약 3.3비트씩 조금 늘지만 칸 수는 10배가 된다. 가로축은 곱하는 수(로그), 세로축은 로그 눈금이다. 최대 가치는 표가 300만 칸 이하일 때 1차원 배열로 실제로 계산하며, 단위를 바꿔도 같은 값이 나온다. 입력 비트 수는 수마다 ⌈log₂(값 + 1)⌉비트로 어림한 값이다.</div>
+    </div>
+  </section>
+
+  <section id="recipe">
+    <h2>동적 계획법을 설계하는 순서</h2>
+    <p>지금까지 푼 문제를 나란히 놓으면 같은 틀이 보인다. 동적 계획법이 통하려면 두 성질이 있어야 한다. 하나는 최적 부분 구조, 즉 큰 문제의 답이 작은 문제들의 답으로 만들어진다는 것이다. 다른 하나는 겹치는 부분 문제, 즉 서로 다른 큰 문제가 같은 작은 문제를 공유한다는 것이다. 부분 문제가 겹치지 않으면(병합 정렬처럼) 표에 적어 둘 이유가 없으니 <a href="recursion.html">3장</a>의 분할 정복으로 충분하다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>문제</th><th>상태</th><th>전이(마지막 선택)</th><th>칸 수 × 칸당 일</th></tr></thead>
+      <tbody>
+        <tr><td>피보나치</td><td>n</td><td>F(n−1) + F(n−2)</td><td>n × O(1)</td></tr>
+        <tr><td>계단 오르기</td><td>칸 i</td><td>마지막 걸음 1·2·3칸</td><td>n × O(보폭 수)</td></tr>
+        <tr><td>최소 동전</td><td>금액 x</td><td>마지막 동전 c</td><td>x × O(k)</td></tr>
+        <tr><td>격자 경로</td><td>교차로 (r, c)</td><td>위에서 · 왼쪽에서</td><td>RC × O(1)</td></tr>
+        <tr><td>0/1 배낭</td><td>(물건 i까지, 용량 c)</td><td>물건 i를 담음 · 안 담음</td><td>nW × O(1)</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="steps-box">
+      <li><b>답을 한 줄로 쓰고, 마지막 선택이 무엇인지 찾는다.</b> 마지막 걸음, 마지막 동전, 마지막 물건을 넣을지. 선택지를 모두 따지면 남는 것이 같은 꼴의 작은 문제여야 한다.</li>
+      <li><b>상태에 미래가 알아야 할 정보만 남긴다.</b> 배낭에서는 고른 물건 목록이 아니라 남은 용량이다. 상태 수가 곧 표의 크기다.</li>
+      <li><b>기저 상태와 불가능한 상태의 값을 정한다.</b> 최소화면 ∞, 최대화면 −∞, 경우의 수면 0, 빈 상태는 0이나 1.</li>
+      <li><b>채우는 순서를 정한다.</b> 전이가 참조하는 칸이 언제나 먼저 채워지도록. 순서가 헷갈리면 메모이제이션으로 먼저 짜 본다.</li>
+      <li><b>답 복원이 필요하면 선택을 기록하거나 역추적한다.</b> 그리고 공간을 줄일지 정한다. 위 줄만 쓰면 1차원으로 줄일 수 있지만 역추적할 표는 사라진다.</li>
+      <li><b>작은 입력에서 전수 탐색과 비교한다.</b> 점화식의 경계(0칸, 음수 금액, 막힌 출발점)에서 틀리기 쉽다.</li>
+    </ol>
+    <div class="callout tip"><strong>메모이제이션이냐 표냐</strong><p>점화식이 바로 떠오르고 필요한 상태가 일부뿐이면 메모이제이션이 짜기 쉽다. 파이썬에서는 <code>functools.lru_cache</code> 한 줄이면 된다. 다만 재귀 깊이 제한(기본 1,000 안팎)에 걸릴 수 있다. 모든 상태가 필요하거나, 공간을 줄여야 하거나, 깊이가 큰 문제면 상향식 표가 낫다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>단순 재귀 피보나치는 같은 부분 문제를 반복해 풀어 호출이 2F(n+1) − 1번이 된다. fib(30)은 2,692,537번, 메모이제이션이면 59번이다.</li>
+    <li>동적 계획법은 겹치는 부분 문제의 답을 표에 적어 한 번만 푼다. 하향식(메모이제이션)은 필요한 칸만, 상향식(표 채우기)은 모든 칸을 순서대로 채운다.</li>
+    <li>상태(부분 문제를 구분하는 값), 전이(마지막 선택으로 쪼개는 점화식), 기저 상태를 정하면 점화식이 나온다.</li>
+    <li>최소 동전 수는 best[x] = 1 + min best[x − c]이다. 경우의 수는 동전을 바깥 반복문에 두어야 조합을 센다({1, 2, 5}로 5원: 조합 4, 순서 9).</li>
+    <li>격자 경로는 위 칸 + 왼쪽 칸이고, 막힌 칸을 0으로 두면 그대로 돈다. 4 × 5 격자에 한 칸이 막히면 35가지가 17가지가 된다.</li>
+    <li>0/1 배낭은 T[i][c] = max(T[i−1][c], T[i−1][c−wᵢ] + vᵢ)이고, 역추적으로 고른 물건을 복원한다. 1차원 배열로 줄이려면 용량을 뒤에서부터 돈다.</li>
+    <li>O(nW)는 W의 값에 대한 다항식일 뿐 입력 비트 수에 대해서는 지수인 의사 다항 시간이다. 단위를 1,000배로 바꾸면 표도 약 1,000배가 된다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>계단을 한 번에 1칸 또는 2칸씩 오를 수 있다. 6칸을 오르는 방법은 몇 가지일까?</p><div class="opts">
+      <button class="opt">8가지</button><button class="opt" data-correct>13가지</button><button class="opt">21가지</button><button class="opt">24가지</button>
+    </div><div class="quiz-exp">ways[i] = ways[i − 1] + ways[i − 2], ways[0] = ways[1] = 1이므로 1, 1, 2, 3, 5, 8, 13이다. 8가지는 5칸, 21가지는 7칸의 값이고, 24가지는 1·2·3칸을 허용했을 때 6칸의 값이다.</div></div>
+    <div class="quiz-q"><p>동전 {1, 4, 5}로 8원을 만드는 최소 동전 수를 표로 구했다. best[8]은?</p><div class="opts">
+      <button class="opt">1</button><button class="opt">3</button><button class="opt" data-correct>2</button><button class="opt">4</button>
+    </div><div class="quiz-exp">best[8] = 1 + min(best[7], best[4], best[3]) = 1 + min(3, 1, 3) = 2(4 + 4)다. 큰 동전부터 고르는 탐욕은 5 + 1 + 1 + 1로 4개를 쓴다. 3은 best[7](5 + 1 + 1)이다.</div></div>
+    <div class="quiz-q"><p>0/1 배낭을 1차원 배열 d로 풀면서 용량 c를 0부터 W까지 <b>오름차순</b>으로 돌았다. 어떤 일이 생길까?</p><div class="opts">
+      <button class="opt">항상 같은 답이 나온다</button><button class="opt">답이 실제보다 작아질 수 있다</button><button class="opt">IndexError가 난다</button><button class="opt" data-correct>같은 물건을 여러 번 담은 값이 나올 수 있다</button>
+    </div><div class="quiz-exp">오름차순이면 d[c]를 고칠 때 쓰는 d[c − w]가 이미 이번 물건을 반영한 값이라, 같은 물건을 또 담는 셈이 된다. 결과는 물건을 무한히 쓸 수 있는 배낭의 답이고, 0/1의 답보다 크거나 같다. 범위는 w부터 시작하면 인덱스 오류도 없다.</div></div>
+    <div class="quiz-q"><p>3 × 3 격자(교차로 9개)에서 정가운데가 막혔다. 왼쪽 위에서 오른쪽 아래로 오른쪽·아래로만 가는 길은?</p><div class="opts">
+      <button class="opt" data-correct>2가지</button><button class="opt">3가지</button><button class="opt">4가지</button><button class="opt">6가지</button>
+    </div><div class="quiz-exp">막힌 곳이 없으면 \(\binom{4}{2}\) = 6가지이고, 그중 가운데를 지나는 길이 2 × 2 = 4가지다. 남는 것은 가장자리를 따라 도는 두 길뿐이다. 표로 채우면 첫 줄 1, 1, 1 / 둘째 줄 1, 0, 1 / 셋째 줄 1, 1, 2다.</div></div>
+    <div class="quiz-q"><p>0/1 배낭의 동적 계획법이 O(nW)인데도 0/1 배낭이 다항 시간 문제라고 하지 않는 이유는?</p><div class="opts">
+      <button class="opt">n이 커지면 표가 지수적으로 커지기 때문이다</button><button class="opt" data-correct>W를 적는 데 약 log₂ W비트면 되므로 W는 입력 길이에 대해 지수적인 값이기 때문이다</button><button class="opt">역추적이 지수 시간이 걸리기 때문이다</button><button class="opt">실수 무게에서는 표를 만들 수 없기 때문이다</button>
+    </div><div class="quiz-exp">시간 복잡도는 입력의 비트 수로 잰다. W가 10억이어도 입력에는 30비트 남짓만 든다. 그런데 표는 10억 칸이다. 그래서 O(nW)는 의사 다항 시간이다. n에 대해서는 선형이고, 역추적은 O(n)이다. 실수 무게 문제는 별개다.</div></div>
+    <div class="quiz-q"><p>메모이제이션으로 fib(n)을 구하면 함수 호출은 모두 몇 번일까(n ≥ 1)?</p><div class="opts">
+      <button class="opt">n번</button><button class="opt">n + 1번</button><button class="opt" data-correct>2n − 1번</button><button class="opt">n²번</button>
+    </div><div class="quiz-exp">fib(2)~fib(n)이 각각 한 번씩 처음 계산되며 그때마다 두 번 호출하므로 2(n − 1)번, 맨 처음 호출 하나를 더해 2n − 1번이다. 나머지 호출은 표에서 바로 값을 꺼낸다. n = 30이면 59번이다.</div></div>
+    <div class="quiz-q"><p>배낭 문제의 상태를 (지금까지 고른 물건의 집합)으로 잡았다. 무엇이 문제일까?</p><div class="opts">
+      <button class="opt">점화식을 세울 수 없다</button><button class="opt">기저 상태가 없다</button><button class="opt">답을 역추적할 수 없다</button><button class="opt" data-correct>상태가 2ⁿ개라 겹치는 부분 문제가 거의 없어 전수 탐색과 같아진다</button>
+    </div><div class="quiz-exp">앞으로의 선택에 필요한 정보는 남은 용량뿐이다. 집합 전체를 상태로 두면 서로 다른 집합이 같은 남은 용량을 가져도 다른 상태로 취급해 공유가 일어나지 않는다. (물건 i까지, 용량 c)로 잡으면 상태가 (n + 1)(W + 1)개로 줄어든다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  function fibCalls(n) {
+    const c = [1, 1];
+    for (let i = 2; i <= n; i++) c[i] = 1 + c[i - 1] + c[i - 2];
+    return c[n];
+  }
+  function fibMemoCalls(n) {
+    const memo = new Map(); let calls = 0;
+    const f = (k) => { calls++; if (k < 2) return k; if (memo.has(k)) return memo.get(k); const v = f(k - 1) + f(k - 2); memo.set(k, v); return v; };
+    f(n);
+    return calls;
+  }
+  function fibTree(n) {
+    const nodes = [], seen = new Set();
+    const go = (k, d, parent) => { const id = nodes.length, dup = seen.has(k); seen.add(k); nodes.push({ k, d, parent, dup, kids: [] }); if (parent >= 0) nodes[parent].kids.push(id); if (k >= 2) { go(k - 1, d + 1, id); go(k - 2, d + 1, id); } return id; };
+    go(n, 0, -1);
+    let leaf = 0; const place = (id) => { const nd = nodes[id]; if (!nd.kids.length) nd.x = leaf++; else { nd.kids.forEach(place); nd.x = (nodes[nd.kids[0]].x + nodes[nd.kids[nd.kids.length - 1]].x) / 2; } };
+    place(0);
+    return { nodes, leaves: leaf };
+  }
+  function stairTrace(n, steps, broken) {
+    const ways = new Array(n + 1).fill(0), ev = [{ i: 0, deps: [], val: 1, line: 0 }];
+    ways[0] = 1;
+    for (let i = 1; i <= n; i++) {
+      if (broken.includes(i)) { ways[i] = 0; ev.push({ i, deps: [], val: 0, line: 2 }); continue; }
+      const deps = steps.filter((s) => i - s >= 0).map((s) => i - s);
+      ways[i] = deps.reduce((a, j) => a + ways[j], 0);
+      ev.push({ i, deps, val: ways[i], line: 3 });
+    }
+    ev.push({ i: n, deps: [], val: ways[n], line: 4 });
+    return { ways, ev };
+  }
+  function coinGrid(coins, N, mode) {
+    if (mode === "min") {
+      const row = new Array(N + 1).fill(Infinity); row[0] = 0;
+      for (let x = 1; x <= N; x++) coins.forEach((c) => { if (c <= x && row[x - c] + 1 < row[x]) row[x] = row[x - c] + 1; });
+      return [row];
+    }
+    const T = [];
+    coins.forEach((c, i) => { const row = new Array(N + 1).fill(0); for (let x = 0; x <= N; x++) row[x] = (x === 0 ? 1 : i ? T[i - 1][x] : 0) + (x >= c && x > 0 ? row[x - c] : 0); T.push(row); });
+    return T;
+  }
+  function parseCell(s) {
+    const t = String(s).trim().toLowerCase();
+    if (/^(∞|inf|infinity|x|없음|불가)$/.test(t)) return Infinity;
+    if (!/^\d{1,9}$/.test(t)) return null;
+    return parseInt(t, 10);
+  }
+  function waysOrdered(coins, N) {
+    const w = new Array(N + 1).fill(0); w[0] = 1;
+    for (let x = 1; x <= N; x++) coins.forEach((c) => { if (c <= x) w[x] += w[x - c]; });
+    return w;
+  }
+  function gridPaths(R, C, blocked) {
+    const B = new Set(blocked), T = AL.range(R, () => new Array(C).fill(0));
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+      if (B.has(r * C + c)) { T[r][c] = 0; continue; }
+      T[r][c] = r === 0 && c === 0 ? 1 : (r ? T[r - 1][c] : 0) + (c ? T[r][c - 1] : 0);
+    }
+    return T;
+  }
+  function knapTrace(items, W) {
+    const n = items.length, T = AL.range(n + 1, () => new Array(W + 1).fill(0)), ev = [{ type: "init" }];
+    for (let i = 1; i <= n; i++) {
+      const { w, v } = items[i - 1];
+      for (let c = 0; c <= W; c++) {
+        const skip = T[i - 1][c], take = c >= w ? T[i - 1][c - w] + v : null;
+        T[i][c] = take != null && take > skip ? take : skip;
+        ev.push({ type: "cell", i, c, skip, take, val: T[i][c] });
+      }
+    }
+    const chosen = []; let c = W;
+    for (let i = n; i > 0; i--) { const t = T[i][c] !== T[i - 1][c]; ev.push({ type: "back", i, c, take: t }); if (t) { chosen.push(i - 1); c -= items[i - 1].w; } }
+    ev.push({ type: "done" });
+    return { T, ev, best: T[n][W], chosen: chosen.reverse() };
+  }
+  function knap1D(items, W, forward) {
+    const d = new Array(W + 1).fill(0);
+    items.forEach(({ w, v }) => {
+      if (forward) { for (let c = w; c <= W; c++) d[c] = Math.max(d[c], d[c - w] + v); }
+      else { for (let c = W; c >= w; c--) d[c] = Math.max(d[c], d[c - w] + v); }
+    });
+    return d[W];
+  }
+  function topDownVisited(coins, x) {
+    const memo = new Map();
+    const f = (a) => { if (a === 0) return 0; if (memo.has(a)) return memo.get(a); let b = Infinity; coins.forEach((c) => { if (c <= a) b = Math.min(b, 1 + f(a - c)); }); memo.set(a, b); return b; };
+    const best = f(x), seen = new Set([0, ...memo.keys()]);
+    return { best, seen };
+  }
+  function pseudoStats(n, k) {
+    const s = Math.pow(10, k), W = 8 * s, bits = (x) => Math.max(1, Math.ceil(Math.log2(x + 1)));
+    let b = bits(W);
+    for (let i = 0; i < n; i++) b += bits([2, 3, 4, 5][i % 4] * s) + bits([3, 4, 5, 6][i % 4]);
+    return { W, cells: (n + 1) * (W + 1), bits: b };
+  }
+
+  const LET = (i) => String.fromCharCode(65 + i);
+  const lines = (id, k) => document.querySelectorAll(`#${id} .ln`).forEach((el, i) => el.classList.toggle("on", i === k));
+
+  /* 피보나치 호출 수 */
+  {
+    let view = null;
+    const N = ST.range("fb-n", (v) => String(v), () => view && view.redraw());
+    view = ST.canvas("#cv-fb", (ctx, w, h) => {
+      const P = ST.palette(), n = N(), xs = AL.range(50, (i) => i + 1);
+      const naive = xs.map((k) => [k, fibCalls(k)]), memo = xs.map((k) => [k, fibMemoCalls(k)]), tab = xs.map((k) => [k, Math.max(1, k - 1)]);
+      ST.chart(ctx, null, { x: [1, 50], y: [1, 1e11], logY: true, xLabel: "n", yLabel: "횟수(로그)", yTicks: [1, 1e2, 1e4, 1e6, 1e8, 1e10], yFmt: (v) => (v < 1e4 ? String(v) : "10" + AL.sup(Math.round(Math.log10(v)))), series: [{ data: naive, color: P.c1, width: 2.5 }, { data: memo, color: P.c2, width: 2.5 }, { data: tab, color: P.c3, width: 2, dash: [5, 3] }], vlines: [{ x: n, color: P.dim }], points: [{ x: n, y: fibCalls(n), color: P.c1, r: 5 }, { x: n, y: fibMemoCalls(n), color: P.c2, r: 5 }] });
+      const c = fibCalls(n);
+      ST.stat("fb-o1", AL.big(c) + "<small>번</small>"); ST.stat("fb-o2", fibMemoCalls(n) + "<small>번</small>"); ST.stat("fb-o3", Math.max(0, n - 1) + "<small>번 덧셈</small>"); ST.stat("fb-o4", AL.dur(c / 1e8));
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* 계단 오르기 */
+  {
+    let broken = [], tr = null, view = null, sp = null, geo = null;
+    const N = ST.range("st-n", (v) => v + "칸", () => rebuild());
+    const S = ST.seg("st-s", () => rebuild());
+    const steps = () => S().split(",").map(Number);
+    const rebuild = () => { broken = broken.filter((b) => b <= N()); tr = stairTrace(N(), steps(), broken); if (sp) sp.reset(); };
+    tr = stairTrace(N(), steps(), broken);
+    view = ST.canvas("#cv-st", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), n = N(), k = sp.k(), e = tr.ev[Math.min(k, tr.ev.length - 1)], cw = Math.min(56, (w - 16) / (n + 1)), x0 = (w - cw * (n + 1)) / 2, y = h / 2 + 6, bh = Math.min(44, cw + 8);
+      geo = { x0, cw, y, bh };
+      const filled = (i) => i < e.i || (i === e.i && k > 0) || k === tr.ev.length - 1 || (k === 0 && i === 0);
+      for (let i = 0; i <= n; i++) {
+        const x = x0 + i * cw, cur = k < tr.ev.length - 1 && i === e.i, dep = k < tr.ev.length - 1 && e.deps.includes(i), br = broken.includes(i);
+        ST.box(ctx, x + 2, y, cw - 4, bh, { fill: cur ? P.accent : dep ? P.c2 : br ? P.bad : filled(i) ? P.ok : P.surface, stroke: P.border, r: 6, text: filled(i) || cur ? String(tr.ways[i]) : "", size: cw < 30 ? 10 : 13, bold: true, mono: true, color: cur || dep || br || filled(i) ? P.onAccent : P.text });
+        ST.text(ctx, String(i), x + cw / 2, y + bh + 14, { align: "center", size: 10.5, color: P.dim, mono: true });
+      }
+      if (k < tr.ev.length - 1) e.deps.forEach((j, t) => { const xa = x0 + j * cw + cw / 2, xb = x0 + e.i * cw + cw / 2, lift = 12 + 9 * t; ctx.strokeStyle = P.c2; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(xa, y - 2); ctx.quadraticCurveTo((xa + xb) / 2, y - 2 - lift * 2, xb, y - 4); ctx.stroke(); ST.arrow(ctx, xb - 4, y - 12, xb, y - 4, { color: P.c2, head: 7 }); });
+      ST.text(ctx, "칸 번호", w / 2, h - 8, { align: "center", size: 10.5, color: P.dim });
+    }, { height: 170 });
+    const step = (k) => {
+      const e = tr.ev[k];
+      lines("st-code", e.line);
+      $("st-vars").innerHTML = k === tr.ev.length - 1 ? `return ways[${N()}] = <b>${tr.ways[N()]}</b>` : `i = <b>${e.i}</b> · 보폭 = <b>{${steps().join(", ")}}</b>` + (e.line === 3 ? ` · ways[${e.i}] = ${e.deps.map((j) => `ways[${j}]`).join(" + ") || "0"} = ${e.deps.map((j) => tr.ways[j]).join(" + ") || "0"} = <b>${e.val}</b>` : e.line === 2 ? ` · 부서진 칸이라 <b>0</b>` : ` · ways[0] = <b>1</b>`);
+      ST.stat("st-o1", k === tr.ev.length - 1 ? ST.num(tr.ways[N()]) : "—"); ST.stat("st-o2", `${Math.min(k + 1, N() + 1)}<small> / ${N() + 1}</small>`);
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("st-step", { total: () => tr.ev.length - 1, onStep: step, speed: 2 });
+    $("cv-st").addEventListener("pointerdown", (e) => {
+      if (!geo) return;
+      const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, i = Math.floor((x - geo.x0) / geo.cw);
+      if (y < geo.y - 6 || y > geo.y + geo.bh + 6 || i < 1 || i > N()) return;
+      broken = broken.includes(i) ? broken.filter((b) => b !== i) : broken.concat([i]);
+      tr = stairTrace(N(), steps(), broken); sp.set(tr.ev.length - 1);
+    });
+  }
+
+  /* 하향식 vs 상향식 */
+  {
+    const SETS = { krw: [[10, 50, 100, 500], 760], 134: [[1, 3, 4], 30], 711: [[7, 11], 100], 57: [[5, 7], 60] };
+    let coins = SETS.krw[0], view = null;
+    const X = ST.range("td-x", (v) => v + "원", () => view && view.redraw());
+    ST.seg("td-set", (v) => { coins = SETS[v][0]; X.set(SETS[v][1]); });
+    view = ST.canvas("#cv-td", (ctx, w, h) => {
+      const P = ST.palette(), x = X(), t = topDownVisited(coins, x), per = Math.max(10, Math.ceil(Math.sqrt((x + 1) * (w - 16) / (h - 30)))), sz = (w - 16) / per;
+      for (let a = 0; a <= x; a++) { const r = Math.floor(a / per), c = a % per; ctx.fillStyle = t.seen.has(a) ? P.c1 : P.c2; ctx.globalAlpha = t.seen.has(a) ? 1 : 0.25; ctx.fillRect(8 + c * sz, 8 + r * sz, Math.max(1, sz - (sz > 4 ? 1 : 0)), Math.max(1, sz - (sz > 4 ? 1 : 0))); }
+      ctx.globalAlpha = 1;
+      ST.text(ctx, `동전 {${coins.join(", ")}} · 칸 하나 = 금액 하나(0원부터 ${x}원까지, 왼쪽 위에서 시작)`, 8, h - 10, { size: 11, color: P.dim });
+      ST.stat("td-o1", ST.num(x + 1) + "<small>칸</small>"); ST.stat("td-o2", ST.num(t.seen.size) + "<small>칸 · " + ST.pct(t.seen.size / (x + 1), 0) + "</small>"); ST.stat("td-o3", isFinite(t.best) ? t.best + "<small>개</small>" : "만들 수 없음");
+    }, { height: 300 });
+  }
+
+  /* 직접 해보기: 거스름돈 표 */
+  {
+    const SYS = [[1, 3, 4], [1, 4, 5], [2, 5], [1, 5, 6], [3, 4], [1, 2, 5], [2, 3, 7]];
+    let seed = 0, coins = [], N = 10, T = null, pos = 0, good = 0, tries = 0, wrong = false;
+    const mode = ST.seg("cp-mode", () => fresh(false));
+    const cells = () => { const out = []; T.forEach((row, r) => row.forEach((v, x) => { if (!(x === 0)) out.push([r, x]); })); return out; };
+    const fmt = (v) => (isFinite(v) ? String(v) : "∞");
+    const msg = (t, cls) => { const el = $("cp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const render = () => {
+      const L = cells(), cur = L[pos], m = mode();
+      let s = "<tr><th>" + (m === "min" ? "" : "동전 \\ 금액") + "</th>" + AL.range(N + 1, (x) => `<th>${x}</th>`).join("") + "</tr>";
+      T.forEach((row, r) => {
+        s += `<tr><th>${m === "min" ? "best" : "{" + coins.slice(0, r + 1).join(",") + "}"}</th>`;
+        row.forEach((v, x) => {
+          const idx = L.findIndex((q) => q[0] === r && q[1] === x), done = x === 0 || idx < pos, ask = cur && cur[0] === r && cur[1] === x;
+          const dep = cur && !done && false;
+          s += `<td class="${ask ? "ask" + (wrong ? " wrong" : "") : done ? "" : "empty"}">${done ? fmt(v) : ask ? "?" : "·"}</td>`;
+          void dep;
+        });
+        s += "</tr>";
+      });
+      $("cp-tab").innerHTML = s;
+      ST.stat("cp-o1", "{" + coins.join(", ") + "}"); ST.stat("cp-o2", `${pos}<small> / ${L.length}</small>`); ST.stat("cp-score", `${good} / ${tries}`);
+      $("cp-q").textContent = cur ? (m === "min" ? `best[${cur[1]}] = ?` : `{${coins.slice(0, cur[0] + 1).join(",")}}로 ${cur[1]}원 = ?`) : "표를 다 채웠다";
+    };
+    const fresh = (next = true) => { if (next) seed++; coins = SYS[seed % SYS.length]; N = mode() === "min" ? 10 + (seed % 3) : 8 + (seed % 3); T = coinGrid(coins, N, mode()); pos = 0; wrong = false; msg("빈칸의 값을 입력하자. 만들 수 없는 금액은 ∞(또는 x)로 쓴다."); $("cp-in").value = ""; render(); };
+    const explain = (r, x) => {
+      if (mode() === "min") { const parts = coins.filter((c) => c <= x).map((c) => `c=${c}: 1 + best[${x - c}] = ${isFinite(T[0][x - c]) ? 1 + T[0][x - c] : "∞"}`); return parts.length ? parts.join(", ") + ` → 가장 작은 값 ${fmt(T[0][x])}` : `${x}원보다 작은 동전이 없어 ∞`; }
+      const c = coins[r], up = r ? T[r - 1][x] : 0, left = x >= c ? T[r][x - c] : 0;
+      return `윗칸(동전 ${c}를 안 씀) ${up} + 왼쪽 ${c}칸(동전 ${c}를 하나 더 씀) ${x >= c ? left : "없음(0)"} = ${T[r][x]}`;
+    };
+    const submit = () => {
+      const L = cells(), cur = L[pos]; if (!cur) return;
+      const v = parseCell($("cp-in").value);
+      if (v == null) { msg("숫자나 ∞를 입력하자.", "bad"); return; }
+      tries++;
+      const ans = T[cur[0]][cur[1]];
+      if (v === ans) { good++; pos++; wrong = false; msg(`맞다. ${explain(cur[0], cur[1])}.`, "ok"); $("cp-in").value = ""; }
+      else {
+        wrong = true;
+        if (mode() === "min") msg(v > ans ? `더 적은 동전으로 만들 수 있다. 마지막 동전을 하나씩 바꿔 1 + best[x − c]를 모두 비교하자.` : !isFinite(ans) ? "이 금액은 어떤 조합으로도 만들 수 없다." : `그보다 적게는 만들 수 없다. 후보 1 + best[x − c] 중 가장 작은 값이 답이다.`, "bad");
+        else msg(v > ans ? "너무 크다. 같은 묶음을 순서만 바꿔 두 번 세지 않았는지 보자. 윗칸과 같은 줄 왼쪽 칸만 더한다." : "너무 작다. 이 동전을 안 쓰는 경우(윗칸)와 하나 더 쓰는 경우(왼쪽 칸)를 모두 더하자.", "bad");
+      }
+      render();
+    };
+    $("cp-ok").onclick = submit;
+    $("cp-in").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    $("cp-hint").onclick = () => { const cur = cells()[pos]; if (!cur) return; msg(`힌트: ${explain(cur[0], cur[1])}.`); };
+    $("cp-new").onclick = () => fresh(true);
+    fresh(false);
+  }
+
+  /* 격자 경로 */
+  {
+    let R = 5, C = 5, blocked = [], seed = 1, view = null, geo = null;
+    const size = ST.seg("gr-size", (v) => { [R, C] = v.split("x").map(Number); blocked = []; upd(); });
+    const upd = () => {
+      const T = gridPaths(R, C, blocked);
+      ST.stat("gr-o1", ST.num(T[R - 1][C - 1]) + "<small>가지</small>"); ST.stat("gr-o2", ST.num(AL.binom(R + C - 2, R - 1)) + "<small>가지</small>"); ST.stat("gr-o3", blocked.length + "<small>곳</small>");
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-gr", (ctx, w, h) => {
+      const P = ST.palette(), T = gridPaths(R, C, blocked), RB = R * C - 1, rev = gridPaths(R, C, blocked.map((b) => RB - b)), thru = AL.range(R, (r) => AL.range(C, (c) => T[r][c] * rev[R - 1 - r][C - 1 - c]));
+      const inner = thru.flat().filter((v, i) => i > 0 && i < R * C - 1), mx = Math.max(1, ...inner), cs = Math.min(64, (w - 20) / C, (h - 20) / R), x0 = (w - cs * C) / 2, y0 = 10;
+      geo = { x0, y0, cs };
+      for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+        const x = x0 + c * cs, y = y0 + r * cs, b = blocked.includes(r * C + c), top = thru[r][c] === mx && mx > 0 && !(r === 0 && c === 0) && !(r === R - 1 && c === C - 1);
+        ST.rrect(ctx, x + 2, y + 2, cs - 4, cs - 4, 6);
+        if (b) { ctx.fillStyle = P.bad; ctx.fill(); }
+        else { ctx.fillStyle = P.surface; ctx.fill(); ctx.globalAlpha = 0.15 + 0.75 * Math.min(1, thru[r][c] / mx); ctx.fillStyle = top ? P.ok : P.c2; ctx.fill(); ctx.globalAlpha = 1; }
+        ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke();
+        ST.text(ctx, b ? "막힘" : ST.num(T[r][c]), x + cs / 2, y + cs / 2, { align: "center", size: cs < 40 ? 10 : 12.5, bold: true, mono: !b, color: b || thru[r][c] / mx > 0.6 ? P.onAccent : P.text });
+      }
+    }, { aspect: 0.62, minHeight: 260, maxHeight: 520 });
+    $("cv-gr").addEventListener("pointerdown", (e) => {
+      if (!geo) return;
+      const rc = e.currentTarget.getBoundingClientRect(), c = Math.floor((e.clientX - rc.left - geo.x0) / geo.cs), r = Math.floor((e.clientY - rc.top - geo.y0) / geo.cs);
+      if (r < 0 || r >= R || c < 0 || c >= C) return;
+      const id = r * C + c; if (id === 0 || id === R * C - 1) return;
+      blocked = blocked.includes(id) ? blocked.filter((b) => b !== id) : blocked.concat([id]); upd();
+    });
+    $("gr-clear").onclick = () => { blocked = []; upd(); };
+    $("gr-rand").onclick = () => { seed++; const g = AL.rng(seed); blocked = AL.range(R * C, (i) => i).filter((i) => i > 0 && i < R * C - 1 && g() < 0.18); upd(); };
+    upd(); void size;
+  }
+
+  /* 0/1 배낭 단계 재생 */
+  {
+    const BOOK = [[2, 3], [3, 4], [4, 5], [5, 6]];
+    let items = BOOK.map(([w, v]) => ({ w, v })), seed = 1, kt = null, sp = null;
+    const W = ST.range("kn-w", (v) => String(v), () => rebuild());
+    const set = ST.seg("kn-set", (v) => { items = v === "book" ? BOOK.map(([w, v2]) => ({ w, v: v2 })) : randItems(seed); rebuild(); });
+    const randItems = (sd) => { const g = AL.rng(sd * 13 + 1); return AL.range(4 + g.int(2), () => ({ w: 1 + g.int(6), v: 1 + g.int(9) })); };
+    const rebuild = () => { kt = knapTrace(items, W()); ST.stat("kn-o3", String(knap1D(items, W(), false))); ST.stat("kn-o4", String(knap1D(items, W(), true))); if (sp) sp.reset(); };
+    const step = (k) => {
+      const e = kt.ev[k], n = items.length, Wv = W();
+      let shown = (i, c) => true;
+      let cur = null, deps = [], path = new Set();
+      if (e.type === "init") shown = (i) => i === 0;
+      if (e.type === "cell") { cur = [e.i, e.c]; deps = [[e.i - 1, e.c]]; if (e.take != null) deps.push([e.i - 1, e.c - items[e.i - 1].w]); shown = (i, c) => i < e.i || (i === e.i && c < e.c); }
+      if (e.type === "back" || e.type === "done") {
+        let c = Wv; const upto = e.type === "done" ? 0 : e.i;
+        for (let i = n; i >= upto; i--) { path.add(i + "," + c); if (i > upto && i > 0 && kt.T[i][c] !== kt.T[i - 1][c]) c -= items[i - 1].w; }
+        if (e.type === "back") cur = [e.i, e.c];
+      }
+      let s = "<tr><th></th>" + AL.range(Wv + 1, (c) => `<th>${c}</th>`).join("") + "</tr>";
+      for (let i = 0; i <= n; i++) {
+        s += `<tr><th>${i ? `${LET(i - 1)} (${items[i - 1].w}, ${items[i - 1].v})` : "없음"}</th>`;
+        for (let c = 0; c <= Wv; c++) {
+          const isCur = cur && cur[0] === i && cur[1] === c, isDep = deps.some((d) => d[0] === i && d[1] === c), on = path.has(i + "," + c);
+          const vis = shown(i, c) || isCur;
+          s += `<td class="${isCur ? "cur" : isDep ? "dep" : on ? "path" : vis ? "" : "empty"}">${vis ? kt.T[i][c] : "·"}</td>`;
+        }
+        s += "</tr>";
+      }
+      $("kn-tab").innerHTML = s;
+      lines("kn-code", e.type === "init" ? 0 : e.type === "cell" ? (e.take != null ? 4 : 3) : e.type === "back" ? 5 : 6);
+      $("kn-vars").innerHTML = e.type === "cell" ? `i = <b>${e.i}</b>(${LET(e.i - 1)}: w=${items[e.i - 1].w}, v=${items[e.i - 1].v}) · c = <b>${e.c}</b> · 안 담음 T[${e.i - 1}][${e.c}] = <b>${e.skip}</b> · 담음 = <b>${e.take == null ? "용량 부족" : `T[${e.i - 1}][${e.c - items[e.i - 1].w}] + ${items[e.i - 1].v} = ${e.take}`}</b> · T[${e.i}][${e.c}] = <b>${e.val}</b>`
+        : e.type === "back" ? `역추적 i = <b>${e.i}</b> · c = <b>${e.c}</b> · T[${e.i}][${e.c}] = ${kt.T[e.i][e.c]} ${e.take ? "≠" : "="} T[${e.i - 1}][${e.c}] = ${kt.T[e.i - 1][e.c]} → <b>${LET(e.i - 1)} ${e.take ? "담음" : "안 담음"}</b>`
+        : e.type === "done" ? `최대 가치 <b>${kt.best}</b> · 고른 물건 <b>${kt.chosen.map(LET).join(", ") || "없음"}</b>` : `T[0][c] = <b>0</b> (물건이 없으면 가치 0)`;
+      ST.stat("kn-o1", e.type === "done" || e.type === "back" ? String(kt.best) : "—");
+      ST.stat("kn-o2", e.type === "done" ? (kt.chosen.map(LET).join(", ") || "없음") : "—");
+    };
+    rebuild();
+    sp = ST.stepper("kn-step", { total: () => kt.ev.length - 1, onStep: step, speed: 4 });
+    $("kn-new").onclick = () => { seed++; set.set("rand"); };
+  }
+
+  /* 의사 다항 시간 */
+  {
+    let view = null;
+    const K = ST.range("ps-k", (v) => "10" + AL.sup(v), () => view && view.redraw()), Nn = ST.range("ps-n", (v) => v + "개", () => view && view.redraw());
+    view = ST.canvas("#cv-ps", (ctx, w, h) => {
+      const P = ST.palette(), n = Nn(), k = K(), r = pseudoStats(n, k);
+      const ks = AL.range(8, (i) => i), cellS = ks.map((i) => [Math.pow(10, i), pseudoStats(n, i).cells]), bitS = ks.map((i) => [Math.pow(10, i), pseudoStats(n, i).bits]);
+      ST.chart(ctx, null, { x: [1, 1e7], logX: true, y: [10, 1e12], logY: true, xLabel: "무게에 곱한 수", yLabel: "개수(로그)", xFmt: (v) => "10" + AL.sup(Math.round(Math.log10(v))), yTicks: [10, 1e3, 1e5, 1e7, 1e9, 1e11], yFmt: (v) => "10" + AL.sup(Math.round(Math.log10(v))), series: [{ data: cellS, color: P.c1, width: 2.5 }, { data: bitS, color: P.c2, width: 2.5 }], points: [{ x: Math.pow(10, k), y: r.cells, color: P.c1, r: 5 }, { x: Math.pow(10, k), y: r.bits, color: P.c2, r: 5 }] });
+      ST.stat("ps-o1", AL.big(r.W)); ST.stat("ps-o2", AL.big(r.cells) + "<small>칸</small>"); ST.stat("ps-o3", ST.num(r.bits) + "<small>비트</small>");
+      if (r.cells <= 3e6) { const items = AL.range(n, (i) => ({ w: [2, 3, 4, 5][i % 4] * Math.pow(10, k), v: [3, 4, 5, 6][i % 4] })); ST.stat("ps-o4", String(knap1D(items, r.W, false))); } else ST.stat("ps-o4", "<small>표가 커서 생략</small>");
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+  }
+})();
+</script>
+</body>
+</html>

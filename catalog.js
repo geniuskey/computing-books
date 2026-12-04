@@ -54,6 +54,33 @@ window.COMPUTING_BOOKS = [
     "simulators": 102
   },
   {
+    "id": "algobook",
+    "title": "AlgoBook",
+    "subtitle": "알고리즘·자료구조",
+    "headline": "같은 문제를 0.01초에 푸는 법과 몇 년 걸리는 법",
+    "description": "정렬을 한 칸씩 돌려 비교 횟수를 세고, 다익스트라가 다음에 고를 정점을 먼저 맞혀 보고, 동적 계획법의 표를 직접 채웁니다. 점근 분석과 재귀, 이분 탐색과 정렬, 해시·힙·탐색 트리, BFS·최단 경로·최소 신장 트리·네트워크 흐름, 탐욕·동적 계획법·백트래킹, 문자열 탐색과 NP-완전까지 가상의 지도·배달 앱 하나를 따라가며 배웁니다.",
+    "stage": "system",
+    "status": "published",
+    "color": "#be123c",
+    "colorDark": "#fb7185",
+    "topics": [
+      "점근 분석",
+      "정렬·탐색",
+      "해시·힙·트리",
+      "그래프",
+      "최단 경로",
+      "동적 계획법",
+      "NP-완전"
+    ],
+    "motif": "algo",
+    "code": "ALG",
+    "slug": "algo",
+    "url": "algo/",
+    "legacyUrl": null,
+    "chapters": 23,
+    "simulators": 160
+  },
+  {
     "id": "networkbook",
     "title": "NetworkBook",
     "subtitle": "누구나 읽는 네트워크 교과서",
@@ -189,7 +216,7 @@ window.COMPUTING_MAP = {
       "id": "system",
       "name": "컴퓨터 기초",
       "en": "Systems",
-      "desc": "하드웨어와 운영체제가 프로그램을 실행하는 원리"
+      "desc": "하드웨어와 운영체제가 프로그램을 실행하는 원리와 문제를 빠르게 푸는 알고리즘"
     },
     {
       "id": "connect",
@@ -209,6 +236,21 @@ window.COMPUTING_MAP = {
       "computerbook",
       "osbook",
       "하드웨어 위에서 프로그램 실행하기"
+    ],
+    [
+      "computerbook",
+      "algobook",
+      "데이터를 담고 다루는 법에서 효율적인 알고리즘으로"
+    ],
+    [
+      "algobook",
+      "databasebook",
+      "해시·B-트리에서 데이터베이스 인덱스로"
+    ],
+    [
+      "algobook",
+      "networkbook",
+      "최단 경로 알고리즘에서 인터넷 라우팅으로"
     ],
     [
       "computerbook",
@@ -272,6 +314,7 @@ window.SHELF = Object.assign({
     "aibook": "AI",
     "axbook": "AI 전환",
     "osbook": "운영체제",
+    "algobook": "알고리즘",
     "databasebook": "데이터베이스",
     "statbook": "통계"
   }

@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>최소 신장 트리와 서로소 집합 · AlgoBook</title>
+<meta name="description" content="모든 정점을 가장 싸게 잇는 최소 신장 트리를 컷 성질로 이해하고, 크루스칼·프림을 한 단계씩 돌리며, 유니온-파인드의 합치기 규칙과 경로 압축이 find 비용을 얼마나 줄이는지 직접 센다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .mst-edges { grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); padding: 10px 14px; border-top: 1px solid var(--border); }
+  .mst-edges .cell.bad { text-decoration: line-through; }
+  .mst-pq { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); padding: 10px 14px; border-top: 1px solid var(--border); min-height: 48px; }
+  .mst-pq .empty { color: var(--text-faint); font-size: 13px; }
+  .sim-view .cv-sub { border-top: 1px solid var(--border); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="mst">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 15</div>
+    <h1>최소 신장 트리와 서로소 집합</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)가 동네 배달 거점 여덟 곳에 무인 보관함을 두고, 보관함끼리 유선망으로 묶으려 한다. 선을 깔 수 있는 구간은 열네 곳이고 구간마다 공사비가 다르다. 모든 보관함이 직접이든 다른 보관함을 거쳐서든 서로 통하기만 하면 된다. 그렇다면 공사비가 가장 적게 드는 구간 묶음은 무엇일까? 이 그래프에서 모든 점을 잇는 트리는 803가지다. 하나씩 따져 볼 필요는 없다. 가장 싼 간선부터 욕심내어 고르기만 해도 최적이 나온다. 이 장에서는 그 욕심이 왜 틀리지 않는지 보이고, 그 욕심을 빠르게 만드는 자료구조인 서로소 집합을 함께 다룬다.</p>
+    <ul class="objectives">
+      <li>신장 트리와 최소 신장 트리를 정의하고, 컷 성질과 사이클 성질로 어떤 간선이 들어가고 빠지는지 판단한다.</li>
+      <li>크루스칼 알고리즘을 한 단계씩 따라가며 고르는 간선과 버리는 간선을 설명한다.</li>
+      <li>유니온-파인드에서 크기·랭크 기준 합치기와 경로 압축이 트리 높이와 find 비용을 어떻게 줄이는지 숫자로 확인한다.</li>
+      <li>프림 알고리즘을 우선순위 큐로 구현하고, 그래프가 희소한지 밀집한지에 따라 두 알고리즘 중 하나를 고른다.</li>
+      <li>최소 신장 트리와 최단 경로 트리가 서로 다른 문제의 답임을 예로 보인다.</li>
+      <li>최소 신장 트리에서 긴 간선을 끊어 점들을 구역으로 나누는 클러스터링을 해 본다.</li>
+    </ul>
+  </header>
+
+  <section id="spanning">
+    <h2>모두를 가장 싸게 잇기</h2>
+    <p>보관함을 정점, 선을 깔 수 있는 구간을 간선, 공사비를 가중치로 두면 문제는 무방향 가중치 그래프(<a href="graph.html">12장</a>)가 된다. 모든 정점이 통하도록 고른 간선 집합에 사이클이 있다면, 사이클의 간선 하나를 빼도 여전히 모두 통한다. 공사비가 양수라면 뺀 만큼 싸진다. 그래서 가장 싼 답에는 사이클이 없다. 연결되어 있고 사이클이 없는 그래프가 트리다.</p>
+    <p>연결된 그래프 G의 모든 정점을 포함하는 트리인 부분 그래프를 <span class="term">신장 트리</span><span class="en">(spanning tree)</span>라고 한다. 정점이 V개면 신장 트리의 간선은 언제나 정확히 V − 1개다. 간선 가중치의 합이 가장 작은 신장 트리가 <span class="term">최소 신장 트리</span><span class="en">(minimum spanning tree, MST)</span>다. 그래프가 연결되어 있지 않으면 연결 요소마다 최소 신장 트리를 하나씩 만들 수 있고, 이것을 <span class="term">최소 신장 숲</span><span class="en">(minimum spanning forest)</span>이라고 한다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 330" role="img" aria-label="정점 여덟 개와 간선 열네 개의 가중치 그래프에서 최소 신장 트리 간선 일곱 개를 굵게 표시한 그림"><path d="M109.6 127.2L268 51.6" class="s-acc" style="stroke-width:5"/><path d="M109.6 127.2L136 273" class="s-line" stroke-dasharray="5 4"/><path d="M109.6 127.2L307.6 181.2" class="s-line" stroke-dasharray="5 4"/><path d="M268 51.6L466 46.2" class="s-acc" style="stroke-width:5"/><path d="M268 51.6L307.6 181.2" class="s-acc" style="stroke-width:5"/><path d="M466 46.2L677.2 78.6" class="s-acc" style="stroke-width:5"/><path d="M466 46.2L307.6 181.2" class="s-line" stroke-dasharray="5 4"/><path d="M466 46.2L492.4 202.8" class="s-line" stroke-dasharray="5 4"/><path d="M677.2 78.6L492.4 202.8" class="s-line" stroke-dasharray="5 4"/><path d="M677.2 78.6L683.8 262.2" class="s-acc" style="stroke-width:5"/><path d="M136 273L307.6 181.2" class="s-acc" style="stroke-width:5"/><path d="M136 273L492.4 202.8" class="s-line" stroke-dasharray="5 4"/><path d="M307.6 181.2L492.4 202.8" class="s-acc" style="stroke-width:5"/><path d="M492.4 202.8L683.8 262.2" class="s-line" stroke-dasharray="5 4"/><rect x="175.8" y="79.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="188.8" y="93.9" text-anchor="middle" class="t-mono" style="font-weight:700">4</text><rect x="109.8" y="190.1" width="26" height="20" rx="5" class="f-elev s-line"/><text x="122.8" y="204.6" text-anchor="middle" class="t-mono">15</text><rect x="195.6" y="144.2" width="26" height="20" rx="5" class="f-elev s-line"/><text x="208.6" y="158.7" text-anchor="middle" class="t-mono">16</text><rect x="354" y="38.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="367" y="53.4" text-anchor="middle" class="t-mono" style="font-weight:700">6</text><rect x="274.8" y="106.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="287.8" y="120.9" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><rect x="558.6" y="52.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="571.6" y="66.9" text-anchor="middle" class="t-mono" style="font-weight:700">5</text><rect x="373.8" y="103.7" width="26" height="20" rx="5" class="f-elev s-line"/><text x="386.8" y="118.2" text-anchor="middle" class="t-mono">8</text><rect x="466.2" y="114.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="479.2" y="129" text-anchor="middle" class="t-mono">11</text><rect x="571.8" y="130.7" width="26" height="20" rx="5" class="f-elev s-line"/><text x="584.8" y="145.2" text-anchor="middle" class="t-mono">14</text><rect x="667.5" y="160.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="680.5" y="174.9" text-anchor="middle" class="t-mono" style="font-weight:700">10</text><rect x="208.8" y="217.1" width="26" height="20" rx="5" class="f-elev s-line"/><text x="221.8" y="231.6" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="301.2" y="227.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="314.2" y="242.4" text-anchor="middle" class="t-mono">13</text><rect x="387" y="182" width="26" height="20" rx="5" class="f-elev s-line"/><text x="400" y="196.5" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><rect x="575.1" y="222.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="588.1" y="237" text-anchor="middle" class="t-mono">12</text><circle cx="109.6" cy="127.2" r="17" class="f-surface s-line"/><text x="109.6" y="132.2" text-anchor="middle" class="t" style="font-weight:700">A</text><circle cx="268" cy="51.6" r="17" class="f-surface s-line"/><text x="268" y="56.6" text-anchor="middle" class="t" style="font-weight:700">B</text><circle cx="466" cy="46.2" r="17" class="f-surface s-line"/><text x="466" y="51.2" text-anchor="middle" class="t" style="font-weight:700">C</text><circle cx="677.2" cy="78.6" r="17" class="f-surface s-line"/><text x="677.2" y="83.6" text-anchor="middle" class="t" style="font-weight:700">D</text><circle cx="136" cy="273" r="17" class="f-surface s-line"/><text x="136" y="278" text-anchor="middle" class="t" style="font-weight:700">E</text><circle cx="307.6" cy="181.2" r="17" class="f-surface s-line"/><text x="307.6" y="186.2" text-anchor="middle" class="t" style="font-weight:700">F</text><circle cx="492.4" cy="202.8" r="17" class="f-surface s-line"/><text x="492.4" y="207.8" text-anchor="middle" class="t" style="font-weight:700">G</text><circle cx="683.8" cy="262.2" r="17" class="f-surface s-line"/><text x="683.8" y="267.2" text-anchor="middle" class="t" style="font-weight:700">H</text></svg>
+      <figcaption><b>그림 15-1.</b> 보관함 여덟 곳(A~H)과 선을 깔 수 있는 열네 구간. 숫자는 공사비(백만 원, 가상의 값)다. 굵은 선 일곱 개가 최소 신장 트리로, 총 31이다. 이 그래프의 신장 트리 803개를 모두 따져 봐도 31보다 싼 것은 없고, 31인 것도 이것 하나뿐이다.</figcaption>
+    </figure>
+    <p>모든 신장 트리를 늘어놓고 고르는 방법은 금방 막힌다. 정점 n개의 완전 그래프에는 신장 트리가 \(n^{n-2}\)개 있다(케일리 공식). 여덟 개만 되어도 262,144개다. 다행히 최소 신장 트리에는 아주 강한 구조가 있어서, 간선을 하나씩 욕심내어 골라도 최적에 닿는다. 이 장의 두 알고리즘인 크루스칼과 프림은 모두 <span class="term">탐욕 알고리즘</span><span class="en">(greedy algorithm)</span>이다. 탐욕이 언제 통하는지에 대한 일반론은 <a href="greedy.html">17장</a>에서 다룬다.</p>
+    <p>몇 가지 사실을 먼저 정리해 두자. 가중치가 모두 다르면 최소 신장 트리는 하나뿐이다. 같은 가중치가 있으면 여러 개일 수 있지만 총 무게는 같다. 가중치가 음수여도 문제없다. 모든 간선에 같은 수를 더해도 신장 트리마다 총 무게가 (V − 1) × 그 수만큼 똑같이 늘어나므로 어느 트리가 가장 싼지는 바뀌지 않는다. 최단 경로와 달리 음수 간선이 아무 문제를 일으키지 않는 이유다.</p>
+  </section>
+
+  <section id="cut">
+    <h2>컷 성질과 사이클 성질</h2>
+    <p>어떤 간선이 최소 신장 트리에 반드시 들어가는지 판단하는 도구가 컷이다. 정점 집합을 두 편 S와 V − S로 나눈 것을 <span class="term">컷</span><span class="en">(cut)</span>이라 하고, 양 끝이 서로 다른 편에 있는 간선을 그 컷을 <span class="term">건너는 간선</span><span class="en">(crossing edge)</span>이라고 한다. 어떤 신장 트리든 두 편을 이어야 하므로 건너는 간선을 적어도 하나는 포함한다.</p>
+    <div class="callout"><strong>컷 성질</strong><p>어떤 컷이든, 그 컷을 건너는 간선 중 가중치가 가장 작은 간선 e는 어떤 최소 신장 트리에 들어 있다. 가장 작은 간선이 하나뿐이면 모든 최소 신장 트리에 들어 있다.</p></div>
+    <p>이유는 바꿔치기 논증이다. e = (u, v)를 포함하지 않는 최소 신장 트리 T가 있다고 하자. T에 e를 더하면 사이클이 정확히 하나 생긴다. 이 사이클은 u에서 출발해 v를 거쳐 돌아오므로 컷을 두 번 이상 건너고, e 말고도 건너는 간선 f가 있다. T에서 f를 빼고 e를 넣으면 여전히 신장 트리이고, 무게는 w(e) − w(f) ≤ 0만큼 변한다. 즉 T보다 무겁지 않은 신장 트리 중 e를 포함하는 것이 있다. w(e) &lt; w(f)라면 T보다 가벼워지므로, 애초에 T가 최소라는 가정과 모순이다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 330" role="img" aria-label="정점 C, D, H를 한 편으로 둔 컷과 그 컷을 건너는 간선 다섯 개, 그중 가장 가벼운 B–C 간선"><path d="M430 18 C520 40 560 150 640 200 C700 240 760 250 790 252" fill="none" class="s-line" stroke-dasharray="3 5"/><text x="780" y="34" text-anchor="end" class="t-dim">S = {C, D, H}</text><path d="M109.6 127.2L268 51.6" class="s-line"/><path d="M109.6 127.2L136 273" class="s-line"/><path d="M109.6 127.2L307.6 181.2" class="s-line"/><path d="M268 51.6L466 46.2" class="s-acc" style="stroke-width:5"/><path d="M268 51.6L307.6 181.2" class="s-line"/><path d="M466 46.2L677.2 78.6" class="s-line"/><path d="M466 46.2L307.6 181.2" style="stroke:var(--warn);stroke-width:2.5" stroke-dasharray="7 4"/><path d="M466 46.2L492.4 202.8" style="stroke:var(--warn);stroke-width:2.5" stroke-dasharray="7 4"/><path d="M677.2 78.6L492.4 202.8" style="stroke:var(--warn);stroke-width:2.5" stroke-dasharray="7 4"/><path d="M677.2 78.6L683.8 262.2" class="s-line"/><path d="M136 273L307.6 181.2" class="s-line"/><path d="M136 273L492.4 202.8" class="s-line"/><path d="M307.6 181.2L492.4 202.8" class="s-line"/><path d="M492.4 202.8L683.8 262.2" style="stroke:var(--warn);stroke-width:2.5" stroke-dasharray="7 4"/><rect x="175.8" y="79.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="188.8" y="93.9" text-anchor="middle" class="t-mono">4</text><rect x="109.8" y="190.1" width="26" height="20" rx="5" class="f-elev s-line"/><text x="122.8" y="204.6" text-anchor="middle" class="t-mono">15</text><rect x="195.6" y="144.2" width="26" height="20" rx="5" class="f-elev s-line"/><text x="208.6" y="158.7" text-anchor="middle" class="t-mono">16</text><rect x="354" y="38.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="367" y="53.4" text-anchor="middle" class="t-mono" style="font-weight:700">6</text><rect x="274.8" y="106.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="287.8" y="120.9" text-anchor="middle" class="t-mono">3</text><rect x="558.6" y="52.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="571.6" y="66.9" text-anchor="middle" class="t-mono">5</text><rect x="373.8" y="103.7" width="26" height="20" rx="5" class="f-elev s-line"/><text x="386.8" y="118.2" text-anchor="middle" class="t-mono">8</text><rect x="466.2" y="114.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="479.2" y="129" text-anchor="middle" class="t-mono">11</text><rect x="571.8" y="130.7" width="26" height="20" rx="5" class="f-elev s-line"/><text x="584.8" y="145.2" text-anchor="middle" class="t-mono">14</text><rect x="667.5" y="160.4" width="26" height="20" rx="5" class="f-elev s-line"/><text x="680.5" y="174.9" text-anchor="middle" class="t-mono">10</text><rect x="208.8" y="217.1" width="26" height="20" rx="5" class="f-elev s-line"/><text x="221.8" y="231.6" text-anchor="middle" class="t-mono">2</text><rect x="301.2" y="227.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="314.2" y="242.4" text-anchor="middle" class="t-mono">13</text><rect x="387" y="182" width="26" height="20" rx="5" class="f-elev s-line"/><text x="400" y="196.5" text-anchor="middle" class="t-mono">1</text><rect x="575.1" y="222.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="588.1" y="237" text-anchor="middle" class="t-mono">12</text><circle cx="109.6" cy="127.2" r="17" style="fill:var(--c1)"/><text x="109.6" y="132.2" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">A</text><circle cx="268" cy="51.6" r="17" style="fill:var(--c1)"/><text x="268" y="56.6" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">B</text><circle cx="466" cy="46.2" r="17" style="fill:var(--c2)"/><text x="466" y="51.2" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">C</text><circle cx="677.2" cy="78.6" r="17" style="fill:var(--c2)"/><text x="677.2" y="83.6" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">D</text><circle cx="136" cy="273" r="17" style="fill:var(--c1)"/><text x="136" y="278" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">E</text><circle cx="307.6" cy="181.2" r="17" style="fill:var(--c1)"/><text x="307.6" y="186.2" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">F</text><circle cx="492.4" cy="202.8" r="17" style="fill:var(--c1)"/><text x="492.4" y="207.8" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">G</text><circle cx="683.8" cy="262.2" r="17" style="fill:var(--c2)"/><text x="683.8" y="267.2" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">H</text></svg>
+      <figcaption><b>그림 15-2.</b> 컷 S = {C, D, H}. 건너는 간선은 B–C(6), C–F(8), C–G(11), D–G(14), G–H(12) 다섯 개이고, 가장 가벼운 B–C(6)는 최소 신장 트리에 있다. 6은 그래프 전체로 보면 여섯 번째로 가벼운 간선일 뿐이다. 컷 성질은 “전체에서 가볍다”가 아니라 “이 경계에서 가장 가볍다”를 말한다.</figcaption>
+    </figure>
+    <p>반대쪽 성질도 있다. <span class="term">사이클 성질</span><span class="en">(cycle property)</span>은 어떤 사이클에서 가중치가 가장 큰 간선(하나뿐이라면)은 어떤 최소 신장 트리에도 들어가지 않는다는 것이다. 그 간선을 빼도 사이클의 나머지 간선으로 양 끝이 여전히 이어지고, 더 가벼운 간선으로 바꿔 넣을 수 있기 때문이다. 그림 15-1에서 A–B–F의 삼각형을 보면 가장 무거운 A–F(16)가 빠져 있다.</p>
+    <p>두 성질을 합치면 최소 신장 트리 알고리즘의 공통 틀이 나온다. 지금까지 고른 간선들이 어떤 최소 신장 트리의 일부라고 하자. 고른 간선들이 어떤 컷도 건너지 않게 컷을 하나 잡고, 그 컷을 건너는 가장 가벼운 간선을 더하면 여전히 어떤 최소 신장 트리의 일부다. 이렇게 더해도 안전한 간선을 V − 1번 고르면 끝난다. 크루스칼과 프림은 컷을 어떻게 잡느냐만 다르다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">가중치가 모두 다른 연결 그래프가 있다. 그래프 전체에서 가장 가벼운 간선, 두 번째로 가벼운 간선, 세 번째로 가벼운 간선 중 최소 신장 트리에 <b>반드시</b> 들어간다고 말할 수 있는 것은?</p><p class="wi-hint">아래 시뮬레이터에서 컷을 여러 가지로 만들어 보자. 가장 가벼운 간선을 품은 컷을 떠올리면 된다.</p><div class="opts">
+      <button class="opt">가장 가벼운 간선 하나만</button><button class="opt" data-correct>가장 가벼운 간선과 두 번째 간선</button><button class="opt">세 간선 모두</button>
+    </div><div class="quiz-exp">가장 가벼운 간선은 한 끝만 S에 둔 컷에서 가장 가볍다. 두 번째 간선도 첫째 간선과 사이클을 만들 수 없으므로(간선 두 개로는 사이클이 안 된다) 크루스칼이 반드시 고른다. 세 번째 간선은 앞의 두 간선과 삼각형을 이루면 그 삼각형에서 가장 무거우므로 사이클 성질 때문에 빠진다.</div></div>
+
+    <div class="sim" id="sim-cut">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>컷 성질: 경계에서 가장 가벼운 간선</h3></div>
+      <div class="sim-view"><canvas id="cv-cut"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>S 쪽 정점</span><span><i style="background:var(--c2)"></i>반대쪽 정점</span><span><i style="background:var(--accent)"></i>건너는 간선 중 가장 가벼운 것</span><span><i style="background:var(--warn)"></i>그 밖의 건너는 간선</span><span><i style="background:var(--ok)"></i>최소 신장 트리</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="cut-g"><button data-value="book" class="on">그림 15-1</button><button data-value="rand">무작위 9점</button></div></div>
+        <label class="check"><input type="checkbox" id="cut-mst" checked> 최소 신장 트리 겹쳐 보기</label>
+        <div class="btn-row"><button class="btn" id="cut-all">모든 컷에서 확인</button><button class="btn" id="cut-go">다른 무작위 그래프</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">건너는 간선</span><span class="v" id="cut-o1">—</span></div>
+        <div class="stat"><span class="k">가장 가벼운 건너는 간선</span><span class="v" id="cut-o2">—</span></div>
+        <div class="stat"><span class="k">최소 신장 트리에 있나</span><span class="v" id="cut-o3">—</span></div>
+        <div class="stat"><span class="k">모든 컷 검사</span><span class="v" id="cut-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점을 누르면 그 정점이 S 쪽과 반대쪽을 오간다. ① C, D, H를 눌러 그림 15-2의 컷을 만들어 보자(처음 화면이 그 컷이다). ② 어떤 컷을 만들든 강조된 간선이 초록 트리 위에 있는지 본다. ③ ‘모든 컷에서 확인’은 정점을 두 편으로 나누는 모든 방법(정점 8개면 127가지)을 하나씩 만들어 같은 사실을 검사한다. 무작위 그래프는 가중치가 같은 간선이 있을 수 있는데, 그때는 가장 가벼운 간선 중 적어도 하나가 트리에 있다.</div>
+    </div>
+  </section>
+
+  <section id="kruskal">
+    <h2>크루스칼: 가벼운 간선부터</h2>
+    <p><span class="term">크루스칼 알고리즘</span><span class="en">(Kruskal's algorithm)</span>은 1956년 조지프 크루스칼이 발표했다. 생각은 단순하다. 간선을 가벼운 순서로 보면서, 지금까지 고른 간선과 사이클을 만들지 않으면 고르고 만들면 버린다. 고른 간선들은 처음에는 여기저기 흩어진 작은 조각(숲)이다가 점점 합쳐져 하나의 트리가 된다.</p>
+<pre class="codebox">T ← 빈 집합
+간선을 무게가 가벼운 순서로 정렬한다
+<span class="k">for</span> (u, v, w) <span class="k">in</span> 정렬된 간선:
+    <span class="k">if</span> find(u) ≠ find(v):        <span class="c"># u와 v가 아직 다른 조각에 있다</span>
+        union(u, v)
+        T에 (u, v)를 넣는다
+<span class="k">return</span> T                          <span class="c"># 간선이 V − 1개가 되면 일찍 멈춰도 된다</span></pre>
+    <p>왜 맞을까? 간선 (u, v)를 고르는 순간, u가 속한 조각을 S로 두는 컷을 생각하자. 지금까지 고른 간선은 모두 조각 안에 있으므로 이 컷을 건너지 않는다. 이 컷을 건너는 간선 중 (u, v)보다 가벼운 것이 있었다면 크루스칼이 먼저 보았을 것이고, 그 간선은 서로 다른 조각을 이으므로 그때 골랐을 것이다. 그러면 지금 그 간선은 조각 안에 있어야 하는데 컷을 건넌다고 했으니 모순이다. 따라서 (u, v)는 이 컷을 건너는 가장 가벼운 간선이고, 컷 성질에 따라 안전하다. 버리는 간선은 이미 이어진 두 점을 다시 잇는 간선, 즉 사이클을 닫는 간선이며 그 사이클에서 가장 무겁다.</p>
+    <p>그림 15-1에 돌려 보자. 가벼운 순서로 F–G(1), E–F(2), B–F(3), A–B(4), C–D(5), B–C(6)를 차례로 고른다. C–F(8)는 C와 F가 이미 B를 거쳐 이어져 있으니 버린다. D–H(10)로 H가 이어지면 간선이 일곱 개가 되어 끝난다. 남은 C–G(11)부터 A–F(16)까지 여섯 개는 볼 필요도 없지만, 아래 시뮬레이터는 확인을 위해 끝까지 본다.</p>
+
+    <div class="sim" id="sim-kruskal">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>크루스칼을 한 단계씩: 정렬된 간선과 유니온-파인드 숲</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-kr"></canvas><canvas id="cv-kr-uf" class="cv-sub"></canvas></div>
+        <pre class="codebox trace" id="kr-code"><span class="ln">간선을 무게 순으로 정렬한다</span><span class="ln">for (u, v, w) in 정렬된 간선:</span><span class="ln">  ru ← find(u), rv ← find(v)</span><span class="ln">  if ru ≠ rv: union(ru, rv), T에 넣는다</span><span class="ln">  else: 버린다 (사이클이 생긴다)</span><span class="ln">return T</span></pre>
+      </div>
+      <div class="cells mst-edges" id="kr-list"></div>
+      <div class="vars" id="kr-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 보는 간선</span><span><i style="background:var(--ok)"></i>고른 간선</span><span><i style="background:var(--bad)"></i>버린 간선(사이클)</span><span><i style="background:var(--text-faint)"></i>아직 보지 않음</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="kr-g"><button data-value="book" class="on">그림 15-1</button><button data-value="rand">무작위</button></div></div>
+        <div class="ctrl"><span>그래프 고치기</span><div class="seg" id="kr-mode"><button data-value="move" class="on">점 옮기기</button><button data-value="add">점 추가·삭제</button><button data-value="edge">간선 잇기·끊기</button><button data-value="weight">가중치</button></div></div>
+        <label class="ctrl"><span>고른 간선의 가중치 <output id="kr-w-out"></output></span><input type="range" id="kr-w" min="1" max="30" value="5"></label>
+        <div class="stepper" id="kr-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">고른 간선</span><span class="v" id="kr-o1">—</span></div>
+        <div class="stat"><span class="k">버린 간선</span><span class="v" id="kr-o2">—</span></div>
+        <div class="stat"><span class="k">지금까지 무게</span><span class="v" id="kr-o3">—</span></div>
+        <div class="stat"><span class="k">find에서 부모를 따라간 횟수</span><span class="v" id="kr-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 누르며 간선 목록(가벼운 순)에서 고른 것과 버린 것을 본다. 아래쪽 숲은 유니온-파인드의 부모 포인터다. 같은 트리에 든 점은 같은 조각이다. ② ‘간선 잇기·끊기’로 두 점을 차례로 눌러 간선을 더하거나 없애고, ‘가중치’로 간선을 누른 뒤 슬라이더로 무게를 바꿔 보자. 고치면 처음부터 다시 돈다. ③ 그래프가 끊어지면 크루스칼은 연결 요소마다 트리를 만든다(최소 신장 숲). 합치기는 크기 기준, find는 경로 압축을 쓴다.</div>
+    </div>
+
+    <p>파이썬으로 쓰면 다음과 같다. <code>find</code>와 <code>union</code>의 속을 채우는 방법이 다음 절의 주제다.</p>
+<pre class="codebox"><span class="k">def</span> find(parent, x):
+    root = x
+    <span class="k">while</span> parent[root] != root:
+        root = parent[root]
+    <span class="k">while</span> parent[x] != root:          <span class="c"># 경로 압축</span>
+        parent[x], x = root, parent[x]
+    <span class="k">return</span> root
+
+<span class="k">def</span> kruskal(n, edges):               <span class="c"># edges: [(w, u, v), ...]</span>
+    parent = list(range(n))
+    size = [<span class="n">1</span>] * n
+    tree, total = [], <span class="n">0</span>
+    <span class="k">for</span> w, u, v <span class="k">in</span> sorted(edges):
+        a, b = find(parent, u), find(parent, v)
+        <span class="k">if</span> a == b:
+            <span class="k">continue</span>                   <span class="c"># 사이클이 생긴다</span>
+        <span class="k">if</span> size[a] &gt; size[b]:
+            a, b = b, a
+        parent[a] = b                  <span class="c"># 작은 쪽을 큰 쪽 밑에</span>
+        size[b] += size[a]
+        tree.append((u, v, w))
+        total += w
+    <span class="k">return</span> total, tree</pre>
+    <p>비용은 정렬이 좌우한다. 간선 E개를 정렬하는 데 O(E log E)가 들고, 이어지는 find·union은 다음 절에서 보듯 거의 상수 시간이다. E ≤ V²이므로 log E ≤ 2 log V이고, 그래서 O(E log E)와 O(E log V)는 같은 말이다. 골목지도의 도로망(교차로 50,000곳, 도로 구간 130,000개)이라면 정렬 비교가 약 130,000 × log₂ 130,000 ≈ 220만 번이다. 1초에 10⁹번 연산한다고 가정하면 수 밀리초 거리다.</p>
+  </section>
+
+  <section id="dsu">
+    <h2>서로소 집합: 같은 조각인지 빨리 묻기</h2>
+    <p>크루스칼이 매 간선마다 묻는 질문은 “u와 v가 이미 같은 조각에 있나?”다. 조각들은 겹치지 않는 집합들이고, 가끔 두 집합이 하나로 합쳐진다. 이런 집합들을 관리하는 자료구조가 <span class="term">서로소 집합</span><span class="en">(disjoint set)</span>이고, 두 연산의 이름을 따서 <span class="term">유니온-파인드</span><span class="en">(union-find)</span>라고도 부른다.</p>
+    <ul>
+      <li><code>find(x)</code>: x가 속한 집합의 <span class="term">대표 원소</span><span class="en">(representative)</span>를 돌려준다. 두 원소의 대표가 같으면 같은 집합이다.</li>
+      <li><code>union(x, y)</code>: x의 집합과 y의 집합을 하나로 합친다.</li>
+    </ul>
+    <p>흔한 구현은 집합마다 트리를 하나 두고, 원소마다 부모 하나만 기억하는 것이다(<code>parent[x]</code>). 루트는 자기 자신을 부모로 가리키고, 루트가 곧 대표 원소다. find는 부모를 따라 루트까지 올라가고, union은 한쪽 루트를 다른 쪽 루트 밑에 붙인다. 문제는 붙이는 방향이다. 아무렇게나 붙이면 트리가 한 줄로 길어질 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">원소 16개(0~15)에 union(0, 1), union(1, 2), …, union(14, 15)를 차례로 한다. union(x, y)는 언제나 x의 루트를 y의 루트 밑에 붙인다(‘그냥 붙이기’). 경로 압축 없이 find(0)을 하면 부모를 몇 번 따라갈까?</p><p class="wi-hint">아래 ‘유니온-파인드 숲’ 시뮬레이터에서 n = 16, 사슬 순서, 그냥 붙이기를 고르고 끝까지 돌려 보자.</p><div class="opts">
+      <button class="opt">4번</button><button class="opt">8번</button><button class="opt" data-correct>15번</button>
+    </div><div class="quiz-exp">union(0, 1)로 0이 1 밑에, union(1, 2)로 1이 2 밑에 붙는 식이라 0→1→2→…→15의 한 줄이 된다. find(0)은 15번 올라간다. 0부터 15까지 모두 한 번씩 find하면 15 + 14 + … + 0 = 120번이다. 작은 쪽을 큰 쪽 밑에 붙이면 같은 순서에서도 모든 원소가 루트 바로 밑에 붙어 find(0)이 1번으로 끝난다.</div></div>
+
+    <h3>작은 트리를 큰 트리 밑에</h3>
+    <p>첫째 개선은 <span class="term">크기 기준 합치기</span><span class="en">(union by size)</span>다. 원소가 적은 트리의 루트를 많은 트리의 루트 밑에 붙인다. 이렇게 하면 어떤 원소의 깊이가 1 늘 때마다 그 원소가 속한 트리의 크기는 적어도 두 배가 된다. 작은 쪽에 있었으니까. 크기는 n을 넘을 수 없으므로 깊이는 log₂ n을 넘지 못한다. 원소가 50,000개라도 트리 높이는 15 이하다. 이 장에서 로그의 밑은 따로 말이 없으면 2다.</p>
+    <p>크기 대신 높이의 상한인 <span class="term">랭크</span><span class="en">(rank)</span>를 기준으로 삼아도 된다. <span class="term">랭크 기준 합치기</span><span class="en">(union by rank)</span>는 랭크가 낮은 루트를 높은 루트 밑에 붙이고, 둘이 같으면 아무쪽이나 붙인 뒤 새 루트의 랭크를 1 올린다. 같은 논리로 높이가 log₂ n 이하가 된다. 경로 압축과 함께 쓰면 트리 높이가 계속 바뀌므로 랭크는 정확한 높이가 아니라 상한일 뿐이다.</p>
+
+    <h3>지나온 길을 루트에 바로 붙이기</h3>
+    <p>둘째 개선은 <span class="term">경로 압축</span><span class="en">(path compression)</span>이다. find(x)가 루트를 찾고 나면, 올라오며 지나친 모든 원소의 부모를 루트로 바꿔 둔다. 그 원소들의 다음 find는 한 번에 끝난다. 압축에 드는 일은 이미 한 번 걸은 길을 한 번 더 걷는 것이라 find 비용이 많아야 두 배가 될 뿐이다. 한 번 걸을 때 부모를 할아버지로 바꾸는 <span class="term">경로 절반</span><span class="en">(path halving)</span>처럼, 두 번째로 걷지 않고 비슷한 효과를 내는 변형도 있다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 330" role="img" aria-label="find(6) 전후의 유니온-파인드 트리. 압축 뒤에는 6, 3, 1이 루트 0을 직접 가리킨다"><defs><marker id="m15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-acc2-soft s-line"/></marker></defs><text x="200" y="28" text-anchor="middle" class="t" style="font-weight:700">find(6) 전: 세 번 올라간다</text><path d="M176.7 110L258.3 86" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M340 110L258.3 86" class="s-line" marker-end="url(#m15a)"/><path d="M106.7 166L176.7 142" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M246.7 166L176.7 142" class="s-line" marker-end="url(#m15a)"/><path d="M60 222L106.7 198" class="s-line" marker-end="url(#m15a)"/><path d="M153.3 222L106.7 198" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M153.3 278L153.3 254" class="s-line" marker-end="url(#m15a)"/><circle cx="258.3" cy="70" r="16" class="f-acc2-soft s-line"/><text x="258.3" y="75" text-anchor="middle" class="t-mono" style="font-weight:700">0</text><circle cx="176.7" cy="126" r="16" class="f-acc-soft s-line"/><text x="176.7" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><circle cx="340" cy="126" r="16" class="f-surface s-line"/><text x="340" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><circle cx="106.7" cy="182" r="16" class="f-acc-soft s-line"/><text x="106.7" y="187" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><circle cx="246.7" cy="182" r="16" class="f-surface s-line"/><text x="246.7" y="187" text-anchor="middle" class="t-mono" style="font-weight:700">4</text><circle cx="60" cy="238" r="16" class="f-surface s-line"/><text x="60" y="243" text-anchor="middle" class="t-mono" style="font-weight:700">5</text><circle cx="153.3" cy="238" r="16" class="f-acc-soft s-line"/><text x="153.3" y="243" text-anchor="middle" class="t-mono" style="font-weight:700">6</text><circle cx="153.3" cy="294" r="16" class="f-surface s-line"/><text x="153.3" y="299" text-anchor="middle" class="t-mono" style="font-weight:700">7</text><path d="M380 160H420" class="s-line" marker-end="url(#m15a)"/><text x="610" y="28" text-anchor="middle" class="t" style="font-weight:700">find(6) 뒤: 모두 루트를 가리킨다</text><path d="M470 110L610 86" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M563.3 110L610 86" class="s-line" marker-end="url(#m15a)"/><path d="M656.7 110L610 86" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M470 166L470 142" class="s-line" marker-end="url(#m15a)"/><path d="M656.7 166L656.7 142" class="s-line" marker-end="url(#m15a)"/><path d="M750 110L610 86" class="s-acc" style="stroke-width:3" marker-end="url(#m15a)"/><path d="M750 166L750 142" class="s-line" marker-end="url(#m15a)"/><circle cx="610" cy="70" r="16" class="f-acc2-soft s-line"/><text x="610" y="75" text-anchor="middle" class="t-mono" style="font-weight:700">0</text><circle cx="470" cy="126" r="16" class="f-acc-soft s-line"/><text x="470" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">1</text><circle cx="563.3" cy="126" r="16" class="f-surface s-line"/><text x="563.3" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><circle cx="656.7" cy="126" r="16" class="f-acc-soft s-line"/><text x="656.7" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><circle cx="470" cy="182" r="16" class="f-surface s-line"/><text x="470" y="187" text-anchor="middle" class="t-mono" style="font-weight:700">4</text><circle cx="656.7" cy="182" r="16" class="f-surface s-line"/><text x="656.7" y="187" text-anchor="middle" class="t-mono" style="font-weight:700">5</text><circle cx="750" cy="126" r="16" class="f-acc-soft s-line"/><text x="750" y="131" text-anchor="middle" class="t-mono" style="font-weight:700">6</text><circle cx="750" cy="182" r="16" class="f-surface s-line"/><text x="750" y="187" text-anchor="middle" class="t-mono" style="font-weight:700">7</text></svg>
+      <figcaption><b>그림 15-3.</b> find(6)의 경로 압축. 왼쪽에서 6은 3, 1을 거쳐 루트 0까지 세 번 올라간다. find가 끝나면 지나친 6, 3, 1이 모두 0을 직접 가리킨다(오른쪽). 6의 자손인 7도 덩달아 루트에 가까워진다.</figcaption>
+    </figure>
+    <p>두 개선을 함께 쓰면 연산 m번에 드는 시간이 O(m α(n))이다(타잔, 1975년). 여기서 α는 <span class="term">아커만 함수의 역함수</span><span class="en">(inverse Ackermann function)</span>로, 상상할 수 있는 어떤 입력 크기에서도 4를 넘지 않는다. 그래서 실무에서는 “연산 한 번이 거의 상수 시간”이라고 말한다. 다만 정확히 상수는 아니다. α(n)은 아주아주 천천히지만 결국 커진다.</p>
+    <div class="callout deep"><strong>더 알아보기: α(n)은 얼마나 느리게 자랄까</strong><p>아커만 함수 A(k, n)은 k가 1 늘 때마다 앞 단계를 반복 적용하는 함수다. 대략 A(1, n) ≈ 2n, A(2, n) ≈ 2ⁿ, A(3, n)은 2를 n번 거듭제곱한 탑, A(4, n)은 그 탑을 또 n번 쌓은 것이다. α(n)은 A(k, k) ≥ n이 되는 가장 작은 k다. A(4, 4)는 관측 가능한 우주의 원자 수(약 10⁸⁰)보다 비교할 수 없이 크므로, 현실의 n에서 α(n) ≤ 4다. 이 상한이 빈말이 아니라 실제로 그만큼 걸리는 입력이 있다는 것, 즉 어떤 유니온-파인드 구현도 이보다 빠를 수 없다는 하한도 증명되어 있다.</p></div>
+
+    <div class="sim" id="sim-uf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>유니온-파인드 숲을 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-uf"></canvas></div>
+        <pre class="codebox trace" id="uf-code"><span class="ln">find(x):</span><span class="ln">  while parent[x] ≠ x: x ← parent[x]   (단계 +1)</span><span class="ln">  [압축] 지나온 점의 부모를 모두 루트로</span><span class="ln">  return x</span><span class="ln">union(x, y):</span><span class="ln">  a ← find(x), b ← find(y); a = b면 끝</span><span class="ln">  [크기·랭크] a 쪽이 더 크면 a, b를 바꾼다</span><span class="ln">  parent[a] ← b</span></pre>
+      </div>
+      <div class="vars" id="uf-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>이번 연산이 지나간 점</span><span><i style="background:var(--c2)"></i>루트(대표 원소)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>원소 수 n <output id="uf-n-out"></output></span><input type="range" id="uf-n" min="6" max="16" value="16"></label>
+        <div class="ctrl"><span>union 순서</span><div class="seg" id="uf-ord"><button data-value="chain" class="on">사슬</button><button data-value="tour">토너먼트</button><button data-value="rand">무작위</button></div></div>
+        <div class="ctrl"><span>합치기 규칙</span><div class="seg" id="uf-rule"><button data-value="naive" class="on">그냥 붙이기</button><button data-value="size">크기</button><button data-value="rank">랭크</button></div></div>
+        <label class="check"><input type="checkbox" id="uf-comp"> 경로 압축</label>
+        <div class="btn-row"><button class="btn" id="uf-go">무작위 순서 다시 뽑기</button></div>
+        <div class="stepper" id="uf-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 연산</span><span class="v" id="uf-o1">—</span></div>
+        <div class="stat"><span class="k">지금 트리 높이</span><span class="v" id="uf-o2">—</span></div>
+        <div class="stat"><span class="k">부모를 따라간 횟수 누계</span><span class="v" id="uf-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 연산은 union n − 1번으로 모두를 한 집합으로 만든 뒤 find(0), find(1), …, find(n − 1)을 한 번씩 한다. ① 사슬 순서에서 그냥 붙이기를 끝까지 돌리면 한 줄짜리 트리가 생기고 누계가 n(n − 1)/2가 된다(n = 16이면 120). ② 경로 압축만 켜면 첫 find(0)이 15번 올라간 뒤 모두 루트에 붙는다. ③ 크기나 랭크로 바꾸면 처음부터 납작한 트리가 된다. ④ 토너먼트 순서(짝끼리, 그 짝끼리…)는 크기 기준 합치기에서도 높이가 log₂ n까지 자라는 최악의 순서다. 여기서는 경로 압축이 차이를 만든다.</div>
+    </div>
+
+    <p>사슬 순서에서는 합치기 규칙 하나만 바꿔도 극적으로 달라진다. n = 16에서 그냥 붙이기는 120번, 크기 기준은 28번이다. n = 4,096이면 그냥 붙이기가 8,386,560번, 크기 기준이 8,188번으로 천 배 넘게 차이 난다. 크기 기준 합치기의 약점을 찌르는 토너먼트 순서에서는 n = 4,096일 때 경로 압축 없이 32,742번, 경로 압축을 켜면 14,308번이다. 아래 시뮬레이터는 n을 65,536까지 키우며 연산 한 번당 평균 단계를 센다.</p>
+
+    <div class="sim" id="sim-ufcost">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>n을 키우며 find 비용 세기: 네 가지 조합</h3></div>
+      <div class="sim-view"><canvas id="cv-ufc"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>그냥 붙이기</span><span><i style="background:var(--c2)"></i>그냥 붙이기 + 경로 압축</span><span><i style="background:var(--c3)"></i>크기 기준</span><span><i style="background:var(--c4)"></i>크기 기준 + 경로 압축</span><span><i style="background:var(--text-faint)"></i>log₂ n</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>union 순서</span><div class="seg" id="ufc-ord"><button data-value="chain" class="on">사슬</button><button data-value="tour">토너먼트</button><button data-value="rand">무작위</button></div></div>
+        <div class="ctrl"><span>find 순서</span><div class="seg" id="ufc-find"><button data-value="seq" class="on">0부터 차례로</button><button data-value="deep">가장 깊은 원소만 n번</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">그냥 붙이기(n = 4,096)</span><span class="v" id="ufc-o1">—</span></div>
+        <div class="stat"><span class="k">그냥 + 압축(n = 65,536)</span><span class="v" id="ufc-o2">—</span></div>
+        <div class="stat"><span class="k">크기 기준(n = 65,536)</span><span class="v" id="ufc-o3">—</span></div>
+        <div class="stat"><span class="k">크기 + 압축(n = 65,536)</span><span class="v" id="ufc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 세로축은 연산(union n − 1번 + find n번) 한 번당 부모를 따라간 평균 횟수이고, 두 축 모두 로그 눈금이다. ① 사슬 순서에서 그냥 붙이기만 n에 비례해 치솟는다. 이 선은 계산이 오래 걸려 n = 4,096까지만 그렸다. ② ‘가장 깊은 원소만 n번’을 고르면 경로 압축이 없는 조합은 매번 같은 길을 다시 걷는다. 크기 기준은 log₂ n 선 아래에 머물고, 압축을 켠 두 조합은 n이 커져도 거의 평평하다. ③ 무작위 순서는 네 조합의 차이가 작다. 최악의 경우를 막는 규칙은 평균적인 입력에서는 비용이 거의 들지 않는다.</div>
+    </div>
+<pre class="codebox"><span class="k">class</span> DisjointSet:
+    <span class="k">def</span> __init__(self, n):
+        self.parent = list(range(n))
+        self.rank = [<span class="n">0</span>] * n
+
+    <span class="k">def</span> find(self, x):
+        <span class="k">while</span> self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]   <span class="c"># 경로 절반</span>
+            x = self.parent[x]
+        <span class="k">return</span> x
+
+    <span class="k">def</span> union(self, x, y):
+        a, b = self.find(x), self.find(y)
+        <span class="k">if</span> a == b:
+            <span class="k">return</span> <span class="k">False</span>
+        <span class="k">if</span> self.rank[a] &gt; self.rank[b]:
+            a, b = b, a
+        self.parent[a] = b
+        <span class="k">if</span> self.rank[a] == self.rank[b]:
+            self.rank[b] += <span class="n">1</span>
+        <span class="k">return</span> <span class="k">True</span></pre>
+    <p>유니온-파인드는 크루스칼 밖에서도 자주 쓴다. 친구 관계가 하나씩 생길 때 “두 사람이 같은 무리인가”를 묻는 문제, 격자에서 칸이 하나씩 열릴 때 위아래가 이어졌는지 묻는 문제, 컴파일러가 같은 타입이라고 밝혀진 변수들을 묶는 일이 모두 같은 모양이다. 다만 합치기만 되고 나누기는 안 된다. 간선이 지워지는 그래프의 연결성은 다른 도구가 필요하다.</p>
+  </section>
+
+  <section id="prim">
+    <h2>프림: 한 점에서 키워 가기</h2>
+    <p>크루스칼이 숲을 합쳐 나간다면, <span class="term">프림 알고리즘</span><span class="en">(Prim's algorithm)</span>은 처음부터 끝까지 트리 하나를 키운다. 1957년 로버트 프림이 발표했고, 보이테흐 야르니크가 1930년에 먼저 같은 방법을 발표해서 야르니크 알고리즘이라고도 부른다. 시작점 하나를 트리에 넣고, 트리에서 밖으로 나가는 간선 중 가장 가벼운 것을 골라 그 끝점을 트리에 넣는 일을 V − 1번 되풀이한다.</p>
+    <p>정확성은 컷 성질에서 바로 나온다. 지금 트리의 정점들을 S로 두는 컷을 잡으면, 고른 간선은 모두 S 안에 있고 프림이 고르는 간선은 이 컷을 건너는 가장 가벼운 간선이다. 크루스칼이 매번 다른 컷을 쓴다면 프림은 언제나 “트리 대 나머지” 컷을 쓴다.</p>
+    <p>“밖으로 나가는 가장 가벼운 간선”은 우선순위 큐(<a href="heap.html">10장</a>)로 찾는다. 새 정점이 트리에 들어올 때마다 그 정점에서 트리 밖으로 가는 간선을 큐에 넣는다. 큐에서 꺼낸 간선의 끝이 이미 트리에 있으면 그 항목은 낡은 것이므로 버린다. 다익스트라(<a href="shortest.html">14장</a>)의 지연 삭제와 같은 요령이다. 그림 15-1에서 A부터 시작하면 A, B, F, G, E, C, D, H 순서로 트리에 들어온다.</p>
+<pre class="codebox"><span class="k">import</span> heapq
+
+<span class="k">def</span> prim(n, adj, s=<span class="n">0</span>):             <span class="c"># adj[u] = [(w, v), ...]</span>
+    in_tree = [<span class="k">False</span>] * n
+    heap = [(<span class="n">0</span>, s)]
+    total = <span class="n">0</span>
+    <span class="k">while</span> heap:
+        w, u = heapq.heappop(heap)
+        <span class="k">if</span> in_tree[u]:
+            <span class="k">continue</span>                   <span class="c"># 낡은 항목</span>
+        in_tree[u] = <span class="k">True</span>
+        total += w
+        <span class="k">for</span> wv, v <span class="k">in</span> adj[u]:
+            <span class="k">if</span> <span class="k">not</span> in_tree[v]:
+                heapq.heappush(heap, (wv, v))
+    <span class="k">return</span> total</pre>
+
+    <div class="sim" id="sim-prim">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>프림을 한 단계씩: 우선순위 큐와 자라는 트리</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-pr"></canvas></div>
+        <pre class="codebox trace" id="pr-code"><span class="ln">T ← {s}; s의 간선을 모두 큐에 넣는다</span><span class="ln">while 큐가 비지 않음:</span><span class="ln">  (w, v, e) ← 큐에서 가장 가벼운 항목</span><span class="ln">  if v ∈ T: 버린다 (낡은 항목)</span><span class="ln">  T에 v와 e를 넣고,</span><span class="ln">  v에서 T 밖으로 가는 간선을 큐에 넣는다</span><span class="ln">return T</span></pre>
+      </div>
+      <div class="cells mst-pq" id="pr-pq"></div>
+      <div class="vars" id="pr-vars"></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>트리(확정)</span><span><i style="background:var(--accent)"></i>방금 꺼낸 간선</span><span><i style="background:var(--c2)"></i>큐에 든 간선</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="pr-g"><button data-value="book" class="on">그림 15-1</button><button data-value="rand">무작위 12점</button><button data-value="dense">촘촘한 10점</button></div></div>
+        <div class="btn-row"><button class="btn" id="pr-go">다른 무작위 그래프</button></div>
+        <div class="stepper" id="pr-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">트리 무게</span><span class="v" id="pr-o1">—</span></div>
+        <div class="stat"><span class="k">큐에 넣은 횟수</span><span class="v" id="pr-o2">—</span></div>
+        <div class="stat"><span class="k">꺼낸 횟수(그중 낡은 것)</span><span class="v" id="pr-o3">—</span></div>
+        <div class="stat"><span class="k">크루스칼 결과와 같은 무게</span><span class="v" id="pr-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점을 누르면 그 점에서 다시 시작한다. ① 시작점을 바꿔도 트리 무게는 같다(가중치가 모두 다르면 트리도 같다). ② 아래 칸은 큐에 든 항목을 가벼운 순으로 늘어놓은 것이다(실제 힙은 이 순서로 저장하지 않는다). 노란 칸은 끝이 이미 트리에 들어가 낡은 항목이다. ③ ‘촘촘한 10점’은 거의 모든 점 쌍이 이어진 그래프다. 낡은 항목이 많이 쌓이는 것을 보자. 이런 그래프에서는 큐 대신 배열로 O(V²)에 도는 프림이 더 낫다.</div>
+    </div>
+
+    <h3>크루스칼과 프림 중 고르기</h3>
+    <p>둘 다 O(E log V)지만 상수와 자료구조가 다르다. 프림은 정점마다 “트리까지 가장 싼 간선의 무게”를 배열에 두고 매번 가장 작은 것을 선형으로 찾으면 힙 없이 O(V²)에 돈다. 간선이 V²에 가까운 밀집 그래프에서는 이쪽이 낫다. 예를 들어 골목지도의 가게 30,000곳을 모두 직선으로 이은 완전 그래프라면 간선이 449,985,000개라서, 크루스칼은 정렬에만 약 4.5×10⁸ × log₂(4.5×10⁸) ≈ 1.3×10¹⁰번 비교하지만 배열 프림은 약 V² = 9×10⁸번 일한다. 반대로 도로망처럼 E가 V의 몇 배 정도인 희소 그래프에서는 두 알고리즘 모두 빠르고, 간선 목록이 이미 있으면 크루스칼이 짜기 쉽다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>크루스칼</th><th>프림(이진 힙)</th><th>프림(배열)</th></tr></thead>
+      <tbody>
+        <tr><td>키우는 모양</td><td>숲이 합쳐진다</td><td>트리 하나가 자란다</td><td>트리 하나가 자란다</td></tr>
+        <tr><td>핵심 자료구조</td><td>정렬 + 유니온-파인드</td><td>우선순위 큐</td><td>거리 배열</td></tr>
+        <tr><td>시간</td><td>O(E log E)</td><td>O(E log V)</td><td>O(V²)</td></tr>
+        <tr><td>잘 맞는 그래프</td><td>희소, 간선 목록으로 주어짐</td><td>희소, 인접 리스트로 주어짐</td><td>밀집(완전 그래프 등)</td></tr>
+        <tr><td>끊어진 그래프</td><td>저절로 최소 신장 숲</td><td>시작점의 연결 요소만</td><td>시작점의 연결 요소만</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="steps-box">
+      <li><b>정말 트리가 필요한지 본다.</b> 모두를 잇는 가장 싼 망이면 최소 신장 트리, 두 점 사이 가장 짧은 길이면 최단 경로(<a href="shortest.html">14장</a>)다. 다음 절에서 보듯 둘은 다르다.</li>
+      <li><b>입력 모양을 본다.</b> 간선 목록이 있고 희소하면 크루스칼, 점의 좌표만 있고 모든 쌍이 후보인 밀집 그래프면 배열 프림을 쓴다.</li>
+      <li><b>연결되어 있는지 확인한다.</b> 크루스칼이 고른 간선이 V − 1개보다 적으면 그래프가 끊어진 것이다.</li>
+      <li><b>같은 가중치를 조심한다.</b> 답의 무게는 하나지만 트리는 여러 개일 수 있다. 테스트에서 트리 자체를 비교하면 거짓 실패가 난다.</li>
+    </ol>
+
+    <p>이제 직접 골라 보자. 아래에서는 알고리즘이 할 선택을 여러분이 한다. 크루스칼처럼 고르려면 사이클을 만들지 않는 가장 가벼운 간선을, 프림처럼 고르려면 트리에서 나가는 가장 가벼운 간선을 누른다. 컷 문제에서는 화면에 칠해진 컷을 건너는 가장 가벼운 간선을 고른다.</p>
+    <div class="sim" id="sim-build">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>내 손으로 최소 신장 트리 만들기</h3></div>
+      <div class="sim-view"><canvas id="cv-bd"></canvas></div>
+      <div class="practice-msg" id="bd-msg">간선을 눌러 고른다.</div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>내가 고른 간선</span><span><i style="background:var(--accent)"></i>힌트</span><span><i style="background:var(--c1)"></i>트리·S 쪽 정점</span><span><i style="background:var(--c2)"></i>반대쪽 정점(컷 문제)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>고르는 방식</span><div class="seg" id="bd-mode"><button data-value="kruskal" class="on">크루스칼처럼</button><button data-value="prim">프림처럼(A에서)</button><button data-value="cut">컷 문제</button></div></div>
+        <div class="btn-row"><button class="btn" id="bd-hint">힌트</button><button class="btn" id="bd-undo">하나 되돌리기</button><button class="btn primary" id="bd-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힘 / 시도</span><span class="v" id="bd-o1">—</span></div>
+        <div class="stat"><span class="k">고른 간선</span><span class="v" id="bd-o2">—</span></div>
+        <div class="stat"><span class="k">내 트리 무게</span><span class="v" id="bd-o3">—</span></div>
+        <div class="stat"><span class="k">최소 신장 트리 무게</span><span class="v" id="bd-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 간선(선이나 가중치 숫자)을 누른다. 같은 무게의 간선이 여럿이면 어느 것을 골라도 맞다. 틀리면 왜 틀렸는지 한 문장으로 알려 주고 간선은 고르지 않는다. 트리가 완성되면 내 트리 무게가 최소 신장 트리와 같은지 보자. 컷 문제는 한 문제를 맞힐 때마다 새 컷이 나온다. ‘새 문제’는 정점 9개짜리 무작위 그래프를 뽑는다.</div>
+    </div>
+  </section>
+
+  <section id="spt">
+    <h2>최소 신장 트리는 최단 경로 트리가 아니다</h2>
+    <p>다익스트라(<a href="shortest.html">14장</a>)도 트리를 만든다. 출발점 s에서 각 정점까지의 최단 경로를 모으면 트리가 되는데, 이것을 최단 경로 트리라고 한다. 둘 다 “가중치 그래프에서 가장 싼 트리”처럼 들려서 같은 것이라고 착각하기 쉽다. 그러나 최소화하는 대상이 다르다. 최소 신장 트리는 <b>간선 무게의 합</b>을, 최단 경로 트리는 <b>s에서 각 정점까지의 거리</b>를 하나하나 최소로 만든다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 330" role="img" aria-label="네 점 고리에서 최소 신장 트리와 s에서 시작한 최단 경로 트리 비교"><text x="180" y="24" text-anchor="middle" class="t" style="font-weight:700">최소 신장 트리</text><path d="M84 74L276 74" class="s-acc" style="stroke-width:5"/><path d="M276 74L276 230" class="s-acc" style="stroke-width:5"/><path d="M276 230L84 230" class="s-acc" style="stroke-width:5"/><path d="M84 230L84 74" class="s-line" stroke-dasharray="5 4"/><rect x="167" y="64" width="26" height="20" rx="5" class="f-elev s-line"/><text x="180" y="78.5" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="263" y="142" width="26" height="20" rx="5" class="f-elev s-line"/><text x="276" y="156.5" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="167" y="220" width="26" height="20" rx="5" class="f-elev s-line"/><text x="180" y="234.5" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="71" y="142" width="26" height="20" rx="5" class="f-elev s-line"/><text x="84" y="156.5" text-anchor="middle" class="t-mono">3</text><circle cx="84" cy="74" r="17" class="f-surface s-line"/><text x="84" y="79" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="276" cy="74" r="17" class="f-surface s-line"/><text x="276" y="79" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="276" cy="230" r="17" class="f-surface s-line"/><text x="276" y="235" text-anchor="middle" class="t" style="font-weight:700">b</text><circle cx="84" cy="230" r="17" class="f-surface s-line"/><text x="84" y="235" text-anchor="middle" class="t" style="font-weight:700">c</text><text x="180" y="318" text-anchor="middle" class="t-dim">총 무게 6 · s → c 6</text><text x="600" y="24" text-anchor="middle" class="t" style="font-weight:700">s의 최단 경로 트리</text><path d="M504 74L696 74" class="s-acc" style="stroke-width:5"/><path d="M696 74L696 230" class="s-acc" style="stroke-width:5"/><path d="M696 230L504 230" class="s-line" stroke-dasharray="5 4"/><path d="M504 230L504 74" class="s-acc" style="stroke-width:5"/><rect x="587" y="64" width="26" height="20" rx="5" class="f-elev s-line"/><text x="600" y="78.5" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="683" y="142" width="26" height="20" rx="5" class="f-elev s-line"/><text x="696" y="156.5" text-anchor="middle" class="t-mono" style="font-weight:700">2</text><rect x="587" y="220" width="26" height="20" rx="5" class="f-elev s-line"/><text x="600" y="234.5" text-anchor="middle" class="t-mono">2</text><rect x="491" y="142" width="26" height="20" rx="5" class="f-elev s-line"/><text x="504" y="156.5" text-anchor="middle" class="t-mono" style="font-weight:700">3</text><circle cx="504" cy="74" r="17" class="f-surface s-line"/><text x="504" y="79" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="696" cy="74" r="17" class="f-surface s-line"/><text x="696" y="79" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="696" cy="230" r="17" class="f-surface s-line"/><text x="696" y="235" text-anchor="middle" class="t" style="font-weight:700">b</text><circle cx="504" cy="230" r="17" class="f-surface s-line"/><text x="504" y="235" text-anchor="middle" class="t" style="font-weight:700">c</text><text x="600" y="318" text-anchor="middle" class="t-dim">총 무게 7 · s → c 3</text></svg>
+      <figcaption><b>그림 15-4.</b> 같은 네 점 고리. 최소 신장 트리(왼쪽)는 가장 무거운 s–c(3)를 빼서 총 6이지만, s에서 c까지 트리를 따라가면 6이다. 최단 경로 트리(오른쪽)는 s–c를 그대로 써서 c까지 3에 가지만 총 무게는 7이다.</figcaption>
+    </figure>
+    <p>그림 15-1에서도 차이가 난다. 최소 신장 트리를 따라 A에서 H까지 가면 A–B–C–D–H로 25인데, 가장 짧은 길은 A–B–F–G–H로 20이다. 보관함 유선망을 까는 공사비라면 최소 신장 트리가 맞는 답이고, 배달 기사가 A 거점에서 각 거점으로 가는 길이라면 최단 경로 트리가 맞는 답이다. 어느 쪽인지는 비용이 <b>한 번</b> 드는지(공사), 경로를 <b>지날 때마다</b> 드는지(이동)를 보면 대개 가려진다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">그림 15-1의 그래프에서 A를 출발점으로 한 최단 경로 트리의 총 무게는 최소 신장 트리(31)와 비교해 어떨까?</p><p class="wi-hint">아래 시뮬레이터의 ‘그림 15-1’에서 출발점 A로 두고 두 트리를 비교하자.</p><div class="opts">
+      <button class="opt">더 작다</button><button class="opt">같다</button><button class="opt" data-correct>더 크다</button>
+    </div><div class="quiz-exp">최소 신장 트리는 모든 신장 트리 중 총 무게가 가장 작으므로, 최단 경로 트리를 포함한 어떤 신장 트리도 31보다 작을 수 없다. 이 그래프에서 A의 최단 경로 트리는 최소 신장 트리의 D–H(10) 대신 G–H(12)를 써서 H까지 20에 가므로 총 무게가 33으로 31보다 크다.</div></div>
+
+    <div class="sim" id="sim-spt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>같은 그래프, 두 트리: 총 무게와 거리</h3></div>
+      <div class="sim-view"><canvas id="cv-sp"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>최소 신장 트리</span><span><i style="background:var(--c2)"></i>최단 경로 트리</span><span><i style="background:var(--accent)"></i>차이가 가장 큰 점</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="sp-g"><button data-value="book" class="on">그림 15-1</button><button data-value="ring">고리(그림 15-4)</button><button data-value="rand">무작위</button></div></div>
+        <div class="ctrl"><span>보기</span><div class="seg" id="sp-show"><button data-value="both" class="on">둘 다</button><button data-value="mst">최소 신장 트리</button><button data-value="spt">최단 경로 트리</button></div></div>
+        <div class="ctrl"><span>누르면</span><div class="seg" id="sp-mode"><button data-value="pick" class="on">출발점 고르기</button><button data-value="move">점 옮기기</button><button data-value="add">점 추가·삭제</button><button data-value="edge">간선 잇기·끊기</button><button data-value="weight">가중치</button></div></div>
+        <label class="ctrl"><span>고른 간선의 가중치 <output id="sp-w-out"></output></span><input type="range" id="sp-w" min="1" max="30" value="5"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최소 신장 트리 총 무게</span><span class="v" id="sp-o1">—</span></div>
+        <div class="stat"><span class="k">최단 경로 트리 총 무게</span><span class="v" id="sp-o2">—</span></div>
+        <div class="stat"><span class="k">차이가 가장 큰 점</span><span class="v" id="sp-o3">—</span></div>
+        <div class="stat"><span class="k">그 점까지: 신장 트리 길 / 최단</span><span class="v" id="sp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 출발점을 바꿔 가며 최단 경로 트리가 바뀌는 것을 보자. 최소 신장 트리는 출발점과 상관없다. ② 마우스를 정점에 올리면(또는 손가락으로 누르면) 두 트리를 따라간 거리가 나온다. ③ ‘고리’에서 s–c의 가중치를 10으로 올리면 두 트리가 같아진다. 직접 간선을 더하고 가중치를 바꿔 두 총 무게의 차이를 가장 크게 만들어 보자. 끊어진 정점은 “닿을 수 없음”으로 표시한다.</div>
+    </div>
+  </section>
+
+  <section id="cluster">
+    <h2>가게를 구역으로 나누기</h2>
+    <p>골목지도가 가게들을 배달 구역 k개로 나누려 한다. 같은 구역의 가게는 서로 가깝고, 다른 구역은 멀리 떨어져 있으면 좋겠다. “멀리 떨어짐”을 서로 다른 구역에 속한 두 가게 사이의 가장 가까운 거리, 즉 구역 사이 <span class="term">간격</span><span class="en">(spacing)</span>으로 재기로 하자. 간격을 가장 크게 만드는 k개 구역 나누기는 놀랍게도 최소 신장 트리에서 바로 나온다.</p>
+    <p>방법은 이렇다. 모든 가게 쌍을 직선 거리로 이은 완전 그래프의 최소 신장 트리를 구하고, 그중 가장 긴 간선 k − 1개를 끊는다. 남는 조각 k개가 구역이다. 크루스칼을 돌리다가 조각이 k개 남았을 때 멈추는 것과 같다. 가장 가까운 두 조각부터 합쳐 나가는 이 방법을 <span class="term">단일 연결 클러스터링</span><span class="en">(single-linkage clustering)</span>이라고 한다.</p>
+    <p>왜 간격이 최대일까? 끊은 간선 중 가장 짧은 것의 길이를 d라고 하자. 크루스칼이 아직 고르지 않았으니, 서로 다른 조각 사이의 모든 쌍은 d 이상 떨어져 있다. 그러니 이 나누기의 간격은 정확히 d다. 다른 나누기 C′를 생각하자. C′가 우리 조각 하나를 둘로 가른다면, 그 조각 안의 최소 신장 트리 경로에는 C′의 두 구역을 건너는 간선이 하나 있고 그 길이는 d 이하다(조각 안 간선은 모두 끊은 간선보다 짧거나 같으니까). 그러므로 C′의 간격은 d를 넘지 못한다.</p>
+
+    <div class="sim" id="sim-cluster">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>가장 긴 간선 k − 1개를 끊어 구역 만들기</h3></div>
+      <div class="sim-view"><canvas id="cv-cl"></canvas></div>
+      <div class="legend"><span><i style="background:var(--text-dim)"></i>남긴 트리 간선</span><span><i style="background:var(--accent)"></i>끊은 간선(길이 m)</span><span><i style="background:var(--c1)"></i>구역마다 다른 색</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>구역 수 k <output id="cl-k-out"></output></span><input type="range" id="cl-k" min="1" max="6" value="4"></label>
+        <label class="ctrl"><span>가게 수 <output id="cl-n-out"></output></span><input type="range" id="cl-n" min="8" max="60" value="36"></label>
+        <div class="btn-row"><button class="btn primary" id="cl-go">가게 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">구역 사이 간격</span><span class="v" id="cl-o1">—</span></div>
+        <div class="stat"><span class="k">끊은 간선 길이</span><span class="v" id="cl-o2">—</span></div>
+        <div class="stat"><span class="k">구역 크기</span><span class="v" id="cl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 가상의 동네(가로 2,000 m × 세로 1,400 m)에 가게를 뿌렸다. ① k를 1부터 늘리며 가장 긴 간선부터 끊기는 것을 본다. 간격은 끊은 간선 중 가장 짧은 것의 길이다. ② 가게를 끌어 옮기거나 빈 곳을 눌러 새 가게를 더해 보자(최대 80곳). 두 무리 사이에 가게 하나만 놓아도 다리가 생겨 구역이 크게 바뀐다. 단일 연결의 약점이다. ③ 실제 배달 구역은 구역 크기의 균형, 도로, 강도 따져야 한다. 이 시뮬레이터는 직선 거리만 본다.</div>
+    </div>
+    <p>그 약점 때문에 실무에서는 단일 연결 클러스터링을 그대로 쓰기보다 다른 방법(예: 구역 중심과의 거리를 줄이는 k-평균)과 비교해 본다. 그래도 “가장 가까운 것부터 묶는다”는 생각은 계층적 군집 분석의 출발점이고, 그 계산의 뼈대가 바로 최소 신장 트리다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>신장 트리는 모든 정점을 잇는 사이클 없는 부분 그래프로 간선이 V − 1개다. 최소 신장 트리는 그중 간선 무게의 합이 가장 작은 것이고, 음수 가중치도 문제없다.</li>
+    <li>컷 성질: 어떤 컷이든 건너는 간선 중 가장 가벼운 것은 어떤 최소 신장 트리에 들어 있다. 사이클 성질: 사이클에서 가장 무거운 간선은 빠진다. 증명은 바꿔치기다.</li>
+    <li>크루스칼은 간선을 가벼운 순으로 보며 사이클을 만들지 않는 것만 고른다. 정렬이 비용을 좌우해 O(E log E)다.</li>
+    <li>유니온-파인드는 부모 포인터의 숲이다. 아무렇게나 붙이면 트리가 한 줄이 되어 find가 O(n)이지만, 크기·랭크 기준 합치기는 높이를 log₂ n 이하로 묶는다.</li>
+    <li>경로 압축까지 쓰면 연산 m번이 O(m α(n))이고, α(n)은 현실의 n에서 4 이하다.</li>
+    <li>프림은 트리 하나를 키우며 “트리 대 나머지” 컷을 건너는 가장 가벼운 간선을 우선순위 큐로 고른다. 이진 힙이면 O(E log V), 밀집 그래프에서는 배열로 O(V²)가 낫다.</li>
+    <li>최소 신장 트리는 총 무게를, 최단 경로 트리는 출발점에서의 거리를 최소로 만든다. 둘은 일반적으로 다르다.</li>
+    <li>최소 신장 트리에서 가장 긴 간선 k − 1개를 끊으면 구역 사이 간격이 가장 큰 k개 구역(단일 연결 클러스터링)이 된다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>간선이 A–B(1), B–C(2), A–C(3), C–D(4), B–D(5)인 그래프에 크루스칼을 돌린다. 버리는 간선과 최소 신장 트리의 무게는?</p><div class="opts">
+      <button class="opt">C–D를 버리고 무게 8</button><button class="opt" data-correct>A–C, B–D를 버리고 무게 7</button><button class="opt">B–D만 버리고 무게 10</button><button class="opt">A–C만 버리고 무게 12</button>
+    </div><div class="quiz-exp">A–B(1), B–C(2)를 고르면 A–C(3)는 이미 이어진 A와 C를 다시 이으므로 버린다. C–D(4)로 D가 이어지면 간선이 3개(= V − 1)가 되고, B–D(5)는 사이클을 만들어 버린다. 무게는 1 + 2 + 4 = 7이다.</div></div>
+    <div class="quiz-q"><p>프림을 진행하는 중 트리에 {A, B}가 들어 있다. 트리 밖으로 나가는 간선은 A–C(6), A–D(9), B–C(4), B–E(7)이고, 트리 밖끼리의 간선 C–D(1)도 있다. 다음에 트리에 들어올 정점은?</p><div class="opts">
+      <button class="opt">D (C–D가 1로 가장 가벼우니까)</button><button class="opt">E</button><button class="opt" data-correct>C</button><button class="opt">A–C와 B–C 중 무엇을 고르냐에 따라 다르다</button>
+    </div><div class="quiz-exp">프림은 트리 대 나머지 컷을 건너는 간선만 본다. C–D는 양 끝이 모두 트리 밖이라 아직 후보가 아니다. 건너는 간선 중 가장 가벼운 B–C(4)로 C가 들어온다. C가 들어온 다음에야 C–D(1)가 후보가 되어 바로 뽑힌다.</div></div>
+    <div class="quiz-q"><p>원소 1,024개에 크기 기준 합치기만(경로 압축 없이) 쓴다. 어떤 순서로 union을 하든 find 한 번이 부모를 따라가는 횟수의 최댓값은?</p><div class="opts">
+      <button class="opt" data-correct>10</button><button class="opt">32</button><button class="opt">512</button><button class="opt">1,023</button>
+    </div><div class="quiz-exp">원소의 깊이가 1 늘 때마다 그 원소가 속한 트리 크기가 두 배 이상이 되므로 깊이는 log₂ 1,024 = 10을 넘지 않는다. 토너먼트 순서로 합치면 실제로 10이 나온다. 1,023은 그냥 붙이기로 사슬을 만든 최악이고, 32는 √1,024라서 관계가 없다.</div></div>
+    <div class="quiz-q"><p>다음 크루스칼 코드의 버그는? <code>if find(u) != find(v): parent[u] = v; tree.append((u, v))</code></p><div class="opts">
+      <button class="opt">정렬을 하지 않았다</button><button class="opt">find를 두 번 불러서 느리다</button><button class="opt">tree에 가중치를 넣지 않았다</button><button class="opt" data-correct>u의 루트가 아니라 u 자신의 부모를 바꿔서, u의 원래 집합이 떨어져 나간다</button>
+    </div><div class="quiz-exp">u가 루트가 아니면 parent[u] = v는 u를 원래 트리에서 떼어 내 v 쪽에 붙인다. u의 옛 집합의 다른 원소들은 여전히 옛 루트를 가리키므로, 실제로는 이어진 점들이 다른 집합으로 보이고 사이클이 생기는 간선을 고르게 된다. parent[find(u)] = find(v)처럼 루트끼리 이어야 한다.</div></div>
+    <div class="quiz-q"><p>가중치가 모두 다른 그래프에서 모든 가중치를 제곱했다(가중치는 모두 양수). 최소 신장 트리는?</p><div class="opts">
+      <button class="opt">총 무게가 제곱되지만 간선은 일부 바뀐다</button><button class="opt" data-correct>간선이 그대로다</button><button class="opt">완전히 달라질 수 있다</button><button class="opt">프림으로 구하면 같고 크루스칼로 구하면 다르다</button>
+    </div><div class="quiz-exp">크루스칼은 가중치의 순서만 본다. 양수의 제곱은 순서를 바꾸지 않으므로 같은 간선을 같은 순서로 고른다. 총 무게는 원래 무게의 제곱과 다르다(제곱의 합이다). 순서를 지키는 어떤 변환에도 최소 신장 트리는 그대로다. 최단 경로는 그렇지 않다는 점과 비교해 보자.</div></div>
+    <div class="quiz-q"><p>점 20,000개의 좌표가 주어지고, 모든 점 쌍을 직선 거리로 이은 완전 그래프의 최소 신장 트리가 필요하다. 가장 알맞은 방법은?</p><div class="opts">
+      <button class="opt">모든 간선을 만들어 크루스칼</button><button class="opt">모든 간선을 만들어 이진 힙 프림</button><button class="opt" data-correct>간선을 미리 만들지 않고 거리 배열로 O(V²) 프림</button><button class="opt">출발점 하나에서 다익스트라</button>
+    </div><div class="quiz-exp">간선이 약 2억 개라 저장만 해도 부담이고, 크루스칼은 그 정렬에 O(E log E)가 든다. 배열 프림은 정점마다 “트리까지 가장 가까운 거리”만 두고 매번 좌표로 거리를 계산하므로 메모리 O(V), 시간 O(V²) = 4×10⁸ 정도다. 다익스트라는 최단 경로 트리를 만들 뿐 최소 신장 트리가 아니다.</div></div>
+    <div class="quiz-q"><p>최소 신장 트리에서 가장 긴 간선 2개를 끊어 가게들을 3개 구역으로 나눴다. 끊은 간선의 길이가 900 m와 600 m였다. 이 나누기에 대한 설명으로 옳은 것은?</p><div class="opts">
+      <button class="opt">서로 다른 구역의 두 가게는 모두 900 m 이상 떨어져 있다</button><button class="opt">같은 구역의 두 가게는 모두 600 m 이내다</button><button class="opt">3개 구역으로 나누는 다른 어떤 방법은 간격이 600 m보다 클 수 있다</button><button class="opt" data-correct>서로 다른 구역의 두 가게는 모두 600 m 이상 떨어져 있고, 이 간격이 가능한 최대다</button>
+    </div><div class="quiz-exp">간격은 끊은 간선 중 짧은 쪽인 600 m이고, 단일 연결이 간격을 최대로 만든다는 것이 본문의 논증이다. 900 m는 두 구역 사이에만 해당한다. 같은 구역 안에서도 트리를 따라 여러 번 건너면 두 가게가 600 m보다 멀리 떨어질 수 있다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const NM = (v) => (v < 26 ? String.fromCharCode(65 + v) : "v" + v);
+  const BOOK = () => ({ n: 8, xy: [[0.06, 0.36], [0.3, 0.08], [0.6, 0.06], [0.92, 0.18], [0.1, 0.9], [0.36, 0.56], [0.64, 0.64], [0.93, 0.86]], edges: [[0, 1, 4], [0, 4, 15], [0, 5, 16], [1, 2, 6], [1, 5, 3], [2, 3, 5], [2, 5, 8], [2, 6, 11], [3, 6, 14], [3, 7, 10], [4, 5, 2], [4, 6, 13], [5, 6, 1], [6, 7, 12]] });
+  const RING = () => ({ n: 4, xy: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.85], [0.2, 0.85]], edges: [[0, 1, 2], [1, 2, 2], [2, 3, 2], [3, 0, 3]] });
+  const clone = (g) => ({ n: g.n, xy: g.xy.map((p) => p.slice()), edges: g.edges.map((e) => e.slice()) });
+  const randG = (n, seed, k) => AL.geoGraph(n, seed, { k: k || 3, scale: 20 });
+
+  /* ---------- 장 안의 계산(검사 스크립트가 꺼내 검증한다) ---------- */
+  function kruskalSteps(g) {
+    const ids = AL.range(g.edges.length).sort((p, q) => g.edges[p][2] - g.edges[q][2] || p - q);
+    const parent = AL.range(g.n), size = new Array(g.n).fill(1), taken = [], skipped = [];
+    let finds = 0, weight = 0;
+    const find = (x) => { let r = x; while (parent[r] !== r) { r = parent[r]; finds++; } while (parent[x] !== r) { const nx = parent[x]; parent[x] = r; x = nx; } return r; };
+    const steps = [{ line: 0, cur: -1, parent: parent.slice(), taken: [], skipped: [], weight: 0, finds: 0, ru: -1, rv: -1 }];
+    ids.forEach((id) => {
+      const [u, v, w] = g.edges[id], ru = find(u), rv = find(v), take = ru !== rv;
+      if (take) { let a = ru, b = rv; if (size[a] > size[b]) { a = rv; b = ru; } parent[a] = b; size[b] += size[a]; taken.push(id); weight += w; } else skipped.push(id);
+      steps.push({ line: take ? 3 : 4, cur: id, parent: parent.slice(), taken: taken.slice(), skipped: skipped.slice(), weight, finds, ru, rv });
+    });
+    return { order: ids, steps, weight, taken };
+  }
+  function primSteps(g, s) {
+    const L = AL.adj(g), inT = new Array(g.n).fill(false), chosen = [], steps = [];
+    const q = AL.PQ((x, y) => x[0] - y[0] || x[2] - y[2]);
+    let weight = 0, pops = 0, stale = 0;
+    const snap = (line, cur, v) => steps.push({ line, cur, v, inT: inT.slice(), chosen: chosen.slice(), pq: q.data().slice().sort((x, y) => x[0] - y[0] || x[2] - y[2]), weight, pops, stale, pushes: q.stats.push });
+    const add = (v) => { inT[v] = true; L[v].forEach(({ to, w, id }) => { if (!inT[to]) q.push([w, to, id]); }); };
+    add(s); snap(0, -1, s);
+    while (q.size()) {
+      const [w, v, id] = q.pop(); pops++;
+      if (inT[v]) { stale++; snap(3, id, v); continue; }
+      chosen.push(id); weight += w; add(v); snap(4, id, v);
+    }
+    return { steps, weight, chosen, pops, stale, pushes: q.stats.push };
+  }
+  function ufOps(n, kind, seed) {
+    const ops = [];
+    if (kind === "chain") for (let i = 0; i + 1 < n; i++) ops.push(["u", i, i + 1]);
+    else if (kind === "tour") for (let s = 1; s < n; s *= 2) for (let i = 0; i + s < n; i += 2 * s) ops.push(["u", i, i + s]);
+    else { const r = AL.rng(seed), p = r.shuffle(AL.range(n)); for (let i = 1; i < n; i++) ops.push(["u", p[i], p[r.int(i)]]); }
+    for (let i = 0; i < n; i++) ops.push(["f", i]);
+    return ops;
+  }
+  function ufRun(n, ops, rule, compress, record) {
+    const parent = AL.range(n), size = new Array(n).fill(1), rank = new Array(n).fill(0), cum = [], hist = [];
+    let steps = 0;
+    const find = (x) => { const path = [x]; let r = x; while (parent[r] !== r) { r = parent[r]; steps++; path.push(r); } if (compress) path.forEach((y) => { parent[y] = r; }); return [r, path]; };
+    ops.forEach((op) => {
+      let path, same = false;
+      if (op[0] === "u") {
+        const fa = find(op[1]), fb = find(op[2]); let a = fa[0], b = fb[0]; path = fa[1].concat(fb[1]); same = a === b;
+        if (!same) {
+          if ((rule === "size" && size[a] > size[b]) || (rule === "rank" && rank[a] > rank[b])) { const t = a; a = b; b = t; }
+          parent[a] = b; size[b] += size[a]; if (rule === "rank" && rank[a] === rank[b]) rank[b]++;
+        }
+      } else path = find(op[1])[1];
+      cum.push(steps);
+      if (record) hist.push({ parent: parent.slice(), rank: rank.slice(), path, same });
+    });
+    return { steps, cum, hist, parent };
+  }
+  function ufHeight(parent) {
+    let h = 0;
+    for (let v = 0; v < parent.length; v++) { let d = 0, x = v; while (parent[x] !== x) { x = parent[x]; d++; } if (d > h) h = d; }
+    return h;
+  }
+  function forestLayout(parent) {
+    const n = parent.length, kids = AL.range(n, () => []), roots = [], x = new Array(n).fill(0), depth = new Array(n).fill(0);
+    for (let v = 0; v < n; v++) (parent[v] === v ? roots : kids[parent[v]]).push(v);
+    let next = 0, maxD = 0;
+    const place = (v, d) => {
+      depth[v] = d; if (d > maxD) maxD = d;
+      if (!kids[v].length) { x[v] = next++; return; }
+      kids[v].forEach((c) => place(c, d + 1));
+      x[v] = (x[kids[v][0]] + x[kids[v][kids[v].length - 1]]) / 2;
+    };
+    roots.forEach((r) => { place(r, 0); next += 0.5; });
+    return { x, depth, maxD, maxX: Math.max(1, next - 1.5), roots };
+  }
+  function crossing(g, side) {
+    const cross = AL.range(g.edges.length).filter((id) => !!side[g.edges[id][0]] !== !!side[g.edges[id][1]]);
+    const best = cross.length ? Math.min(...cross.map((id) => g.edges[id][2])) : Infinity;
+    return { cross, lightest: cross.filter((id) => g.edges[id][2] === best), best };
+  }
+  function cutPropertyAll(g) {
+    const mst = new Set(AL.kruskal(g).edges); let cuts = 0, holds = 0;
+    for (let m = 1; m < 1 << (g.n - 1); m++) {
+      const side = AL.range(g.n, (v) => (v === g.n - 1 ? 0 : (m >> v) & 1)), c = crossing(g, side);
+      if (!c.cross.length) continue;
+      cuts++; if (c.lightest.some((id) => mst.has(id))) holds++;
+    }
+    return { cuts, holds };
+  }
+  function nextEdges(g, chosen, mode, start, side) {
+    const uf = AL.UF(g.n), used = new Set(chosen);
+    chosen.forEach((id) => uf.union(g.edges[id][0], g.edges[id][1]));
+    const cand = AL.range(g.edges.length).filter((id) => {
+      const [u, v] = g.edges[id];
+      if (used.has(id)) return false;
+      if (mode === "kruskal") return !uf.same(u, v);
+      if (mode === "prim") return uf.same(u, start) !== uf.same(v, start);
+      return !!side[u] !== !!side[v];
+    });
+    if (!cand.length) return [];
+    const best = Math.min(...cand.map((id) => g.edges[id][2]));
+    return cand.filter((id) => g.edges[id][2] === best);
+  }
+  function judgeEdge(g, chosen, mode, start, side, id) {
+    const nm = (v) => String.fromCharCode(65 + v), en = (e) => nm(g.edges[e][0]) + "–" + nm(g.edges[e][1]) + "(" + g.edges[e][2] + ")";
+    const ok = nextEdges(g, chosen, mode, start, side);
+    if (ok.includes(id)) return { ok: true, msg: "맞다. " + en(id) + (mode === "cut" ? "는 이 컷을 건너는 가장 가벼운 간선이다." : "를 고른다.") };
+    if (chosen.includes(id)) return { ok: false, msg: "이미 고른 간선이다." };
+    const uf = AL.UF(g.n); chosen.forEach((e) => uf.union(g.edges[e][0], g.edges[e][1]));
+    const [u, v] = g.edges[id];
+    if (mode === "kruskal" && uf.same(u, v)) return { ok: false, msg: en(id) + "의 두 끝은 이미 이어져 있어 사이클이 생긴다." };
+    if (mode === "prim" && uf.same(u, start) === uf.same(v, start)) return { ok: false, msg: en(id) + "는 트리에서 밖으로 나가는 간선이 아니다." };
+    if (mode === "cut" && !!side[u] === !!side[v]) return { ok: false, msg: en(id) + "는 양 끝이 같은 편이라 컷을 건너지 않는다." };
+    return { ok: false, msg: ok.length ? "더 가벼운 후보 " + en(ok[0]) + "가 있다." : "더 고를 간선이 없다." };
+  }
+  function sptEdges(g, s) {
+    const d = AL.dijkstra(g, s), ids = [];
+    for (let v = 0; v < g.n; v++) {
+      const p = d.parent[v]; if (v === s || p < 0) continue;
+      const id = g.edges.findIndex(([a, b, w]) => ((a === p && b === v) || (a === v && b === p)) && d.dist[p] + w === d.dist[v]);
+      if (id >= 0) ids.push(id);
+    }
+    return { ids, dist: d.dist };
+  }
+  function treeDist(g, ids, s) {
+    return AL.dijkstra({ n: g.n, edges: ids.map((id) => g.edges[id]) }, s).dist;
+  }
+  function storePoints(n, seed) {
+    const r = AL.rng(seed), m = 3 + r.int(3), C = AL.range(m, () => [0.12 + 0.76 * r(), 0.1 + 0.5 * r()]);
+    return AL.range(n, (i) => { const c = C[i % m]; return [ST.clamp(r.n(c[0], 0.07), 0.02, 0.98), ST.clamp(r.n(c[1], 0.06), 0.02, 0.68)]; });
+  }
+  function mstClusters(pts, k) {
+    const n = pts.length, edges = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) edges.push([i, j, Math.round(Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) * 2000)]);
+    const mst = AL.kruskal({ n, edges }).edges, ids = mst.slice().sort((a, b) => edges[b][2] - edges[a][2] || b - a);
+    const cutN = Math.max(0, Math.min(k, n) - 1), keep = ids.slice(cutN), uf = AL.UF(n), roots = [];
+    keep.forEach((id) => uf.union(edges[id][0], edges[id][1]));
+    const label = AL.range(n, (v) => { const r = uf.find(v); let i = roots.indexOf(r); if (i < 0) { roots.push(r); i = roots.length - 1; } return i; });
+    return { edges, mst, removed: ids.slice(0, cutN), keep, label, spacing: cutN > 0 ? edges[ids[cutN - 1]][2] : null };
+  }
+
+  /* ---------- 그리기 도우미 ---------- */
+  const R = (w) => (w < 480 ? 11 : 14);
+  const mapper = (w, h, pad) => ({ X: (x) => pad + x * (w - 2 * pad), Y: (y) => pad + y * (h - 2 * pad), ix: (px) => ST.clamp((px - pad) / (w - 2 * pad), 0, 1), iy: (py) => ST.clamp((py - pad) / (h - 2 * pad), 0, 1) });
+  const drawGraph = (ctx, w, h, g, o = {}) => {
+    const P = ST.palette(), M = mapper(w, h, o.pad || 24), r = R(w), small = w < 480;
+    const pt = (v) => [M.X(g.xy[v][0]), M.Y(g.xy[v][1])];
+    const styles = g.edges.map((e, id) => (o.edge ? o.edge(id, P) : {}) || {});
+    const order = AL.range(g.edges.length).sort((a, b) => (styles[a].z || 0) - (styles[b].z || 0));
+    order.forEach((id) => {
+      const s = styles[id]; if (s.hide) return;
+      const [a, b] = pt(g.edges[id][0]), [c, d] = pt(g.edges[id][1]);
+      ctx.strokeStyle = s.color || P.faint; ctx.lineWidth = s.width || 1.6; ctx.setLineDash(s.dash || []);
+      ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); ctx.setLineDash([]);
+    });
+    if (o.labels !== false) order.forEach((id) => {
+      const s = styles[id]; if (s.hide) return;
+      const [a, b] = pt(g.edges[id][0]), [c, d] = pt(g.edges[id][1]), txt = String(g.edges[id][2]), fw = small ? 18 : 22;
+      ST.box(ctx, (a + c) / 2 - fw / 2 - (txt.length > 2 ? 4 : 0), (b + d) / 2 - 9, fw + (txt.length > 2 ? 8 : 0), 18, { fill: P.bg, stroke: s.color || P.border, text: txt, size: small ? 10.5 : 11.5, mono: true, bold: !!s.bold, color: s.labelColor || P.text, r: 5 });
+    });
+    for (let v = 0; v < g.n; v++) {
+      const s = (o.node ? o.node(v, P) : {}) || {}, [x, y] = pt(v);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = s.fill || P.surface; ctx.fill();
+      ctx.lineWidth = s.lw || 1.5; ctx.strokeStyle = s.stroke || P.border; ctx.stroke();
+      ST.text(ctx, s.label != null ? s.label : NM(v), x, y + 0.5, { align: "center", size: small ? 11 : 12.5, bold: true, color: s.text || P.text });
+    }
+    return M;
+  };
+  const hitVertex = (M, g, x, y, w) => { let best = null, bd = R(w) + 6; for (let v = 0; v < g.n; v++) { const d = Math.hypot(M.X(g.xy[v][0]) - x, M.Y(g.xy[v][1]) - y); if (d < bd) { bd = d; best = v; } } return best; };
+  const hitEdge = (M, g, x, y) => {
+    let best = null, bd = 10;
+    g.edges.forEach(([u, v], id) => {
+      const ax = M.X(g.xy[u][0]), ay = M.Y(g.xy[u][1]), bx = M.X(g.xy[v][0]), by = M.Y(g.xy[v][1]), dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1;
+      const t = ST.clamp(((x - ax) * dx + (y - ay) * dy) / L2, 0, 1), d = Math.hypot(ax + t * dx - x, ay + t * dy - y);
+      if (d < bd) { bd = d; best = id; }
+    });
+    return best;
+  };
+  // 그래프 고치기: 점 옮기기 · 점 추가·삭제 · 간선 잇기·끊기 · 가중치 (+ 출발점 고르기)
+  const makeEditor = (cvSel, o) => {
+    const st = { mode: "move", pend: -1, sel: -1 };
+    let quiet = false;
+    const wr = ST.range(o.w, (v) => (st.sel >= 0 ? String(v) : "간선을 누르세요"), (v) => { if (quiet || st.sel < 0) return; o.g().edges[st.sel][2] = v; o.edited(); });
+    const syncW = () => { wr.el.disabled = st.sel < 0; quiet = true; if (st.sel >= 0) wr.set(o.g().edges[st.sel][2]); else wr.set(wr()); quiet = false; };
+    const seg = ST.seg(o.seg, (v) => { st.mode = v; st.pend = -1; st.sel = -1; syncW(); o.redraw(); });
+    st.mode = seg(); syncW();
+    const cv = document.querySelector(cvSel), W = () => cv.clientWidth;
+    ST.drag(cv, {
+      hit: (x, y) => (st.mode === "move" && o.M() ? hitVertex(o.M(), o.g(), x, y, W()) : null),
+      move: (v, x, y) => { const M = o.M(); o.g().xy[v] = [M.ix(x), M.iy(y)]; o.redraw(); },
+      end: () => o.moved && o.moved(),
+      empty: (x, y) => {
+        const g = o.g(), M = o.M(); if (!M) return;
+        const v = hitVertex(M, g, x, y, W());
+        if (st.mode === "pick") { if (v != null) o.pick(v); return; }
+        if (st.mode === "add") {
+          if (v != null) {
+            if (g.n <= 2) return;
+            g.edges = g.edges.filter((e) => e[0] !== v && e[1] !== v).map((e) => [e[0] > v ? e[0] - 1 : e[0], e[1] > v ? e[1] - 1 : e[1], e[2]]);
+            g.xy.splice(v, 1); g.n--;
+          } else if (g.n < (o.maxN || 12)) { g.xy.push([M.ix(x), M.iy(y)]); g.n++; } else return;
+          o.edited(); return;
+        }
+        if (st.mode === "edge") {
+          if (v == null) { st.pend = -1; o.redraw(); return; }
+          if (st.pend < 0 || st.pend === v) { st.pend = st.pend === v ? -1 : v; o.redraw(); return; }
+          const a = Math.min(st.pend, v), b = Math.max(st.pend, v), i = g.edges.findIndex((e) => Math.min(e[0], e[1]) === a && Math.max(e[0], e[1]) === b);
+          if (i >= 0) g.edges.splice(i, 1);
+          else { const d = Math.hypot(g.xy[a][0] - g.xy[b][0], g.xy[a][1] - g.xy[b][1]); g.edges.push([a, b, Math.max(1, Math.min(30, Math.round(d * 20)))]); }
+          st.pend = -1; o.edited(); return;
+        }
+        if (st.mode === "weight") { st.sel = hitEdge(M, g, x, y); if (st.sel == null) st.sel = -1; syncW(); o.redraw(); }
+      },
+    });
+    return { st, reset() { st.pend = -1; st.sel = -1; syncW(); } };
+  };
+  const editNode = (ed, v, P) => (ed && ed.st.pend === v ? { stroke: P.accent, lw: 3.5 } : null);
+
+  /* ---------- 컷 성질 ---------- */
+  {
+    let seed = 1, g = BOOK(), side = new Array(8).fill(0), M = null, view = null, mst = new Set(), all = null;
+    const showMst = $("cut-mst");
+    const calc = () => {
+      mst = new Set(AL.kruskal(g).edges);
+      const c = crossing(g, side), e = c.lightest[0];
+      ST.stat("cut-o1", c.cross.length + "<small>개</small>");
+      ST.stat("cut-o2", e != null ? NM(g.edges[e][0]) + "–" + NM(g.edges[e][1]) + " <small>(" + g.edges[e][2] + ")</small>" : "<small>정점을 눌러 컷을 만드세요</small>");
+      ST.stat("cut-o3", e != null ? (c.lightest.some((id) => mst.has(id)) ? "✓ 있다" : "✗ 없다") : "—");
+      ST.stat("cut-o4", all ? all.holds + " / " + all.cuts + "<small> 컷</small>" : "—");
+      if (view) view.redraw();
+    };
+    const load = (v) => { g = v === "rand" ? randG(9, seed + 10) : BOOK(); side = new Array(g.n).fill(0); if (v === "book") [2, 3, 7].forEach((x) => { side[x] = 1; }); all = null; calc(); };
+    const gs = ST.seg("cut-g", load);
+    showMst.addEventListener("change", calc);
+    load("book");
+    view = ST.canvas("#cv-cut", (ctx, w, h) => {
+      const c = crossing(g, side), light = new Set(c.lightest), cr = new Set(c.cross);
+      M = drawGraph(ctx, w, h, g, {
+        edge: (id, P) => light.has(id) ? { color: P.accent, width: 5, bold: true, z: 3 } : cr.has(id) ? { color: P.warn, width: 2.5, dash: [6, 4], z: 2 } : showMst.checked && mst.has(id) ? { color: P.ok, width: 3.5, z: 1 } : { color: P.faint, width: 1.4 },
+        node: (v, P) => ({ fill: side[v] ? P.c2 : P.c1, stroke: side[v] ? P.c2 : P.c1, text: P.onAccent }),
+      });
+      if (showMst.checked) g.edges.forEach((e, id) => { if (mst.has(id) && (light.has(id) || cr.has(id))) { const P = ST.palette(), x = (M.X(g.xy[e[0]][0]) + M.X(g.xy[e[1]][0])) / 2, y = (M.Y(g.xy[e[0]][1]) + M.Y(g.xy[e[1]][1])) / 2; ctx.strokeStyle = P.ok; ctx.lineWidth = 2.5; ctx.strokeRect(x - 15, y - 12, 30, 24); } });
+    }, { aspect: 0.55, minHeight: 260, maxHeight: 400 });
+    ST.drag("#cv-cut", { hit: () => null, move() {}, empty: (x, y) => { const v = M && hitVertex(M, g, x, y, $("cv-cut").clientWidth); if (v == null) return; side[v] = side[v] ? 0 : 1; calc(); } });
+    $("cut-all").onclick = () => { all = cutPropertyAll(g); calc(); };
+    $("cut-go").onclick = () => { seed++; gs.set("rand"); };
+  }
+
+  /* ---------- 크루스칼 ---------- */
+  {
+    let seed = 1, g = BOOK(), res = kruskalSteps(g), M = null, view = null, fview = null, sp = null, ed = null;
+    const lines = [...$("kr-code").querySelectorAll(".ln")];
+    const cur = () => res.steps[sp ? sp.k() : 0];
+    const en = (id) => NM(g.edges[id][0]) + "–" + NM(g.edges[id][1]);
+    const show = (k) => {
+      const s = res.steps[k], end = k === res.steps.length - 1;
+      lines.forEach((l, i) => l.classList.toggle("on", i === (end && k > 0 ? 5 : s.line)));
+      const tk = new Set(s.taken), sk = new Set(s.skipped);
+      $("kr-list").innerHTML = res.order.map((id) => `<div class="cell${id === s.cur ? " hot" : tk.has(id) ? " ok" : sk.has(id) ? " bad" : ""}">${en(id)} ${g.edges[id][2]}</div>`).join("") || '<div class="cell">간선 없음</div>';
+      $("kr-vars").innerHTML = s.cur < 0 ? `<span>간선 <b>${g.edges.length}</b>개를 정렬했다</span><span>정점 <b>${g.n}</b>개</span>` :
+        `<span>(u, v, w) = <b>(${NM(g.edges[s.cur][0])}, ${NM(g.edges[s.cur][1])}, ${g.edges[s.cur][2]})</b></span><span>ru = <b>${NM(s.ru)}</b></span><span>rv = <b>${NM(s.rv)}</b></span><span>${s.line === 3 ? "<b>고른다</b>" : "<b>버린다</b>: 이미 같은 조각"}</span>${end ? `<span>조각 수 <b>${g.n - s.taken.length}</b></span>` : ""}`;
+      ST.stat("kr-o1", s.taken.length + " / " + Math.max(0, g.n - 1));
+      ST.stat("kr-o2", String(s.skipped.length));
+      ST.stat("kr-o3", String(s.weight));
+      ST.stat("kr-o4", s.finds + "<small>번</small>");
+      if (view) view.redraw();
+      if (fview) fview.redraw();
+    };
+    const rebuild = () => { res = kruskalSteps(g); if (sp) sp.reset(); };
+    view = ST.canvas("#cv-kr", (ctx, w, h) => {
+      const s = cur(), tk = new Set(s.taken), sk = new Set(s.skipped);
+      M = drawGraph(ctx, w, h, g, {
+        edge: (id, P) => (ed && ed.st.sel === id ? { color: P.accent2, width: 4, z: 4 } : id === s.cur ? { color: P.accent, width: 5, bold: true, z: 3 } : tk.has(id) ? { color: P.ok, width: 4, z: 2 } : sk.has(id) ? { color: P.bad, width: 1.5, dash: [5, 4], z: 1 } : { color: P.faint, width: 1.4 }),
+        node: (v, P) => editNode(ed, v, P),
+      });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 380 });
+    fview = ST.canvas("#cv-kr-uf", (ctx, w, h) => {
+      const P = ST.palette(), s = cur(), L = forestLayout(s.parent), r = w < 480 ? 9 : 11, pad = 18;
+      const X = (x) => pad + 6 + (x / L.maxX) * (w - 2 * pad - 12), dy = Math.min(34, (h - 2 * pad - 14) / Math.max(1, L.maxD)), Y = (d) => pad + 14 + d * dy;
+      ST.text(ctx, "유니온-파인드 숲 (화살표는 부모)", 8, 10, { size: 11, color: P.dim });
+      for (let v = 0; v < g.n; v++) if (s.parent[v] !== v) ST.arrow(ctx, X(L.x[v]), Y(L.depth[v]) - r, X(L.x[s.parent[v]]), Y(L.depth[s.parent[v]]) + r, { color: P.dim, lw: 1.4, head: 6 });
+      for (let v = 0; v < g.n; v++) {
+        const hot = v === s.ru || v === s.rv, root = s.parent[v] === v;
+        ctx.beginPath(); ctx.arc(X(L.x[v]), Y(L.depth[v]), r, 0, 7); ctx.fillStyle = hot ? P.accent : root ? P.c2 : P.surface; ctx.fill(); ctx.strokeStyle = P.border; ctx.stroke();
+        ST.text(ctx, NM(v), X(L.x[v]), Y(L.depth[v]) + 0.5, { align: "center", size: 11, bold: true, color: hot || root ? P.onAccent : P.text });
+      }
+    }, { height: 150 });
+    ed = makeEditor("#cv-kr", { w: "kr-w", seg: "kr-mode", g: () => g, M: () => M, maxN: 12, edited: rebuild, redraw: () => { view.redraw(); } });
+    sp = ST.stepper("kr-step", { total: () => res.steps.length - 1, onStep: show, speed: 2 });
+    ST.seg("kr-g", (v) => { g = v === "rand" ? randG(8, seed) : BOOK(); if (v === "rand") seed++; ed.reset(); rebuild(); });
+  }
+
+  /* ---------- 유니온-파인드 숲 ---------- */
+  {
+    let seed = 1, ops = [], run = null, view = null, sp = null;
+    const lines = [...$("uf-code").querySelectorAll(".ln")];
+    const n = ST.range("uf-n", (v) => String(v), () => calc());
+    const ord = ST.seg("uf-ord", () => calc()), rule = ST.seg("uf-rule", () => calc());
+    const comp = $("uf-comp");
+    const opName = (op) => (op[0] === "u" ? `union(${op[1]}, ${op[2]})` : `find(${op[1]})`);
+    const show = (k) => {
+      const N = n(), h = k ? run.hist[k - 1] : { parent: AL.range(N), path: [], same: false }, op = k ? ops[k - 1] : null;
+      const on = !op ? -1 : op[0] === "f" ? (comp.checked ? 2 : 1) : h.same ? 5 : 7;
+      lines.forEach((l, i) => l.classList.toggle("on", i === on));
+      const st = k ? run.cum[k - 1] - (k > 1 ? run.cum[k - 2] : 0) : 0;
+      $("uf-vars").innerHTML = op ? `<span>연산 <b>${k}</b> / ${ops.length}</span><span>${opName(op)}</span><span>이번 단계 수 <b>${st}</b></span><span>집합 수 <b>${h.parent.filter((p, v) => p === v).length}</b></span>` : `<span>원소 ${N}개가 각자 집합</span><span>union ${N - 1}번 → find ${N}번</span>`;
+      ST.stat("uf-o1", op ? opName(op) : "—");
+      ST.stat("uf-o2", String(ufHeight(h.parent)));
+      ST.stat("uf-o3", (k ? run.cum[k - 1] : 0) + "<small>번</small>");
+      if (view) view.redraw();
+    };
+    const calc = () => { ops = ufOps(n(), ord(), seed); run = ufRun(n(), ops, rule(), comp.checked, true); if (sp) sp.reset(); };
+    comp.addEventListener("change", calc);
+    calc();
+    view = ST.canvas("#cv-uf", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, N = n(), st = k ? run.hist[k - 1] : { parent: AL.range(N), path: [] }, L = forestLayout(st.parent), on = new Set(st.path);
+      const r = w < 480 ? 9 : 12, pad = 20, X = (x) => pad + (x / L.maxX) * (w - 2 * pad), dy = Math.min(46, (h - 2 * pad) / Math.max(1, L.maxD)), Y = (d) => pad + d * dy;
+      for (let v = 0; v < N; v++) if (st.parent[v] !== v) ST.arrow(ctx, X(L.x[v]), Y(L.depth[v]) - r, X(L.x[st.parent[v]]), Y(L.depth[st.parent[v]]) + r, { color: on.has(v) ? P.accent : P.dim, lw: on.has(v) ? 2.2 : 1.3, head: 6 });
+      for (let v = 0; v < N; v++) {
+        const root = st.parent[v] === v, hot = on.has(v);
+        ctx.beginPath(); ctx.arc(X(L.x[v]), Y(L.depth[v]), r, 0, 7); ctx.fillStyle = hot ? P.accent : root ? P.c2 : P.surface; ctx.fill(); ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke();
+        ST.text(ctx, String(v), X(L.x[v]), Y(L.depth[v]) + 0.5, { align: "center", size: w < 480 ? 9.5 : 11, bold: true, color: hot || root ? P.onAccent : P.text });
+      }
+    }, { aspect: 0.62, minHeight: 260, maxHeight: 420 });
+    sp = ST.stepper("uf-step", { total: () => ops.length, onStep: show, speed: 3 });
+    $("uf-go").onclick = () => { seed++; ord.set("rand"); };
+  }
+
+  /* ---------- n을 키우며 find 비용 ---------- */
+  {
+    let data = null, view = null;
+    const NS = AL.range(13, (i) => Math.pow(2, i + 4));
+    const CFG = [["naive", false, "c1"], ["naive", true, "c2"], ["size", false, "c3"], ["size", true, "c4"]];
+    const ord = ST.seg("ufc-ord", () => calc()), fo = ST.seg("ufc-find", () => calc());
+    const deepest = (parent) => {
+      const D = new Array(parent.length).fill(-1); let best = 0;
+      for (let v = 0; v < parent.length; v++) { const st = []; let x = v; while (D[x] < 0 && parent[x] !== x) { st.push(x); x = parent[x]; } if (D[x] < 0) D[x] = 0; let d = D[x]; while (st.length) D[st.pop()] = ++d; if (D[v] > D[best]) best = v; }
+      return best;
+    };
+    const calc = () => {
+      data = CFG.map(([rl, cp]) => NS.filter((N) => !(rl === "naive" && !cp && N > 4096)).map((N) => {
+        let ops = ufOps(N, ord(), 7);
+        if (fo() === "deep") {
+          const un = ops.slice(0, N - 1), far = deepest(ufRun(N, un, rl, cp, false).parent);
+          ops = un.concat(AL.range(N, () => ["f", far]));
+        }
+        return [N, ufRun(N, ops, rl, cp, false).steps / ops.length];
+      }));
+      const at = (i, N) => { const p = data[i].find((d) => d[0] === N); return p ? ST.num(p[1], 2) + "<small>단계/연산</small>" : "—"; };
+      ST.stat("ufc-o1", at(0, 4096)); ST.stat("ufc-o2", at(1, 65536)); ST.stat("ufc-o3", at(2, 65536)); ST.stat("ufc-o4", at(3, 65536));
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-ufc", (ctx, w, h) => {
+      const P = ST.palette(), top = Math.max(10, ...data.map((s) => Math.max(...s.map((d) => d[1]))));
+      ST.chart(ctx, null, {
+        x: [16, 65536], y: [0.1, Math.pow(10, Math.ceil(Math.log10(top)))], logX: true, logY: true, xLabel: "원소 수 n (로그 눈금)", yLabel: "연산당 단계 (로그)",
+        xTicks: [16, 256, 4096, 65536], xFmt: (v) => ST.num(v, 0),
+        series: CFG.map((c, i) => ({ data: data[i], color: P[c[2]], width: 2.5 })).concat([{ data: NS.map((N) => [N, Math.log2(N)]), color: P.faint, dash: [5, 4], width: 1.5 }]),
+        points: [].concat(...CFG.map((c, i) => data[i].map((d) => ({ x: d[0], y: d[1], color: P[c[2]], r: 2.5 })))),
+      });
+    }, { aspect: 0.5, minHeight: 260, maxHeight: 360 });
+  }
+
+  /* ---------- 프림 ---------- */
+  {
+    let seed = 3, g = BOOK(), s0 = 0, res = primSteps(g, 0), M = null, view = null, sp = null;
+    const lines = [...$("pr-code").querySelectorAll(".ln")];
+    const en = (id) => NM(g.edges[id][0]) + "–" + NM(g.edges[id][1]);
+    const show = (k) => {
+      const s = res.steps[k], end = k === res.steps.length - 1;
+      lines.forEach((l, i) => l.classList.toggle("on", end && k > 0 ? i === 6 : i === s.line || (s.line === 4 && i === 5)));
+      $("pr-pq").innerHTML = s.pq.length ? s.pq.map(([w, v, id]) => `<div class="cell${s.inT[v] ? " warn" : ""}">${w} → ${NM(v)}<span class="addr">${en(id)}</span></div>`).join("") : '<span class="empty">큐가 비었다</span>';
+      $("pr-vars").innerHTML = s.cur < 0 ? `<span>시작점 s = <b>${NM(s0)}</b></span><span>큐 크기 <b>${s.pq.length}</b></span>` :
+        `<span>꺼냄 (w, v) = <b>(${g.edges[s.cur][2]}, ${NM(s.v)})</b></span><span>${s.line === 3 ? "<b>낡은 항목</b>: " + NM(s.v) + "는 이미 트리에" : "<b>" + NM(s.v) + "</b>를 트리에"}</span><span>트리 정점 <b>${s.inT.filter(Boolean).length}</b> / ${g.n}</span><span>큐 크기 <b>${s.pq.length}</b></span>`;
+      ST.stat("pr-o1", String(s.weight));
+      ST.stat("pr-o2", s.pushes + "<small>번</small>");
+      ST.stat("pr-o3", s.pops + "<small>번</small> (" + s.stale + ")");
+      const kw = AL.kruskal(g);
+      ST.stat("pr-o4", end ? (kw.forest ? "<small>끊어진 그래프</small>" : res.weight === kw.weight ? "✓ " + kw.weight : "✗") : "<small>끝까지 돌리면</small>");
+      if (view) view.redraw();
+    };
+    const rebuild = () => { res = primSteps(g, s0); if (sp) sp.reset(); };
+    view = ST.canvas("#cv-pr", (ctx, w, h) => {
+      const s = res.steps[sp ? sp.k() : 0], ch = new Set(s.chosen), inq = new Set(s.pq.map((p) => p[2]));
+      M = drawGraph(ctx, w, h, g, {
+        labels: g.edges.length <= 30,
+        edge: (id, P) => (id === s.cur ? { color: P.accent, width: 5, bold: true, z: 3 } : ch.has(id) ? { color: P.ok, width: 4, z: 2 } : inq.has(id) ? { color: P.c2, width: 2.2, dash: [6, 4], z: 1 } : { color: P.faint, width: 1.2 }),
+        node: (v, P) => (s.inT[v] ? { fill: P.ok, stroke: v === s0 ? P.text : P.ok, lw: v === s0 ? 3 : 1.5, text: P.onAccent } : v === s0 ? { stroke: P.text, lw: 3 } : null),
+      });
+    }, { aspect: 0.62, minHeight: 250, maxHeight: 400 });
+    sp = ST.stepper("pr-step", { total: () => res.steps.length - 1, onStep: show, speed: 2 });
+    ST.drag("#cv-pr", { hit: () => null, move() {}, empty: (x, y) => { const v = M && hitVertex(M, g, x, y, $("cv-pr").clientWidth); if (v == null) return; s0 = v; rebuild(); } });
+    const load = (v) => { g = v === "rand" ? randG(12, seed) : v === "dense" ? randG(10, seed, 7) : BOOK(); s0 = 0; rebuild(); };
+    const gs = ST.seg("pr-g", load);
+    $("pr-go").onclick = () => { seed++; load(gs() === "book" ? (gs.set("rand"), "rand") : gs()); };
+  }
+
+  /* ---------- 직접 해보기: 최소 신장 트리 만들기 ---------- */
+  {
+    let seed = 0, g = BOOK(), chosen = [], side = [], hint = [], M = null, view = null, right = 0, tries = 0, cutSeed = 1;
+    const mode = ST.seg("bd-mode", () => { chosen = []; hint = []; newCut(); msg("간선을 눌러 고른다.", ""); update(); });
+    const msg = (t, cls) => { const el = $("bd-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const newCut = () => { const r = AL.rng(cutSeed++); do { side = AL.range(g.n, () => r.int(2)); } while (side.every((x) => x === side[0])); };
+    const done = () => mode() !== "cut" && !nextEdges(g, chosen, mode(), 0, side).length;
+    const update = () => {
+      const mw = AL.kruskal(g).weight, w = AL.sum(chosen.map((id) => g.edges[id][2]));
+      ST.stat("bd-o1", right + " / " + tries);
+      ST.stat("bd-o2", mode() === "cut" ? "<small>컷 문제</small>" : chosen.length + " / " + (g.n - 1));
+      ST.stat("bd-o3", mode() === "cut" ? "—" : String(w));
+      ST.stat("bd-o4", mode() === "cut" ? "—" : done() ? (w === mw ? "✓ " + mw : String(mw)) : "<small>완성하면 공개</small>");
+      if (view) view.redraw();
+    };
+    newCut();
+    view = ST.canvas("#cv-bd", (ctx, w, h) => {
+      const ch = new Set(chosen), hs = new Set(hint), uf = AL.UF(g.n); chosen.forEach((id) => uf.union(g.edges[id][0], g.edges[id][1]));
+      M = drawGraph(ctx, w, h, g, {
+        edge: (id, P) => (hs.has(id) ? { color: P.accent, width: 5, z: 3, bold: true } : ch.has(id) ? { color: P.ok, width: 4.5, z: 2 } : { color: P.dim, width: 1.6 }),
+        node: (v, P) => (mode() === "cut" ? { fill: side[v] ? P.c2 : P.c1, stroke: side[v] ? P.c2 : P.c1, text: P.onAccent } : mode() === "prim" && uf.same(v, 0) ? { fill: P.c1, stroke: P.c1, text: P.onAccent } : null),
+      });
+    }, { aspect: 0.6, minHeight: 260, maxHeight: 400 });
+    update();
+    ST.drag("#cv-bd", { hit: () => null, move() {}, empty: (x, y) => {
+      if (!M) return;
+      const id = hitEdge(M, g, x, y); if (id == null) return;
+      if (done()) { msg("트리가 완성됐다. ‘새 문제’를 누르자.", ""); return; }
+      tries++; hint = [];
+      const j = judgeEdge(g, chosen, mode(), 0, side, id);
+      if (j.ok) {
+        right++;
+        if (mode() === "cut") { newCut(); msg(j.msg + " 새 컷이 나왔다.", "ok"); }
+        else { chosen.push(id); msg(done() ? j.msg + " 트리 완성! 무게 " + AL.sum(chosen.map((e) => g.edges[e][2])) + "." : j.msg, "ok"); }
+      } else msg(j.msg, "bad");
+      update();
+    } });
+    $("bd-hint").onclick = () => { hint = nextEdges(g, chosen, mode(), 0, side).slice(0, 1); msg(hint.length ? "강조한 간선이 정답 중 하나다." : "더 고를 간선이 없다.", ""); update(); };
+    $("bd-undo").onclick = () => { chosen.pop(); hint = []; msg("하나 되돌렸다.", ""); update(); };
+    $("bd-new").onclick = () => { seed++; g = randG(9, 100 + seed); chosen = []; hint = []; newCut(); msg("새 그래프다. 간선을 눌러 고른다.", ""); update(); };
+  }
+
+  /* ---------- MST vs 최단 경로 트리 ---------- */
+  {
+    let seed = 5, g = BOOK(), s0 = 0, M = null, view = null, ed = null, info = null;
+    const show = ST.seg("sp-show", () => view && view.redraw());
+    const calc = () => {
+      if (s0 >= g.n) s0 = 0;
+      const mst = AL.kruskal(g), spt = sptEdges(g, s0), dm = treeDist(g, mst.edges, s0);
+      let far = -1, gap = 0;
+      for (let v = 0; v < g.n; v++) if (isFinite(spt.dist[v]) && dm[v] - spt.dist[v] > gap) { gap = dm[v] - spt.dist[v]; far = v; }
+      info = { mst: new Set(mst.edges), spt: new Set(spt.ids), dist: spt.dist, dm, far, mw: mst.weight, sw: AL.sum(spt.ids.map((id) => g.edges[id][2])) };
+      ST.stat("sp-o1", String(info.mw) + (mst.forest ? "<small> (숲)</small>" : ""));
+      ST.stat("sp-o2", String(info.sw));
+      ST.stat("sp-o3", far >= 0 ? NM(s0) + " → " + NM(far) : "<small>차이 없음</small>");
+      ST.stat("sp-o4", far >= 0 ? dm[far] + " / " + spt.dist[far] : "—");
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-sp", (ctx, w, h) => {
+      if (!info) return;
+      const sh = show();
+      M = drawGraph(ctx, w, h, g, {
+        edge: (id, P) => {
+          if (ed && ed.st.sel === id) return { color: P.accent2, width: 4, z: 4 };
+          const a = sh !== "spt" && info.mst.has(id), b = sh !== "mst" && info.spt.has(id);
+          return a && b ? { color: P.text, width: 4, z: 3 } : a ? { color: P.c1, width: 4, z: 2 } : b ? { color: P.c2, width: 4, dash: [8, 4], z: 2 } : { color: P.faint, width: 1.3 };
+        },
+        node: (v, P) => editNode(ed, v, P) || (v === s0 ? { fill: P.text, stroke: P.text, text: P.bg } : v === info.far ? { fill: P.accent, stroke: P.accent, text: P.onAccent } : null),
+      });
+      if (sh === "both") ST.text(ctx, "검은 선: 두 트리에 모두 있는 간선", 8, h - 10, { size: 11, color: ST.palette().dim });
+    }, { aspect: 0.6, minHeight: 260, maxHeight: 400 });
+    ed = makeEditor("#cv-sp", { w: "sp-w", seg: "sp-mode", g: () => g, M: () => M, maxN: 12, edited: calc, redraw: () => view.redraw(), pick: (v) => { s0 = v; calc(); } });
+    ST.tip("#cv-sp", (x, y) => {
+      const v = M && hitVertex(M, g, x, y, $("cv-sp").clientWidth); if (v == null || !info) return null;
+      const f = (d) => (isFinite(d) ? String(d) : "닿을 수 없음");
+      return `<b>${NM(s0)} → ${NM(v)}</b><br>최소 신장 트리 길: ${f(info.dm[v])}<br>최단 거리: ${f(info.dist[v])}`;
+    });
+    ST.seg("sp-g", (v) => { g = v === "ring" ? RING() : v === "rand" ? randG(10, seed++) : BOOK(); s0 = 0; ed.reset(); calc(); });
+    calc();
+  }
+
+  /* ---------- 클러스터링 ---------- */
+  {
+    let seed = 2, pts = storePoints(36, 2), res = null, view = null, S = null;
+    const k = ST.range("cl-k", (v) => String(v), () => calc());
+    const n = ST.range("cl-n", (v) => v + "곳", (v) => { pts = storePoints(v, seed); calc(); });
+    const calc = () => {
+      res = mstClusters(pts, k());
+      const sizes = AL.range(Math.min(k(), pts.length), (i) => res.label.filter((l) => l === i).length);
+      ST.stat("cl-o1", res.spacing != null ? ST.num(res.spacing, 0) + "<small> m</small>" : "<small>구역 하나</small>");
+      ST.stat("cl-o2", res.removed.length ? res.removed.map((id) => ST.num(res.edges[id][2], 0)).join(", ") + "<small> m</small>" : "—");
+      ST.stat("cl-o3", sizes.join(" · "));
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-cl", (ctx, w, h) => {
+      const P = ST.palette(), pad = 18, sc = Math.min(w - 2 * pad, (h - 2 * pad) / 0.7), ox = (w - sc) / 2, oy = (h - 0.7 * sc) / 2, cols = [P.c1, P.c2, P.c3, P.c4, P.c5, P.accent2];
+      S = { X: (x) => ox + x * sc, Y: (y) => oy + y * sc, ix: (px) => ST.clamp((px - ox) / sc, 0, 1), iy: (py) => ST.clamp((py - oy) / sc, 0, 0.7) };
+      ctx.strokeStyle = P.border; ctx.strokeRect(ox, oy, sc, 0.7 * sc);
+      const seg = (id) => { const [a, b] = res.edges[id]; ctx.beginPath(); ctx.moveTo(S.X(pts[a][0]), S.Y(pts[a][1])); ctx.lineTo(S.X(pts[b][0]), S.Y(pts[b][1])); ctx.stroke(); };
+      ctx.strokeStyle = P.dim; ctx.lineWidth = 1.6; res.keep.forEach(seg);
+      ctx.strokeStyle = P.accent; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]); res.removed.forEach(seg); ctx.setLineDash([]);
+      res.removed.forEach((id) => { const [a, b, d] = res.edges[id]; ST.box(ctx, (S.X(pts[a][0]) + S.X(pts[b][0])) / 2 - 24, (S.Y(pts[a][1]) + S.Y(pts[b][1])) / 2 - 9, 48, 18, { fill: P.bg, stroke: P.accent, text: d + " m", size: 10.5, mono: true, r: 5 }); });
+      pts.forEach((p, i) => { ctx.beginPath(); ctx.arc(S.X(p[0]), S.Y(p[1]), w < 480 ? 5 : 6.5, 0, 7); ctx.fillStyle = cols[res.label[i] % cols.length]; ctx.fill(); ctx.strokeStyle = P.bg; ctx.lineWidth = 1.5; ctx.stroke(); });
+      ST.text(ctx, "2,000 m", ox + sc - 4, oy + 0.7 * sc - 10, { align: "right", size: 10.5, color: P.dim });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 420 });
+    ST.drag("#cv-cl", {
+      hit: (x, y) => { if (!S) return null; let best = null, bd = 12; pts.forEach((p, i) => { const d = Math.hypot(S.X(p[0]) - x, S.Y(p[1]) - y); if (d < bd) { bd = d; best = i; } }); return best; },
+      move: (i, x, y) => { pts[i] = [S.ix(x), S.iy(y)]; calc(); },
+      empty: (x, y) => { if (!S || pts.length >= 80) return; pts.push([S.ix(x), S.iy(y)]); calc(); },
+    });
+    $("cl-go").onclick = () => { seed++; pts = storePoints(n(), seed); calc(); };
+  }
+})();
+</script>
+</body>
+</html>

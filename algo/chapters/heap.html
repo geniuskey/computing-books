@@ -1,0 +1,1175 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>힙과 우선순위 큐 · AlgoBook</title>
+<meta name="description" content="우선순위 큐와 이진 힙을 배열과 트리로 함께 보며 올리기·내리기를 한 단계씩 돌려 보고, O(n) 힙 만들기, 상위 k개, k개 목록 병합, 두 힙 중앙값, 이벤트 시뮬레이션, d-진 힙까지 직접 실험한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .sf-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .sf-row .btn { min-width: 44px; }
+  #ev-pq { font-family: var(--mono); font-size: 13px; line-height: 1.7; }
+  #ev-pq span { display: inline-block; margin: 0 10px 2px 0; padding: 0 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+  #ev-pq span.top { border-color: var(--c2); color: var(--text); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="heap">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 10</div>
+    <h1>힙과 우선순위 큐</h1>
+    <p class="lead">저녁 7시, 골목지도(1장의 가상 서비스)의 배차 서버에는 기사를 기다리는 주문이 수천 건 쌓여 있다. 기사 한 명이 배달을 마칠 때마다 서버는 그중 마감이 가장 급한 주문 하나를 골라 줘야 하고, 그 사이에도 새 주문이 계속 들어온다. 매번 전부 정렬하기에는 너무 자주 묻고, 매번 전부 훑기에는 주문이 너무 많다. 필요한 것은 “지금 가장 급한 것”만 빨리 알려 주는 자료구조다. 이 장에서는 배열 하나로 그 일을 해내는 이진 힙을 만들고, 상위 k개 고르기부터 사건 시뮬레이션까지 힙이 쓰이는 곳을 돌려 본다.</p>
+    <ul class="objectives">
+      <li>우선순위 큐의 연산을 말하고, 정렬된 배열·정렬 안 된 배열·힙의 비용을 비교한다.</li>
+      <li>완전 이진 트리를 배열에 담는 부모·자식 번호 공식을 쓰고, 힙 성질을 확인한다.</li>
+      <li>올리기와 내리기를 손으로 한 단계씩 수행하고, 왜 O(log n)인지 설명한다.</li>
+      <li>아래에서부터 힙을 만드는 방법이 O(n)인 이유를 높이별 노드 수로 보인다.</li>
+      <li>상위 k개, k개 목록 병합, 중앙값 유지, 이벤트 시뮬레이션을 힙으로 구현한다.</li>
+      <li>d-진 힙의 d가 올리기와 내리기의 비용을 어떻게 맞바꾸는지 안다.</li>
+    </ul>
+  </header>
+
+  <section id="pq">
+    <h2>가장 급한 것부터: 우선순위 큐</h2>
+    <p>배차 서버가 하는 일을 연산으로 적어 보자. 새 주문이 오면 마감 시각과 함께 넣는다. 기사가 비면 마감이 가장 이른 주문을 꺼낸다. 가끔은 꺼내지 않고 가장 급한 주문이 무엇인지만 본다. 이 세 연산을 제공하는 추상 자료형을 <span class="term">우선순위 큐</span><span class="en">(priority queue)</span>라고 한다. 원소마다 <b>키</b>(우선순위)가 있고, 꺼낼 때는 들어온 순서가 아니라 키가 가장 작은(또는 가장 큰) 것이 나온다. 이름에 ‘큐’가 들어 있지만 먼저 넣은 것이 먼저 나오는 8장의 <a href="linear.html">큐</a>와는 다르다.</p>
+    <p>우선순위 큐는 “무엇을 하는가”를 정한 약속일 뿐이고, 어떻게 만들지는 따로 정한다. 쉽게 떠오르는 두 가지 구현은 한쪽 연산이 비싸다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>구현</th><th>넣기</th><th>최솟값 보기</th><th>최솟값 꺼내기</th></tr></thead>
+      <tbody>
+        <tr><td>정렬 안 된 배열(끝에 붙이기)</td><td>O(1)</td><td>O(n)</td><td>O(n)</td></tr>
+        <tr><td>정렬된 배열(큰 것부터 두고 끝에서 꺼내기)</td><td>O(n)</td><td>O(1)</td><td>O(1)</td></tr>
+        <tr><td>이진 힙(이 장)</td><td>O(log n)</td><td>O(1)</td><td>O(log n)</td></tr>
+        <tr><td>균형 탐색 트리(<a href="tree.html">11장</a>)</td><td>O(log n)</td><td>O(log n)</td><td>O(log n)</td></tr>
+      </tbody>
+    </table></div>
+    <p>정렬된 배열은 꺼내기가 공짜지만 넣을 때 자리를 찾아 뒤의 원소를 한 칸씩 밀어야 하므로 평균 n/2개를 옮긴다. 정렬 안 된 배열은 그 반대다. 넣기와 꺼내기가 비슷하게 자주 일어나면 어느 쪽이든 연산마다 Θ(n)을 낸다. 힙은 두 연산을 모두 O(log n)으로 낮춘다. 대기 주문이 5,000건이면 log₂ 5,000 ≈ 12.3이므로, 연산 하나에 수천 번 옮기는 대신 열두어 번 비교하고 끝난다(로그의 밑은 따로 말이 없으면 2다).</p>
+    <p>균형 탐색 트리도 같은 일을 하지만, 힙은 모든 원소의 순서를 유지하지 않고 “가장 작은 것”만 맨 위에 둔다. 덜 약속하는 만큼 더 단순하고 빠르다. 그 대신 힙은 임의의 값을 찾거나 순서대로 훑는 일은 잘하지 못한다. 이 차이는 장 끝의 판단 순서에서 다시 정리한다.</p>
+    <div class="callout"><strong>최소냐 최대냐</strong><p>키가 가장 작은 것을 꺼내는 <span class="term">최소 힙</span><span class="en">(min-heap)</span>과 가장 큰 것을 꺼내는 <span class="term">최대 힙</span><span class="en">(max-heap)</span>은 비교의 방향만 다르다. 이 장은 마감 시각처럼 “작을수록 급한” 키를 쓰므로 최소 힙을 기본으로 한다. 파이썬 <code>heapq</code>의 기본 함수와 자바의 <code>PriorityQueue</code>는 최소 힙이고, C++의 <code>std::priority_queue</code>는 기본이 최대 힙이다.</p></div>
+  </section>
+
+  <section id="shape">
+    <h2>완전 이진 트리를 배열에 담기</h2>
+    <p>힙은 두 가지 규칙을 지키는 이진 트리다. 첫째는 모양이다. <span class="term">완전 이진 트리</span><span class="en">(complete binary tree)</span>, 즉 마지막 층을 뺀 모든 층이 꽉 차 있고 마지막 층은 왼쪽부터 빈틈없이 채운 트리여야 한다. 둘째는 값이다. 최소 힙에서는 모든 노드의 키가 그 자식의 키보다 작거나 같아야 한다. 이것을 <span class="term">힙 성질</span><span class="en">(heap property)</span>이라고 한다. 두 규칙을 지키는 트리를 <span class="term">이진 힙</span><span class="en">(binary heap)</span>이라고 부른다.</p>
+    <p>힙 성질에서 바로 나오는 결론이 있다. 부모 ≤ 자식이 모든 간선에서 성립하므로 루트에서 아래로 내려가는 어떤 경로에서도 키는 줄지 않는다. 따라서 <b>루트가 전체의 최솟값</b>이다. 반면 형제끼리, 또는 서로 다른 가지에 있는 노드끼리는 아무 약속이 없다. 힙은 정렬된 상태가 아니다. 11장의 <a href="tree.html">이진 탐색 트리</a>가 “왼쪽 < 노드 < 오른쪽”을 지키는 것과 혼동하지 않도록 하자.</p>
+    <p>모양 규칙이 주는 선물은 <b>포인터가 필요 없다</b>는 것이다. 완전 이진 트리의 노드를 위층부터, 같은 층에서는 왼쪽부터 번호를 매겨 배열에 차례로 넣으면 빈칸이 생기지 않는다. 그러면 부모와 자식의 위치를 계산으로 찾을 수 있다.</p>
+    <div class="formula">\[ \text{부모}(i) = \left\lfloor \frac{i-1}{2} \right\rfloor, \qquad \text{왼쪽}(i) = 2i+1, \qquad \text{오른쪽}(i) = 2i+2 \]<div class="where">칸 번호 i는 0부터 센다. 1부터 세면 부모 ⌊i/2⌋, 자식 2i와 2i + 1이 된다. 자식 번호가 n 이상이면 그 자식은 없다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 345" style="min-width:600px" role="img" aria-label="최소 힙 10개를 트리와 배열로 나란히 그리고, 칸 4의 부모와 자식 위치를 표시한 그림">
+<text x="10" y="24" class="t-dim">트리로 보면</text><g class="s-line"><path d="M383.7 50.9L236.3 95.1"/><path d="M416.3 50.9L563.7 95.1"/><path d="M205.4 108.7L144.6 145.3"/><path d="M234.6 108.7L295.4 145.3"/><path d="M565.4 108.7L504.6 145.3"/><path d="M594.6 108.7L655.4 145.3"/><path d="M119.1 167.1L95.9 194.9"/><path d="M140.9 167.1L164.1 194.9"/><path d="M299.1 167.1L275.9 194.9"/></g><circle cx="400" cy="46" r="17" class="f-surface"/><text x="400" y="51" class="t" text-anchor="middle">2</text><circle cx="220" cy="100" r="17" class="f-acc2-soft"/><text x="220" y="105" class="t" text-anchor="middle">5</text><circle cx="580" cy="100" r="17" class="f-surface"/><text x="580" y="105" class="t" text-anchor="middle">3</text><circle cx="130" cy="154" r="17" class="f-surface"/><text x="130" y="159" class="t" text-anchor="middle">9</text><circle cx="310" cy="154" r="17" class="f-acc-soft"/><text x="310" y="159" class="t" text-anchor="middle">6</text><circle cx="490" cy="154" r="17" class="f-surface"/><text x="490" y="159" class="t" text-anchor="middle">8</text><circle cx="670" cy="154" r="17" class="f-surface"/><text x="670" y="159" class="t" text-anchor="middle">4</text><circle cx="85" cy="208" r="17" class="f-surface"/><text x="85" y="213" class="t" text-anchor="middle">12</text><circle cx="175" cy="208" r="17" class="f-surface"/><text x="175" y="213" class="t" text-anchor="middle">10</text><circle cx="265" cy="208" r="17" class="f-acc2-soft"/><text x="265" y="213" class="t" text-anchor="middle">7</text><text x="421" y="33" class="t-mono">0</text><text x="241" y="87" class="t-mono">1</text><text x="601" y="87" class="t-mono">2</text><text x="151" y="141" class="t-mono">3</text><text x="331" y="141" class="t-mono">4</text><text x="511" y="141" class="t-mono">5</text><text x="691" y="141" class="t-mono">6</text><text x="106" y="195" class="t-mono">7</text><text x="196" y="195" class="t-mono">8</text><text x="286" y="195" class="t-mono">9</text>
+<text x="10" y="244" class="t-dim">배열로 보면</text><rect x="120" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="146" y="275" class="t" text-anchor="middle">2</text><text x="146" y="302" class="t-mono" text-anchor="middle">0</text><rect x="176" y="254" width="52" height="32" rx="6" class="f-acc2-soft"/><text x="202" y="275" class="t" text-anchor="middle">5</text><text x="202" y="302" class="t-mono" text-anchor="middle">1</text><rect x="232" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="258" y="275" class="t" text-anchor="middle">3</text><text x="258" y="302" class="t-mono" text-anchor="middle">2</text><rect x="288" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="314" y="275" class="t" text-anchor="middle">9</text><text x="314" y="302" class="t-mono" text-anchor="middle">3</text><rect x="344" y="254" width="52" height="32" rx="6" class="f-acc-soft"/><text x="370" y="275" class="t" text-anchor="middle">6</text><text x="370" y="302" class="t-mono" text-anchor="middle">4</text><rect x="400" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="426" y="275" class="t" text-anchor="middle">8</text><text x="426" y="302" class="t-mono" text-anchor="middle">5</text><rect x="456" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="482" y="275" class="t" text-anchor="middle">4</text><text x="482" y="302" class="t-mono" text-anchor="middle">6</text><rect x="512" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="538" y="275" class="t" text-anchor="middle">12</text><text x="538" y="302" class="t-mono" text-anchor="middle">7</text><rect x="568" y="254" width="52" height="32" rx="6" class="f-surface"/><text x="594" y="275" class="t" text-anchor="middle">10</text><text x="594" y="302" class="t-mono" text-anchor="middle">8</text><rect x="624" y="254" width="52" height="32" rx="6" class="f-acc2-soft"/><text x="650" y="275" class="t" text-anchor="middle">7</text><text x="650" y="302" class="t-mono" text-anchor="middle">9</text>
+<text x="400" y="330" class="t" text-anchor="middle">칸 4의 부모 = (4 − 1) // 2 = 1 · 왼쪽 자식 = 2·4 + 1 = 9 · 오른쪽 자식 = 2·4 + 2 = 10(없음)</text>
+      </svg></div>
+      <figcaption><b>그림 10-1.</b> 최소 힙 [2, 5, 3, 9, 6, 8, 4, 12, 10, 7]. 트리의 노드를 층마다 왼쪽부터 읽은 순서가 곧 배열이다. 칸 4(값 6)의 부모는 칸 1(값 5), 왼쪽 자식은 칸 9(값 7)이고, 칸 10은 없으므로 오른쪽 자식은 없다. 모든 간선에서 부모 ≤ 자식이지만 형제 5와 3처럼 옆끼리는 순서가 없다.</figcaption>
+    </figure>
+    <p>원소가 n개인 완전 이진 트리의 높이는 ⌊log₂ n⌋이다. 층 k에는 최대 2<sup>k</sup>개가 들어가므로, 높이가 h이면 원소는 적어도 2<sup>h</sup>개다. 100만 개를 담아도 log₂ 1,000,000 ≈ 19.9이므로 높이는 19에 불과하다. 힙의 모든 연산이 루트와 바닥 사이를 한 번 오가는 일로 끝나므로, 이 19가 연산 하나의 비용을 정한다.</p>
+    <p>배열로 담으면 속도에서도 이득이다. 노드마다 자식 포인터 두 개를 들고 다닐 필요가 없고, 위쪽 층은 배열의 앞부분에 모여 있어 캐시에 잘 맞는다(<a href="linear.html">8장</a>). 대신 크기가 바뀌면 동적 배열처럼 늘려야 하는데, 끝에 붙이고 끝에서 지우는 일만 하므로 분할 상환 O(1)이다.</p>
+  </section>
+
+  <section id="sift">
+    <h2>올리기와 내리기</h2>
+    <p>힙에 원소를 넣을 때 모양 규칙부터 지키자. 새 원소를 놓을 수 있는 자리는 단 하나, 배열의 끝(마지막 층의 다음 빈칸)이다. 그런데 그 자리에 둔 값이 부모보다 작으면 힙 성질이 깨진다. 그러면 부모와 자리를 바꾼다. 바꾼 뒤에도 새 부모보다 작으면 또 바꾼다. 부모가 더 작거나 같아지거나 루트에 닿으면 멈춘다. 이 과정을 <span class="term">올리기</span><span class="en">(sift-up)</span>라고 한다.</p>
+    <p>최솟값을 꺼낼 때는 루트를 가져가면 된다. 문제는 뚫린 루트를 메우는 일이다. 모양을 지키려면 배열의 마지막 원소를 루트로 옮기는 수밖에 없다. 이 값은 대개 크므로 힙 성질이 깨진다. 이번에는 아래로 보낸다. 두 자식 중 <b>더 작은 자식</b>과 비교해서, 그 자식보다 크면 자리를 바꾸고 계속 내려간다. 자식이 없거나 더 작은 자식보다 작거나 같으면 멈춘다. 이것이 <span class="term">내리기</span><span class="en">(sift-down)</span>다.</p>
+    <pre class="codebox"><span class="k">def</span> push(a, x):                    <span class="c"># 최소 힙 a에 x를 넣는다</span>
+    a.append(x)
+    i = len(a) - <span class="n">1</span>
+    <span class="k">while</span> i &gt; <span class="n">0</span>:
+        p = (i - <span class="n">1</span>) // <span class="n">2</span>
+        <span class="k">if</span> a[p] &lt;= a[i]:
+            <span class="k">break</span>
+        a[p], a[i] = a[i], a[p]
+        i = p
+
+<span class="k">def</span> pop(a):                        <span class="c"># 최솟값을 꺼낸다(a는 비어 있지 않다)</span>
+    top, last = a[<span class="n">0</span>], a.pop()
+    <span class="k">if</span> a:
+        a[<span class="n">0</span>] = last
+        i, n = <span class="n">0</span>, len(a)
+        <span class="k">while</span> <span class="n">2</span> * i + <span class="n">1</span> &lt; n:
+            c = <span class="n">2</span> * i + <span class="n">1</span>
+            <span class="k">if</span> c + <span class="n">1</span> &lt; n <span class="k">and</span> a[c + <span class="n">1</span>] &lt; a[c]:
+                c += <span class="n">1</span>
+            <span class="k">if</span> a[i] &lt;= a[c]:
+                <span class="k">break</span>
+            a[i], a[c] = a[c], a[i]
+            i = c
+    <span class="k">return</span> top</pre>
+    <p>왜 더 작은 자식과 바꿔야 할까? 부모 자리에 올라간 자식은 이제 다른 자식의 부모가 된다. 더 큰 자식을 올리면 그 값이 남은 형제보다 커서 그 자리에서 바로 힙 성질이 깨진다. 더 작은 자식을 올려야 새 부모가 두 자식 모두 이하가 된다.</p>
+    <p><b>왜 맞는가.</b> 올리기 동안에는 “힙 성질이 깨질 수 있는 곳은 i와 그 부모 사이 하나뿐”이라는 불변식이 유지된다. 처음에는 새 원소만 어긋날 수 있다. a[p] &gt; a[i]여서 바꾸면, 내려온 a[p]는 원래 i 아래에 있던 자식들보다 작거나 같았으므로(원래 힙이었으니까) 그 자리는 문제없다. 올라간 값은 원래 a[p]보다 작으므로 p의 다른 자식보다도 작다. 남는 의심은 새 i와 그 부모 사이뿐이다. 멈출 때 그 의심마저 풀리면 전체가 힙이다. 내리기는 같은 논리를 위아래로 뒤집은 것이다. “깨질 수 있는 곳은 i와 그 자식 사이뿐”이 유지된다.</p>
+    <p><b>얼마나 드나.</b> 두 연산 모두 한 단계에 한 층씩 움직이고 층은 ⌊log₂ n⌋개뿐이므로 O(log n)이다. 비교는 올리기가 층마다 1번, 내리기가 층마다 2번(두 자식끼리, 더 작은 자식과 나)이다. 그림 10-1의 힙에 1을 넣으면 칸 10에서 출발해 10 → 4 → 1 → 0으로 루트까지 올라가며 교환을 3번 한다. 그 상태에서 최솟값 1을 꺼내면 끝 칸의 6이 루트로 올라와 비교 5번, 교환 2번 만에 원래 힙으로 돌아온다. 아래 시뮬레이터의 첫 장면이 바로 그 1을 넣는 과정이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">최소 힙에 원소가 1,000,000개 있다. 새 원소 하나를 넣을 때 교환은 최대 몇 번 일어날까?</p><p class="wi-hint">높이 공식을 떠올린 뒤, 아래 시뮬레이터에서 힙 크기를 늘려 가며 루트까지 올라가는 거리를 세어 보자.</p><div class="opts">
+      <button class="opt">999,999번</button><button class="opt">약 1,000번</button><button class="opt" data-correct>19번</button><button class="opt">1번</button>
+    </div><div class="quiz-exp">새 원소는 배열 끝, 즉 가장 깊은 층에서 출발해 한 번 바꿀 때마다 한 층 올라간다. 원소 1,000,000개의 힙 높이는 ⌊log₂ 1,000,000⌋ = 19이므로 루트까지 올라가도 교환은 19번이다. 999,999번은 정렬된 배열에 끼워 넣을 때 밀어야 하는 원소 수의 최악이고, 1,000은 √n이다. 1번은 새 값이 부모보다 크거나 같을 때의 최선일 뿐이다.</div></div>
+
+    <div class="sim" id="sim-heap">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배열 속의 트리: 넣기와 꺼내기를 한 줄씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-hp"></canvas></div>
+        <pre class="codebox trace" id="hp-code"><span class="ln">push(x):</span><span class="ln">  a.append(x); i ← n − 1</span><span class="ln">  while i &gt; 0:</span><span class="ln">    p ← (i − 1) // 2</span><span class="ln">    if a[p] ≤ a[i]: break</span><span class="ln">    a[p] ↔ a[i]; i ← p</span><span class="ln">pop():</span><span class="ln">  top ← a[0]; a[0] ← 끝 칸(끝 칸 삭제)</span><span class="ln">  i ← 0</span><span class="ln">  while 2i + 1 &lt; n:</span><span class="ln">    c ← 2i + 1</span><span class="ln">    if c+1 &lt; n and a[c+1] &lt; a[c]: c ← c+1</span><span class="ln">    if a[i] ≤ a[c]: break</span><span class="ln">    a[i] ↔ a[c]; i ← c</span><span class="ln">  return top</span></pre>
+      </div>
+      <div class="vars" id="hp-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 칸 i</span><span><i class="dot" style="background:var(--c2)"></i>비교 상대(부모 p 또는 자식 c)</span><span><i class="dot" style="background:var(--ok)"></i>꺼낸 값</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>넣을 값(1~99)</span><input type="number" id="hp-x" min="1" max="99" value="1"></label>
+        <div class="btn-row"><button class="btn primary" id="hp-push">넣기(push)</button><button class="btn" id="hp-pop">최솟값 꺼내기(pop)</button><button class="btn" id="hp-rand">무작위 힙</button></div>
+        <div class="stepper" id="hp-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">원소 수 · 높이</span><span class="v" id="hp-o1">—</span></div>
+        <div class="stat"><span class="k">비교 / 교환</span><span class="v" id="hp-o2">—</span></div>
+        <div class="stat"><span class="k">방금 일어난 일</span><span class="v" id="hp-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 첫 장면을 한 단계씩 넘기며 “부모 칸 = (i − 1) // 2”가 트리의 어느 노드를 가리키는지 확인한다. ② 꺼내기를 누르고, 내리기가 두 자식 중 작은 쪽으로만 내려가는지 본다. ③ 1을 여러 번 넣어 보자. 같은 값이면 부모 ≤ 자식이 이미 성립하므로 올라가지 않는다. 연산 하나를 기록해 두고 그 기록을 재생하므로, 다음 연산은 지금 연산이 끝난 상태에서 시작한다. 힙은 최대 20개까지 담는다.</div>
+    </div>
+
+    <p>파이썬에서는 이 두 함수를 직접 짤 일이 거의 없다. 표준 라이브러리 <code>heapq</code>가 리스트를 최소 힙으로 다루는 함수를 준다. 튜플은 앞 원소부터 비교하므로 (마감 시각, 주문 번호)를 넣으면 마감이 이른 순서로 나온다.</p>
+    <pre class="codebox"><span class="k">import</span> heapq
+
+orders = []                              <span class="c"># (마감 시각, 주문 번호). 시각은 1830처럼 정수로</span>
+heapq.heappush(orders, (<span class="n">1830</span>, <span class="n">17</span>))
+heapq.heappush(orders, (<span class="n">1815</span>, <span class="n">23</span>))
+heapq.heappush(orders, (<span class="n">1840</span>, <span class="n">9</span>))
+print(orders[<span class="n">0</span>])                         <span class="c"># (1815, 23): 보기만 한다, O(1)</span>
+print(heapq.heappop(orders))             <span class="c"># (1815, 23)</span>
+print(heapq.heappop(orders))             <span class="c"># (1830, 17)</span>
+heapq.heappush(orders, (-<span class="n">5</span>, <span class="n">0</span>))            <span class="c"># 최대 힙이 필요하면 키의 부호를 뒤집어 넣는다</span></pre>
+    <p>올리기와 내리기를 직접 해 보면 규칙이 손에 붙는다. 아래 시뮬레이터에서는 알고리즘 대신 여러분이 고른다. 내리기에서는 지금 노드가 어느 자식과 바꿀지 또는 멈출지를, 올리기에서는 새 값이 결국 어느 칸에 멈출지를 고른다.</p>
+
+    <div class="sim" id="sim-sift">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>내려갈 자식, 멈출 칸을 직접 고르기</h3></div>
+      <div class="sim-view"><canvas id="cv-sf"></canvas></div>
+      <div class="practice-msg" id="sf-msg">—</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>연습할 연산</span><div class="seg" id="sf-mode"><button data-value="down" class="on">꺼낸 뒤 내리기</button><button data-value="up">넣은 뒤 올리기</button></div></div>
+        <div class="sf-row" id="sf-down"><button class="btn" id="sf-l">◀ 왼쪽 자식과 바꾸기</button><button class="btn" id="sf-r">오른쪽 자식과 바꾸기 ▶</button><button class="btn" id="sf-stop">여기서 멈춤</button></div>
+        <div class="sf-row" id="sf-up"></div>
+        <div class="btn-row"><button class="btn" id="sf-hint">힌트</button><button class="btn primary" id="sf-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="sf-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">이번 문제</span><span class="v" id="sf-o2" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 내리기에서는 지금 칸(빨간 테두리)의 두 자식을 비교한다. 노드를 직접 눌러도 되고 버튼을 써도 된다. 올리기에서는 새 값이 놓인 끝 칸에서 루트까지의 경로(파란 테두리) 중 새 값이 멈출 칸 하나를 누른다. 값이 모두 다르게 나오므로 답은 하나다. 틀리면 왜 틀렸는지 알려 주고, 힌트는 정답을 보여 준다.</div>
+    </div>
+
+    <div class="callout warn"><strong>흔한 오해: 힙은 정렬되어 있다</strong><p>보장되는 것은 루트가 최솟값이라는 사실뿐이다. 두 번째로 작은 값은 루트의 두 자식 중 하나에 있지만, 세 번째부터는 어디에 있을지 모른다. 힙에서 정렬된 순서를 얻으려면 n번 꺼내야 하고, 그것이 곧 <a href="fastsort.html">6장</a>의 힙 정렬이다. 같은 이유로 힙에서 <b>임의의 값을 찾는 일은 O(n)</b>이다. 다익스트라 알고리즘처럼 이미 넣은 원소의 키를 줄여야 할 때는 원소가 지금 몇 번 칸에 있는지 따로 표를 두어 그 칸에서 올리기를 하거나(<span class="term">키 줄이기</span><span class="en">(decrease-key)</span>), 새 키로 한 번 더 넣고 꺼낼 때 낡은 것을 버린다(<span class="term">지연 삭제</span><span class="en">(lazy deletion)</span>). 자세한 쓰임은 <a href="shortest.html">14장</a>에서 본다.</p></div>
+  </section>
+
+  <section id="build">
+    <h2>n개로 힙 만들기: 왜 O(n)인가</h2>
+    <p>배차 서버가 재시작되어, 디스크에 저장해 둔 대기 주문 n건을 한꺼번에 힙으로 만들어야 한다고 하자. 가장 쉬운 방법은 빈 힙에 하나씩 넣는 것이다. 넣기 하나가 O(log n)이니 전체는 O(n log n)이다. 그런데 이미 원소가 모두 손에 있다면 더 나은 방법이 있다.</p>
+    <p>배열을 그대로 완전 이진 트리로 보자. 자식이 없는 잎은 그 자체로 원소 하나짜리 힙이다. 이제 자식이 있는 마지막 노드(칸 ⌊n/2⌋ − 1)부터 거꾸로 칸 0까지, 각 노드에서 내리기를 한다. 노드 i에 도착했을 때 두 자식을 루트로 하는 부분 트리는 이미 힙이므로(더 뒤의 칸을 먼저 처리했으니까), i의 값 하나만 제자리를 찾아 내려가면 i를 루트로 하는 부분 트리 전체가 힙이 된다. 귀납으로 칸 0까지 오면 전체가 힙이다. 이 방법을 <span class="term">힙 만들기</span><span class="en">(heapify, bottom-up construction)</span>라고 한다. 힙과 힙 정렬은 윌리엄스<span class="en">(J. W. J. Williams)</span>가 1964년에 발표했고, 같은 해 플로이드<span class="en">(Robert W. Floyd)</span>가 이 아래에서부터 만드는 방법을 발표했다.</p>
+    <pre class="codebox"><span class="k">def</span> heapify(a):
+    n = len(a)
+    <span class="k">for</span> s <span class="k">in</span> range(n // <span class="n">2</span> - <span class="n">1</span>, -<span class="n">1</span>, -<span class="n">1</span>):   <span class="c"># 자식이 있는 마지막 노드부터 루트까지</span>
+        i = s
+        <span class="k">while</span> <span class="n">2</span> * i + <span class="n">1</span> &lt; n:                 <span class="c"># pop의 내리기와 같다</span>
+            c = <span class="n">2</span> * i + <span class="n">1</span>
+            <span class="k">if</span> c + <span class="n">1</span> &lt; n <span class="k">and</span> a[c + <span class="n">1</span>] &lt; a[c]:
+                c += <span class="n">1</span>
+            <span class="k">if</span> a[i] &lt;= a[c]:
+                <span class="k">break</span>
+            a[i], a[c] = a[c], a[i]
+            i = c</pre>
+    <p>내리기를 n/2번 하고 한 번이 O(log n)이니 이것도 O(n log n)처럼 보인다. 하지만 비용을 노드별로 세어 보면 다르다. 노드가 내려갈 수 있는 거리는 그 노드의 <b>높이</b>(아래로 가장 긴 경로의 간선 수)까지다. 그리고 완전 이진 트리의 노드는 대부분 바닥 근처에 있다. 절반은 높이 0인 잎이라 전혀 움직이지 않고, 4분의 1은 많아야 한 칸, 8분의 1은 두 칸을 내려간다. 루트 하나만 log₂ n칸을 내려간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="노드 15개짜리 완전 이진 트리 두 개. 왼쪽은 노드마다 높이, 오른쪽은 깊이를 적고 합을 비교한 그림">
+<text x="200" y="24" class="t" text-anchor="middle" style="font-weight:700">아래에서부터 내리기: 노드의 높이만큼</text><text x="600" y="24" class="t" text-anchor="middle" style="font-weight:700">하나씩 넣고 올리기(최악): 노드의 깊이만큼</text>
+<g class="s-line"><path d="M189.6 66L120.4 106"/><path d="M210.4 66L279.6 106"/><path d="M102.1 121.1L72.9 154.9"/><path d="M117.9 121.1L147.1 154.9"/><path d="M282.1 121.1L252.9 154.9"/><path d="M297.9 121.1L327.1 154.9"/><path d="M60.2 175L47.3 205"/><path d="M69.8 175L82.7 205"/><path d="M150.2 175L137.3 205"/><path d="M159.8 175L172.7 205"/><path d="M240.2 175L227.3 205"/><path d="M249.8 175L262.7 205"/><path d="M330.2 175L317.3 205"/><path d="M339.8 175L352.7 205"/></g><circle cx="200" cy="60" r="12" class="f-acc-soft"/><text x="200" y="65" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="110" cy="112" r="12" class="f-acc-soft"/><text x="110" y="117" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="290" cy="112" r="12" class="f-acc-soft"/><text x="290" y="117" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="65" cy="164" r="12" class="f-acc-soft"/><text x="65" y="169" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="155" cy="164" r="12" class="f-acc-soft"/><text x="155" y="169" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="245" cy="164" r="12" class="f-acc-soft"/><text x="245" y="169" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="335" cy="164" r="12" class="f-acc-soft"/><text x="335" y="169" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="42.5" cy="216" r="12" class="f-surface"/><text x="42.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="87.5" cy="216" r="12" class="f-surface"/><text x="87.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="132.5" cy="216" r="12" class="f-surface"/><text x="132.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="177.5" cy="216" r="12" class="f-surface"/><text x="177.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="222.5" cy="216" r="12" class="f-surface"/><text x="222.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="267.5" cy="216" r="12" class="f-surface"/><text x="267.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="312.5" cy="216" r="12" class="f-surface"/><text x="312.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="357.5" cy="216" r="12" class="f-surface"/><text x="357.5" y="221" class="t" text-anchor="middle" style="font-size:12px">0</text>
+<g class="s-line"><path d="M589.6 66L520.4 106"/><path d="M610.4 66L679.6 106"/><path d="M502.1 121.1L472.9 154.9"/><path d="M517.9 121.1L547.1 154.9"/><path d="M682.1 121.1L652.9 154.9"/><path d="M697.9 121.1L727.1 154.9"/><path d="M460.2 175L447.3 205"/><path d="M469.8 175L482.7 205"/><path d="M550.2 175L537.3 205"/><path d="M559.8 175L572.7 205"/><path d="M640.2 175L627.3 205"/><path d="M649.8 175L662.7 205"/><path d="M730.2 175L717.3 205"/><path d="M739.8 175L752.7 205"/></g><circle cx="600" cy="60" r="12" class="f-surface"/><text x="600" y="65" class="t" text-anchor="middle" style="font-size:12px">0</text><circle cx="510" cy="112" r="12" class="f-acc-soft"/><text x="510" y="117" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="690" cy="112" r="12" class="f-acc-soft"/><text x="690" y="117" class="t" text-anchor="middle" style="font-size:12px">1</text><circle cx="465" cy="164" r="12" class="f-acc-soft"/><text x="465" y="169" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="555" cy="164" r="12" class="f-acc-soft"/><text x="555" y="169" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="645" cy="164" r="12" class="f-acc-soft"/><text x="645" y="169" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="735" cy="164" r="12" class="f-acc-soft"/><text x="735" y="169" class="t" text-anchor="middle" style="font-size:12px">2</text><circle cx="442.5" cy="216" r="12" class="f-acc-soft"/><text x="442.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="487.5" cy="216" r="12" class="f-acc-soft"/><text x="487.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="532.5" cy="216" r="12" class="f-acc-soft"/><text x="532.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="577.5" cy="216" r="12" class="f-acc-soft"/><text x="577.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="622.5" cy="216" r="12" class="f-acc-soft"/><text x="622.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="667.5" cy="216" r="12" class="f-acc-soft"/><text x="667.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="712.5" cy="216" r="12" class="f-acc-soft"/><text x="712.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text><circle cx="757.5" cy="216" r="12" class="f-acc-soft"/><text x="757.5" y="221" class="t" text-anchor="middle" style="font-size:12px">3</text>
+<text x="200" y="262" class="t" text-anchor="middle">3×1 + 2×2 + 1×4 + 0×8 = 11</text><text x="600" y="262" class="t" text-anchor="middle">3×8 + 2×4 + 1×2 + 0×1 = 34</text><text x="200" y="288" class="t-dim" text-anchor="middle">바닥 가까운 다수가 조금만 움직인다</text><text x="600" y="288" class="t-dim" text-anchor="middle">바닥의 다수가 가장 멀리 움직인다</text>
+      </svg></div>
+      <figcaption><b>그림 10-2.</b> 노드 15개의 완전 이진 트리에서 노드마다 움직일 수 있는 최대 거리. 아래에서부터 만들면 노드는 자기 높이만큼 내려가므로 합이 11이고, 하나씩 넣으면 새 노드가 자기 깊이만큼 올라가므로 최악의 합이 34다. 많은 노드가 바닥에 있다는 같은 사실이 한쪽에는 이득, 다른 쪽에는 손해가 된다.</figcaption>
+    </figure>
+    <p>높이 h인 노드는 대략 n/2<sup>h+1</sup>개이므로 교환 수의 합은 다음과 같이 어림된다.</p>
+    <div class="formula">\[ \text{교환 수} \;\le\; \sum_{v} \text{높이}(v) \;\approx\; \sum_{h \ge 1} \frac{n}{2^{h+1}} \cdot h \;=\; n \sum_{h \ge 1} \frac{h}{2^{h+1}} \;=\; n \]<div class="where">무한급수 \( \sum_{h \ge 1} h/2^{h} = 2 \)를 쓴다. 정확히는 원소 n개의 완전 이진 트리에서 모든 노드의 높이를 더하면 n − (n을 2진수로 쓸 때 1의 개수)가 되어 n보다 작다. 내리기는 한 층에 비교를 많아야 2번 하므로 비교는 2n 미만이다.</div></div>
+    <p>숫자로 확인하자. 내림차순으로 놓인 1,000,000개를 최소 힙으로 만드는 경우가 두 방법 모두에게 가장 나쁜 입력에 가깝다. 하나씩 넣으면 새 원소가 매번 지금까지의 최솟값이라 루트까지 올라가므로, 교환이 정확히 깊이의 합 17,951,445번이다. 아래에서부터 만들면 교환 999,988번, 비교 1,999,974번이다. 위의 상한 1,000,000 − 7 = 999,993(100만은 2진수로 1이 7개)을 넘지 않는다.</p>
+    <p>흥미롭게도 <b>무작위 순서</b>라면 하나씩 넣는 방법도 그리 나쁘지 않다. 무작위 순열 1,000,000개(시드 1)를 하나씩 넣으면 교환이 1,281,513번, 원소 하나에 1.3번꼴이다. 새 원소는 대개 바닥 근처 값이라 한두 층만 올라가기 때문이다. 아래에서부터 만들면 744,363번이다. 하나씩 넣기의 n log n은 최악의 경우이고, 아래에서부터 만들기는 <b>어떤 입력에서도</b> O(n)을 보장한다. 파이썬의 <code>heapq.heapify</code>도 선형 시간에 힙을 만든다고 문서에 적혀 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">내림차순으로 놓인 원소 1,000,000개를 아래에서부터 최소 힙으로 만든다. 교환은 대략 몇 번일까?</p><p class="wi-hint">아래 시뮬레이터에서 입력 모양을 ‘내림차순’으로 두고 두 곡선의 끝을 비교하자. 그림 10-2의 높이 합을 떠올리면 된다.</p><div class="opts">
+      <button class="opt">약 2,000만 번(n log₂ n)</button><button class="opt">약 1억 번</button><button class="opt">약 1,000번</button><button class="opt" data-correct>100만 번보다 조금 적다</button>
+    </div><div class="quiz-exp">교환 수는 모든 노드의 높이 합을 넘지 못하고, 그 합은 n − (2진수의 1의 개수) = 999,993이다. 실제로 세어 보면 999,988번이다. 약 2,000만 번은 하나씩 넣을 때의 최악(17,951,445번)에 가깝다. 1억 번은 n log₂ n보다도 크고, 1,000번은 원소마다 한 번도 움직이지 않는다는 뜻이라 내림차순 입력에서는 불가능하다.</div></div>
+
+    <div class="sim" id="sim-build">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>힙 만들기 경주: 하나씩 넣기 vs 아래에서부터</h3></div>
+      <div class="sim-view"><canvas id="cv-bd"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>하나씩 넣고 올리기</span><span><i class="dot" style="background:var(--c2)"></i>아래에서부터 내리기</span><span>점선: 이론 곡선 n log₂ n, 2n(비교) 또는 n(교환)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력 모양</span><div class="seg" id="bd-shape"><button data-value="perm" class="on">무작위</button><button data-value="sorted">오름차순</button><button data-value="reversed">내림차순</button></div></div>
+        <div class="ctrl"><span>세는 것</span><div class="seg" id="bd-metric"><button data-value="cmp" class="on">비교</button><button data-value="swp">교환</button></div></div>
+        <label class="ctrl"><span>가장 큰 n <output id="bd-n-out"></output></span><input type="range" id="bd-n" min="0" max="6" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">하나씩 넣기(가장 큰 n)</span><span class="v" id="bd-o1">—</span></div>
+        <div class="stat"><span class="k">아래에서부터</span><span class="v" id="bd-o2">—</span></div>
+        <div class="stat"><span class="k">원소당 비용</span><span class="v" id="bd-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 내림차순에서 파란 곡선은 2n 점선에 붙어 직선으로 가고, 주황 곡선은 n log₂ n을 따라 휜다. ② 오름차순은 이미 최소 힙이라 두 방법 모두 교환이 0이다. ③ 무작위에서는 주황 곡선도 거의 직선이 된다. 하나씩 넣기의 n log n은 최악의 경우라는 뜻이다. 곡선마다 n을 12곳에서 실제로 힙을 만들어 센다.</div>
+    </div>
+  </section>
+
+  <section id="topk">
+    <h2>상위 k개와 k개 목록 병합</h2>
+    <p>골목지도의 하루 주문 기록 200,000건, 또는 일주일 치 1,000,000건에서 배달 시간이 가장 길었던 10건을 찾아 원인을 살펴보려 한다. 전부 정렬하면 O(n log n)이고 n개를 모두 메모리에 올려야 한다. 그런데 필요한 것은 10개뿐이다. 기록이 줄줄이 흘러 들어오는 스트림이라 다시 읽을 수도 없다고 하자.</p>
+    <p>답은 의외로 <b>최소</b> 힙이다. 지금까지 본 값 중 가장 큰 k개를 크기 k의 최소 힙에 담아 두면, 루트는 “상위 k개 중 가장 작은 값”, 즉 상위 k개에 들어가기 위한 문턱이 된다. 새 값이 문턱 이하이면 버린다. 문턱보다 크면 루트를 그 값으로 바꾸고 내리기를 한다. 이렇게 <span class="term">상위 k개 고르기</span><span class="en">(top-k selection)</span>는 시간 O(n log k), 메모리 O(k)로 끝난다. 최대 힙을 쓰면 루트가 가장 큰 값이라, 누구를 내보낼지(가장 작은 것) 바로 알 수 없다는 점이 핵심이다.</p>
+    <pre class="codebox"><span class="k">import</span> heapq
+
+<span class="k">def</span> top_k(stream, k):
+    heap = []                            <span class="c"># 크기 k의 최소 힙: heap[0]이 문턱</span>
+    <span class="k">for</span> x <span class="k">in</span> stream:
+        <span class="k">if</span> len(heap) &lt; k:
+            heapq.heappush(heap, x)
+        <span class="k">elif</span> x &gt; heap[<span class="n">0</span>]:
+            heapq.heapreplace(heap, x)   <span class="c"># 꺼내고 넣기를 내리기 한 번으로</span>
+    <span class="k">return</span> sorted(heap, reverse=<span class="k">True</span>)</pre>
+    <p>힙이 실제로 바뀌는 일은 얼마나 드물까? 순서가 무작위라면 t번째 값이 지금까지 t개 중 상위 k개에 들 확률은 k/t다. 따라서 바뀌는 횟수의 기대값은 다음과 같다.</p>
+    <div class="formula">\[ \sum_{t=k+1}^{n} \frac{k}{t} \;=\; k\,(H_n - H_k) \;\approx\; k \ln \frac{n}{k} \]<div class="where">H<sub>n</sub> = 1 + 1/2 + … + 1/n은 조화수다. n = 1,000,000, k = 10이면 약 114.6번이다.</div></div>
+    <p>무작위 순열 1,000,000개(시드 1)에서 k = 10으로 세면 힙이 바뀐 것은 121번이고, 비교는 모두 1,000,567번이다. 원소 하나에 문턱과 한 번 비교하는 것이 거의 전부다. 같은 배열을 병합 정렬로 전부 정렬하면 비교가 18,674,577번이다. 다만 오름차순으로 들어오면 모든 값이 문턱을 넘으므로 매번 내리기를 하게 되어 n log k에 가까워진다. 한 번만 고르면 되고 모든 값이 이미 메모리에 있다면 <a href="linearsort.html">7장</a>의 퀵셀렉트가 기대 O(n)으로 더 빠르다. 힙의 장점은 스트림과 작은 메모리다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">무작위 순서로 들어오는 1,000,000개에서 크기 10의 최소 힙으로 상위 10개를 고른다. 처음 10개를 채운 뒤 힙의 루트가 바뀌는(교체되는) 횟수는 대략?</p><p class="wi-hint">아래 시뮬레이터에서 n = 100만, k = 10, 무작위로 맞추고 ‘힙 교체’를 보자.</p><div class="opts">
+      <button class="opt">약 10번</button><button class="opt" data-correct>약 120번</button><button class="opt">약 10만 번</button><button class="opt">약 100만 번</button>
+    </div><div class="quiz-exp">t번째 값이 상위 10개에 들 확률은 10/t이므로 기대 교체 수는 10 × (H₁₀₀₀₀₀₀ − H₁₀) ≈ 114.6이다. 시드 1로 세면 121번이다. 뒤로 갈수록 문턱이 높아져 새 값이 들어오기 어려워진다. 100만 번에 가까운 것은 오름차순으로 들어오는 최악의 경우다.</div></div>
+
+    <div class="sim" id="sim-topk">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>스트림에서 상위 k개: 크기 k 힙 vs 전부 정렬</h3></div>
+      <div class="sim-view"><canvas id="cv-tk"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>크기 k 최소 힙</span><span><i class="dot" style="background:var(--c2)"></i>전부 병합 정렬</span><span>점선: 기대 교체 수 k(H<sub>t</sub> − H<sub>k</sub>)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>스트림 길이 n</span><div class="seg" id="tk-n"><button data-value="10000">1만</button><button data-value="100000" class="on">10만</button><button data-value="1000000">100만</button></div></div>
+        <div class="ctrl"><span>들어오는 순서</span><div class="seg" id="tk-shape"><button data-value="perm" class="on">무작위</button><button data-value="sorted">오름차순</button><button data-value="reversed">내림차순</button></div></div>
+        <label class="ctrl"><span>k <output id="tk-k-out"></output></span><input type="range" id="tk-k" min="0" max="9" value="3"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">힙 비교</span><span class="v" id="tk-o1">—</span></div>
+        <div class="stat"><span class="k">정렬 비교</span><span class="v" id="tk-o2">—</span></div>
+        <div class="stat"><span class="k">힙 교체(실제 / 기대)</span><span class="v" id="tk-o3">—</span></div>
+        <div class="stat"><span class="k">메모리</span><span class="v" id="tk-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 무작위에서 k를 키워도 힙 비교는 n 근처에 머문다. 교체가 드물기 때문이다. 아래 그래프에서 교체 누계가 로그 눈금의 x축에서 거의 직선(k ln t)으로 자라는 것을 본다. ② 오름차순으로 바꾸면 모든 값이 교체되어 비교가 크게 는다. ③ 내림차순은 처음 k개 뒤로 한 번도 교체되지 않는다. 정렬 비교는 같은 배열을 하향식 병합 정렬로 실제로 정렬하며 센다.</div>
+    </div>
+
+    <p>힙의 또 다른 단골 일은 <span class="term">k개 목록 병합</span><span class="en">(k-way merge)</span>이다. 골목지도의 지역 서버 여러 곳이 각자 시각 순으로 정렬된 주문 로그를 남겼고, 이것을 하나의 시각 순 로그로 합치려 한다. 각 목록의 맨 앞 값 중 가장 작은 것이 전체의 다음 값이다. 맨 앞 값 k개를 최소 힙에 넣어 두고, 꼭대기를 꺼내 출력한 뒤 같은 목록의 다음 값으로 꼭대기를 바꾸고 내리기를 한다. 원소가 모두 N개면 O(N log k)다. 매번 맨 앞 값 k개를 훑으면 O(Nk)다.</p>
+    <pre class="codebox"><span class="k">import</span> heapq
+
+<span class="k">def</span> merge_k(lists):
+    heap = [(lst[<span class="n">0</span>], i, <span class="n">0</span>) <span class="k">for</span> i, lst <span class="k">in</span> enumerate(lists) <span class="k">if</span> lst]
+    heapq.heapify(heap)
+    out = []
+    <span class="k">while</span> heap:
+        v, i, j = heap[<span class="n">0</span>]
+        out.append(v)
+        <span class="k">if</span> j + <span class="n">1</span> &lt; len(lists[i]):
+            heapq.heapreplace(heap, (lists[i][j + <span class="n">1</span>], i, j + <span class="n">1</span>))
+        <span class="k">else</span>:
+            heapq.heappop(heap)
+    <span class="k">return</span> out</pre>
+    <p>목록이 적으면 이득이 작다. 아래 시뮬레이터의 예제(목록 4개, 원소 14개)에서는 힙이 비교를 29번, 매번 훑는 방법이 32번 한다. 목록이 많아지면 차이가 벌어진다. 무작위 값 100개짜리 목록 64개를 합치면 원소 하나당 비교가 힙은 약 9.2번, 훑기는 약 62.4번이다. 표준 라이브러리에도 이 일을 하는 <code>heapq.merge</code>가 있다.</p>
+
+    <div class="sim" id="sim-merge">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>정렬된 목록 k개를 힙으로 합치기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-mg"></canvas></div>
+        <pre class="codebox trace" id="mg-code"><span class="ln">각 목록의 첫 값을 힙에 넣는다</span><span class="ln">while 힙이 비지 않음:</span><span class="ln">  (v, i) ← 꼭대기; v를 출력</span><span class="ln">  목록 i에 다음 값: 꼭대기를 바꾸고 내리기</span><span class="ln">  없으면: 끝 칸을 올리고 내리기</span><span class="ln">끝: 출력이 정렬된 전체</span></pre>
+      </div>
+      <div class="vars" id="mg-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>방금 꺼낸 값</span><span><i class="dot" style="background:var(--c2)"></i>힙에 든 각 목록의 맨 앞</span><span><i class="dot" style="background:var(--ok)"></i>출력</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>목록(‘/’로 나눈다, 최대 8개 × 12개)</span><input type="text" id="mg-in" value="3 9 15 21 / 1 8 12 / 5 6 20 25 / 2 11 13" spellcheck="false"></label>
+        <div class="btn-row"><button class="btn" id="mg-ex">예제</button><button class="btn" id="mg-rand">무작위 목록 8개</button></div>
+        <div class="stepper" id="mg-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">힙 비교(지금 / 끝까지)</span><span class="v" id="mg-o1">—</span></div>
+        <div class="stat"><span class="k">매번 훑기 비교(끝까지)</span><span class="v" id="mg-o2">—</span></div>
+        <div class="stat"><span class="k">출력</span><span class="v" id="mg-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 힙에는 목록마다 많아야 하나씩, 즉 k개 이하만 들어 있다는 것을 확인한다. ② ‘무작위 목록 8개’로 바꾸면 힙 비교와 훑기 비교의 차이가 커진다. 목록을 직접 고쳐도 된다. 정렬되지 않은 목록은 정렬해서 쓴다. 값이 같으면 번호가 작은 목록이 먼저 나온다.</div>
+    </div>
+  </section>
+
+  <section id="median">
+    <h2>두 힙으로 중앙값 따라가기</h2>
+    <p>골목지도 운영 화면에 “최근 배달 시간의 대표값”을 띄우려 한다. 평균은 비 오는 날 2시간 걸린 배달 몇 건에 크게 끌려가므로 중앙값이 낫다. 그런데 배달이 끝날 때마다 값이 하나씩 늘어난다. 매번 정렬하면 갱신 하나에 O(n log n)이고, 정렬된 배열에 끼워 넣어도 O(n)이다.</p>
+    <p>두 힙을 쓰면 갱신이 O(log n), 조회가 O(1)이 된다. 값들을 작은 절반과 큰 절반으로 나눠, 작은 절반은 <b>최대 힙</b> lo에, 큰 절반은 <b>최소 힙</b> hi에 둔다. 그러면 두 꼭대기가 정확히 가운데에 맞닿는다. 지킬 불변식은 둘이다.</p>
+    <ul>
+      <li>lo의 모든 값 ≤ hi의 모든 값(즉 lo의 꼭대기 ≤ hi의 꼭대기).</li>
+      <li>개수는 |lo| = |hi| 또는 |lo| = |hi| + 1.</li>
+    </ul>
+    <p>새 값 x가 lo의 꼭대기 이하이면 lo에, 아니면 hi에 넣는다. 첫째 불변식은 이것으로 지켜진다. 그 결과 한쪽이 너무 커지면 그쪽 꼭대기 하나를 반대편으로 옮긴다. 옮기는 값은 그쪽에서 가운데에 가장 가까운 값이므로 첫째 불변식이 깨지지 않는다. 그러면 중앙값은 개수가 홀수일 때 lo의 꼭대기, 짝수일 때 두 꼭대기의 평균이다. 이렇게 값이 들어올 때마다 중앙값을 갱신하는 것을 <span class="term">실행 중앙값</span><span class="en">(running median)</span>이라고 한다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 260" role="img" aria-label="배달 시간 12개를 작은 절반의 최대 힙과 큰 절반의 최소 힙으로 나누고, 두 꼭대기의 평균으로 중앙값을 구한 그림">
+<text x="170" y="24" class="t" text-anchor="middle" style="font-weight:700">작은 절반 · 최대 힙 (6개)</text><text x="630" y="24" class="t" text-anchor="middle" style="font-weight:700">큰 절반 · 최소 힙 (6개)</text>
+<g class="s-line"><path d="M156.9 80.8L108.1 121.2"/><path d="M183.1 80.8L231.9 121.2"/><path d="M86.2 146.5L66.3 179.5"/><path d="M103.8 146.5L123.7 179.5"/><path d="M236.2 146.5L216.3 179.5"/></g><circle cx="170" cy="70" r="17" class="f-acc-soft"/><text x="170" y="75" class="t" text-anchor="middle">29</text><circle cx="95" cy="132" r="17" class="f-surface"/><text x="95" y="137" class="t" text-anchor="middle">27</text><circle cx="245" cy="132" r="17" class="f-surface"/><text x="245" y="137" class="t" text-anchor="middle">28</text><circle cx="57.5" cy="194" r="17" class="f-surface"/><text x="57.5" y="199" class="t" text-anchor="middle">24</text><circle cx="132.5" cy="194" r="17" class="f-surface"/><text x="132.5" y="199" class="t" text-anchor="middle">19</text><circle cx="207.5" cy="194" r="17" class="f-surface"/><text x="207.5" y="199" class="t" text-anchor="middle">22</text>
+<g class="s-line"><path d="M616.9 80.8L568.1 121.2"/><path d="M643.1 80.8L691.9 121.2"/><path d="M546.2 146.5L526.3 179.5"/><path d="M563.8 146.5L583.7 179.5"/><path d="M696.2 146.5L676.3 179.5"/></g><circle cx="630" cy="70" r="17" class="f-acc2-soft"/><text x="630" y="75" class="t" text-anchor="middle">31</text><circle cx="555" cy="132" r="17" class="f-surface"/><text x="555" y="137" class="t" text-anchor="middle">45</text><circle cx="705" cy="132" r="17" class="f-surface"/><text x="705" y="137" class="t" text-anchor="middle">33</text><circle cx="517.5" cy="194" r="17" class="f-surface"/><text x="517.5" y="199" class="t" text-anchor="middle">60</text><circle cx="592.5" cy="194" r="17" class="f-surface"/><text x="592.5" y="199" class="t" text-anchor="middle">52</text><circle cx="667.5" cy="194" r="17" class="f-surface"/><text x="667.5" y="199" class="t" text-anchor="middle">35</text>
+<text x="400" y="100" class="t-dim" text-anchor="middle">중앙값</text><text x="400" y="128" class="t" text-anchor="middle">(29 + 31) / 2</text><text x="400" y="156" class="t-acc" text-anchor="middle">= 30</text><text x="400" y="246" class="t-dim" text-anchor="middle">왼쪽의 모든 값 ≤ 오른쪽의 모든 값</text>
+      </svg>
+      <figcaption><b>그림 10-3.</b> 배달 시간(분, 가상의 값) 31, 24, 45, 28, 52, 19, 33, 27, 60, 22, 35, 29를 차례로 넣은 뒤의 두 힙. 개수가 같으므로 중앙값은 두 꼭대기 29와 31의 평균인 30이다. 정렬해서 가운데 두 값을 고른 결과와 같다.</figcaption>
+    </figure>
+    <pre class="codebox"><span class="k">import</span> heapq
+
+lo, hi = [], []          <span class="c"># lo: 작은 절반(부호를 뒤집은 최대 힙), hi: 큰 절반(최소 힙)</span>
+
+<span class="k">def</span> add(x):
+    <span class="k">if</span> <span class="k">not</span> lo <span class="k">or</span> x &lt;= -lo[<span class="n">0</span>]:
+        heapq.heappush(lo, -x)
+    <span class="k">else</span>:
+        heapq.heappush(hi, x)
+    <span class="k">if</span> len(lo) &gt; len(hi) + <span class="n">1</span>:
+        heapq.heappush(hi, -heapq.heappop(lo))
+    <span class="k">elif</span> len(hi) &gt; len(lo):
+        heapq.heappush(lo, -heapq.heappop(hi))
+
+<span class="k">def</span> median():
+    <span class="k">return</span> -lo[<span class="n">0</span>] <span class="k">if</span> len(lo) &gt; len(hi) <span class="k">else</span> (-lo[<span class="n">0</span>] + hi[<span class="n">0</span>]) / <span class="n">2</span></pre>
+
+    <div class="sim" id="sim-median">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배달 시간 중앙값을 두 힙으로 유지하기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-md"></canvas></div>
+        <pre class="codebox trace" id="md-code"><span class="ln">add(x):</span><span class="ln">  if lo가 비었거나 x ≤ lo.top: lo.push(x)</span><span class="ln">  else: hi.push(x)</span><span class="ln">  if |lo| &gt; |hi| + 1: hi.push(lo.pop())</span><span class="ln">  elif |hi| &gt; |lo|: lo.push(hi.pop())</span><span class="ln">  중앙값 ← |lo| &gt; |hi| ? lo.top : (lo.top + hi.top) / 2</span></pre>
+      </div>
+      <div class="vars" id="md-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>방금 들어온 값</span><span><i class="dot" style="background:var(--c1)"></i>lo(작은 절반, 최대 힙)</span><span><i class="dot" style="background:var(--c2)"></i>hi(큰 절반, 최소 힙)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>배달 시간 스트림(분, 최대 30개)</span><input type="text" id="md-in" value="31 24 45 28 52 19 33 27 60 22 35 29" spellcheck="false"></label>
+        <div class="btn-row"><button class="btn" id="md-rand">무작위 배달 시간</button></div>
+        <div class="stepper" id="md-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">두 힙의 중앙값</span><span class="v" id="md-o1">—</span></div>
+        <div class="stat"><span class="k">정렬해서 구한 중앙값</span><span class="v" id="md-o2">—</span></div>
+        <div class="stat"><span class="k">방금 일어난 일</span><span class="v" id="md-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 |lo|와 |hi|가 같거나 lo가 하나 더 많은 상태로 돌아오는지 본다. ② 아주 큰 값(예: 120)을 여러 개 넣어 보자. 평균은 크게 뛰지만 중앙값은 한 칸씩만 움직인다. ③ 두 힙의 중앙값과 정렬해서 구한 중앙값이 매 단계 같은지 확인한다. 무작위 배달 시간은 로그 정규 분포에서 뽑은 가상의 값이다.</div>
+    </div>
+    <p>“최근 1시간”처럼 오래된 값을 빼야 하는 창이 있으면 힙에서 임의의 값을 지워야 한다. 힙은 그 일을 잘 못하므로, 지울 값을 따로 세어 두었다가 꼭대기에 올라왔을 때 버리는 지연 삭제를 쓰거나 균형 탐색 트리(11장)를 쓴다.</p>
+  </section>
+
+  <section id="event">
+    <h2>사건을 시각 순서로: 이벤트 시뮬레이션</h2>
+    <p>저녁 피크에 배달 기사를 3명에서 4명으로 늘리면 주문의 대기 시간이 얼마나 줄까? 실제로 사람을 더 쓰기 전에 모형으로 돌려 볼 수 있다. 가장 단순한 방법은 시계를 1초씩 움직이며 매 초마다 “지금 생긴 일이 있나”를 모든 기사와 주문에 대해 확인하는 것이다. 하지만 2시간이면 7,200번을 도는데, 실제로 무슨 일이 일어나는 순간은 수십 번뿐이다.</p>
+    <p><span class="term">이산 사건 시뮬레이션</span><span class="en">(discrete-event simulation)</span>은 일이 일어나는 순간으로만 건너뛴다. 앞으로 일어날 사건을 (시각, 사건)으로 우선순위 큐에 넣어 두고, 시각이 가장 이른 사건을 꺼내 처리한다. 처리하다가 새 사건이 생기면(기사를 배정하면 “가게 도착”이 몇 분 뒤에 생긴다) 큐에 넣는다. 시계는 꺼낸 사건의 시각으로 바로 뛴다. 비용은 사건 수 E와 대기 중인 사건 수 Q에 대해 O(E log Q)이고, 시간 간격의 크기와 무관하다.</p>
+    <pre class="codebox"><span class="k">import</span> heapq, itertools
+
+events, seq = [], itertools.count()
+<span class="k">def</span> schedule(t, kind, data):
+    heapq.heappush(events, (t, next(seq), kind, data))   <span class="c"># 같은 시각이면 먼저 예약한 것부터</span>
+
+schedule(<span class="n">3.3</span>, <span class="s">"order"</span>, <span class="k">None</span>)
+<span class="k">while</span> events:
+    t, _, kind, data = heapq.heappop(events)
+    <span class="k">if</span> kind == <span class="s">"order"</span>:
+        ...   <span class="c"># 다음 주문을 예약하고, 쉬는 기사가 있으면 배정(가게 도착을 예약), 없으면 대기열에</span>
+    <span class="k">elif</span> kind == <span class="s">"pickup"</span>:
+        ...   <span class="c"># 배달 완료를 예약</span>
+    <span class="k">elif</span> kind == <span class="s">"done"</span>:
+        ...   <span class="c"># 기사를 쉬게 하고, 대기 주문이 있으면 바로 배정</span></pre>
+    <p>튜플 가운데의 순번 <code>next(seq)</code>에는 두 가지 역할이 있다. 시각이 같은 두 사건을 예약한 순서대로 꺼내게 하고, 시각이 같을 때 파이썬이 뒤의 <code>data</code>(사전처럼 크기를 비교할 수 없는 값일 수 있다)까지 비교하다 <code>TypeError</code>를 내는 일을 막는다. 힙 자체는 같은 키끼리의 순서를 지켜 주지 않는다는 점을 기억하자.</p>
+
+    <div class="sim" id="sim-event">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배달 사건 큐: 다음 사건으로 건너뛰기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-ev"></canvas></div>
+        <pre class="codebox trace" id="ev-code"><span class="ln">while 사건 큐가 비지 않음:</span><span class="ln">  (t, 사건) ← 큐.pop(); 시계 ← t</span><span class="ln">  주문 생성: 다음 주문 예약; 배정 또는 대기</span><span class="ln">  가게 도착: ‘배달 완료’ 예약</span><span class="ln">  배달 완료: 기사 쉼; 대기 주문 배정</span><span class="ln">  (배정 = ‘가게 도착’ 예약)</span></pre>
+      </div>
+      <div class="vars" id="ev-vars"></div>
+      <div class="sim-panel"><div id="ev-pq">—</div></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 처리한 사건과 시계</span><span><i class="dot" style="background:var(--c2)"></i>큐에서 기다리는 사건</span><span><i class="dot" style="background:var(--c1)"></i>가게로 가는 중</span><span><i class="dot" style="background:var(--c3)"></i>배달 중</span><span><i class="dot" style="background:var(--warn)"></i>배정을 기다리는 주문</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>기사 수 <output id="ev-m-out"></output></span><input type="range" id="ev-m" min="1" max="6" value="3"></label>
+        <label class="ctrl"><span>평균 주문 간격 <output id="ev-gap-out"></output></span><input type="range" id="ev-gap" min="2" max="12" value="8"></label>
+        <div class="btn-row"><button class="btn" id="ev-seed">다시 뽑기</button></div>
+        <div class="stepper" id="ev-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">시계</span><span class="v" id="ev-o1">—</span></div>
+        <div class="stat"><span class="k">처리한 사건 / 1초씩 돌 때</span><span class="v" id="ev-o2">—</span></div>
+        <div class="stat"><span class="k">평균 대기(주문 → 배정)</span><span class="v" id="ev-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 시계가 일정하게 가지 않고 큐의 맨 앞 사건 시각으로 뛰는 것을 본다. 위 칸의 목록이 사건 큐이고, 테두리가 진한 것이 다음에 꺼낼 사건이다. ② 기사를 3명에서 4명으로 늘려 평균 대기가 어떻게 바뀌는지 본다. 기사의 처리 능력에 주문이 가까워지면 대기가 갑자기 길어진다. 모형은 가상이다: 주문 간격은 지수 분포, 가게까지 4~12분, 배달 8~20분(균등 분포)이고, 120분 뒤에는 새 주문을 받지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="dary">
+    <h2>d-진 힙과 구현 고르기</h2>
+    <p>이진 힙의 자식 수 2는 꼭 지켜야 하는 숫자가 아니다. 노드마다 자식을 d개 두는 <span class="term">d-진 힙</span><span class="en">(d-ary heap)</span>도 같은 방식으로 배열에 담긴다. 칸 i의 자식은 di + 1부터 di + d까지, 부모는 ⌊(i − 1)/d⌋다. 높이는 약 log<sub>d</sub> n으로 줄어든다. 원소 1,000,000개의 높이는 d = 2일 때 19, d = 4일 때 10, d = 8일 때 7이다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 300" role="img" aria-label="칸 13개짜리 3-진 힙의 칸 번호와 부모·자식 번호 공식을 보인 그림">
+<g class="s-line"><path d="M385 45.6L175 124.4"/><path d="M400 56L400 114"/><path d="M415 45.6L625 124.4"/><path d="M149.4 142L90.6 208"/><path d="M160 146L160 204"/><path d="M170.6 142L229.4 208"/><path d="M389.4 142L330.6 208"/><path d="M400 146L400 204"/><path d="M410.6 142L469.4 208"/><path d="M629.4 142L570.6 208"/><path d="M640 146L640 204"/><path d="M650.6 142L709.4 208"/></g><circle cx="400" cy="40" r="16" class="f-acc2-soft"/><text x="400" y="45" class="t" text-anchor="middle">0</text><circle cx="160" cy="130" r="16" class="f-acc-soft"/><text x="160" y="135" class="t" text-anchor="middle">1</text><circle cx="400" cy="130" r="16" class="f-surface"/><text x="400" y="135" class="t" text-anchor="middle">2</text><circle cx="640" cy="130" r="16" class="f-surface"/><text x="640" y="135" class="t" text-anchor="middle">3</text><circle cx="80" cy="220" r="16" class="f-acc2-soft"/><text x="80" y="225" class="t" text-anchor="middle">4</text><circle cx="160" cy="220" r="16" class="f-acc2-soft"/><text x="160" y="225" class="t" text-anchor="middle">5</text><circle cx="240" cy="220" r="16" class="f-acc2-soft"/><text x="240" y="225" class="t" text-anchor="middle">6</text><circle cx="320" cy="220" r="16" class="f-surface"/><text x="320" y="225" class="t" text-anchor="middle">7</text><circle cx="400" cy="220" r="16" class="f-surface"/><text x="400" y="225" class="t" text-anchor="middle">8</text><circle cx="480" cy="220" r="16" class="f-surface"/><text x="480" y="225" class="t" text-anchor="middle">9</text><circle cx="560" cy="220" r="16" class="f-surface"/><text x="560" y="225" class="t" text-anchor="middle">10</text><circle cx="640" cy="220" r="16" class="f-surface"/><text x="640" y="225" class="t" text-anchor="middle">11</text><circle cx="720" cy="220" r="16" class="f-surface"/><text x="720" y="225" class="t" text-anchor="middle">12</text>
+<text x="400" y="262" class="t" text-anchor="middle">d = 3일 때 칸 i의 자식은 3i + 1 ~ 3i + 3, 부모는 ⌊(i − 1) / 3⌋</text><text x="400" y="288" class="t-dim" text-anchor="middle">예: 칸 1의 부모는 0, 자식은 4, 5, 6 (원 안의 수는 칸 번호)</text>
+      </svg>
+      <figcaption><b>그림 10-4.</b> 3-진 힙(d = 3)의 칸 번호. 층마다 노드가 3배로 늘어 같은 n에서 트리가 낮아진다. 이진 힙의 공식에서 2를 d로 바꾸면 된다.</figcaption>
+    </figure>
+    <p>높이가 낮아지면 올리기가 싸진다. 올리기는 층마다 부모와 한 번만 비교하므로 비용이 log<sub>d</sub> n이다. 대신 내리기는 층마다 자식 d개 중 가장 작은 것을 찾아야 하므로 비교가 층마다 d번, 모두 d·log<sub>d</sub> n = (d / log₂ d)·log₂ n번이다. d / log₂ d는 d = 2, 3, 4, 5에서 2, 1.89, 2, 2.15로 d = 3 근처에서 가장 작고 그 뒤로 커진다. 즉 꺼내기만 보면 d를 크게 키울 이유가 없다.</p>
+    <p>d를 키울 만한 때는 올리기가 꺼내기보다 훨씬 많을 때다. 다익스트라 알고리즘(<a href="shortest.html">14장</a>)은 정점마다 한 번 꺼내지만 간선마다 키 줄이기를 할 수 있어서, 간선이 정점보다 훨씬 많은 그래프에서는 올리기가 꺼내기의 몇 배가 된다. 아래 시뮬레이터에서 꺼내기 한 번당 올리기 횟수를 바꾸며 가장 좋은 d가 어디로 옮겨 가는지 보자. 키를 무작위로 줄이면 대부분 한두 층만 올라가므로 올리기가 원래 싸다는 점도 함께 확인할 수 있다.</p>
+
+    <div class="sim" id="sim-dary">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>d-진 힙의 저울: 올리기와 꺼내기의 맞바꿈</h3></div>
+      <div class="sim-view"><canvas id="cv-dy"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>라운드당 전체 비교</span><span><i class="dot" style="background:var(--c2)"></i>올리기 몫</span><span><i class="dot" style="background:var(--c3)"></i>꺼내기 몫</span><span>점선: 최악의 이론값 (올리기 수 + d)·log<sub>d</sub> n</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>꺼내기 한 번당 올리기 <output id="dy-up-out"></output></span><input type="range" id="dy-up" min="0" max="5" value="2"></label>
+        <div class="ctrl"><span>올리는 키</span><div class="seg" id="dy-keys"><button data-value="avg" class="on">무작위로 줄이기</button><button data-value="worst">새 최솟값(최악)</button></div></div>
+        <label class="ctrl"><span>힙 크기 n <output id="dy-n-out"></output></span><input type="range" id="dy-n" min="0" max="2" value="1"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가장 좋은 d</span><span class="v" id="dy-o1">—</span></div>
+        <div class="stat"><span class="k">라운드당 비교(d = 2 → 최선)</span><span class="v" id="dy-o2">—</span></div>
+        <div class="stat"><span class="k">d = 2 대비</span><span class="v" id="dy-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘무작위로 줄이기’에서는 올리기를 32번으로 늘려도 가장 좋은 d가 3 근처에 머문다. 올리기가 거의 공짜이기 때문이다. ② ‘새 최솟값’으로 바꾸면 올리기마다 루트까지 올라가므로, 올리기를 16번 이상으로 늘리면 가장 좋은 d가 8~12쯤으로 옮겨 간다. 한 라운드는 꺼내기 1번, 새 키 넣기 1번, 키 줄이기(올리기 수 − 1)번이다. d마다 2,000라운드를 실제로 돌려 센다. 비교 수만 세며, 실제 속도에는 캐시 효과도 크게 작용한다.</div>
+    </div>
+
+    <p>마지막으로, 실제로 우선순위 큐가 필요할 때 무엇을 쓸지 정리하자.</p>
+    <ol class="steps-box">
+      <li><b>표준 라이브러리부터.</b> 파이썬 <code>heapq</code>, 자바 <code>PriorityQueue</code>, C++ <code>std::priority_queue</code>는 모두 이진 힙이다. 최소·최대의 기본값이 언어마다 다르니 먼저 확인한다.</li>
+      <li><b>같은 키의 순서가 중요한가?</b> 힙은 안정적이지 않다. 들어온 순서를 지키려면 (키, 순번)으로 넣는다.</li>
+      <li><b>이미 넣은 원소의 키를 바꿔야 하나?</b> 칸 위치 표를 둔 힙으로 키 줄이기를 하거나, 새로 넣고 낡은 것을 꺼낼 때 버리는 지연 삭제를 쓴다(14장의 다익스트라).</li>
+      <li><b>최솟값 말고 임의의 값 찾기·지우기·순서대로 훑기가 필요한가?</b> 균형 탐색 트리(<a href="tree.html">11장</a>)가 맞다.</li>
+      <li><b>상위 k개만 필요한가?</b> 스트림이면 크기 k 최소 힙, 한 번에 모두 있으면 퀵셀렉트(7장)를 견준다.</li>
+      <li><b>올리기가 꺼내기보다 훨씬 많은가?</b> d를 3~8로 바꿔 실제 데이터로 재 보고 고른다. 키가 0~C의 작은 정수뿐이면 키마다 칸을 두는 버킷 배열이 더 단순할 수 있다.</li>
+    </ol>
+    <p>힙은 이 책의 뒤에서도 계속 나온다. 힙 정렬(<a href="fastsort.html">6장</a>), 다익스트라(<a href="shortest.html">14장</a>)와 프림(<a href="mst.html">15장</a>)의 “다음에 확정할 정점”, 허프만 부호(<a href="greedy.html">17장</a>)의 “가장 작은 두 빈도”가 모두 이 장의 최소 힙이다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>우선순위 큐는 넣기·최솟값 보기·최솟값 꺼내기를 제공하는 추상 자료형이다. 정렬된 배열이나 정렬 안 된 배열로 만들면 한쪽 연산이 Θ(n)이고, 이진 힙은 둘 다 O(log n)이다.</li>
+    <li>이진 힙은 완전 이진 트리 모양과 힙 성질(부모 ≤ 자식)을 지킨다. 루트가 최솟값이지만 나머지는 정렬되어 있지 않다.</li>
+    <li>완전 이진 트리는 배열에 빈틈없이 담기며, 0부터 센 칸 i의 부모는 ⌊(i − 1)/2⌋, 자식은 2i + 1과 2i + 2다. 높이는 ⌊log₂ n⌋이다.</li>
+    <li>넣기는 끝 칸에 두고 올리기, 꺼내기는 끝 칸을 루트로 옮기고 더 작은 자식 쪽으로 내리기다. 둘 다 한 층씩 움직이므로 O(log n)이다.</li>
+    <li>아래에서부터 내리기로 힙을 만들면 노드가 자기 높이만큼만 움직이고 높이의 합이 n보다 작아 O(n)이다. 하나씩 넣으면 최악 O(n log n)이다.</li>
+    <li>상위 k개는 크기 k 최소 힙의 루트를 문턱으로 삼아 O(n log k) 시간, O(k) 메모리로 고른다. 무작위 순서면 교체는 약 k ln(n/k)번뿐이다.</li>
+    <li>k개 목록 병합, 두 힙 중앙값, 이산 사건 시뮬레이션은 모두 “지금 가장 작은 것”을 반복해서 묻는 문제라 힙이 맞는다.</li>
+    <li>d-진 힙은 높이를 log<sub>d</sub> n으로 낮춰 올리기를 싸게 하고 내리기를 d배 비싸게 한다. 올리기가 많을 때만 d를 키울 이유가 있다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>최소 힙 [2, 4, 3, 9, 5, 8]에 1을 넣고 올리기를 마친 배열은?</p><div class="opts">
+      <button class="opt" data-correct>[1, 4, 2, 9, 5, 8, 3]</button><button class="opt">[1, 2, 3, 4, 5, 8, 9]</button><button class="opt">[1, 4, 3, 9, 5, 8, 2]</button><button class="opt">[2, 4, 1, 9, 5, 8, 3]</button>
+    </div><div class="quiz-exp">1은 칸 6에 들어가 부모 칸 (6 − 1) // 2 = 2의 3과 바뀌고, 다시 칸 0의 2와 바뀌어 루트가 된다. 교환은 2번이다. 두 번째 보기는 정렬된 배열로, 힙은 넣을 때마다 전체를 정렬하지 않는다. 세 번째는 루트와 바로 바꾼 것, 네 번째는 한 번만 올리고 멈춘 것이다.</div></div>
+    <div class="quiz-q"><p>최소 힙 [1, 3, 2, 7, 4, 5, 6]에서 최솟값을 꺼낸 뒤의 배열은?</p><div class="opts">
+      <button class="opt">[2, 3, 6, 7, 4, 5]</button><button class="opt">[3, 2, 5, 7, 4, 6]</button><button class="opt" data-correct>[2, 3, 5, 7, 4, 6]</button><button class="opt">[2, 3, 5, 4, 7, 6]</button>
+    </div><div class="quiz-exp">끝 칸의 6이 루트로 오고, 자식 3과 2 중 작은 2(칸 2)와 바뀐다. 칸 2의 자식은 칸 5의 5 하나뿐이고 6 &gt; 5라 한 번 더 바뀐다. 첫 번째 보기는 두 번째 교환을 빼먹은 것, 두 번째는 큰 자식 3 쪽으로 내려간 것, 네 번째는 상관없는 칸 3과 4까지 바꾼 것이다.</div></div>
+    <div class="quiz-q"><p>동료가 내리기를 “a[i]가 왼쪽 자식보다 크면 왼쪽과 바꾸고, 아니면 오른쪽 자식과 비교한다”로 짰다. 이 코드의 문제는?</p><div class="opts">
+      <button class="opt">비교 횟수가 늘어 O(log n)이 O(n)이 된다</button><button class="opt">완전 이진 트리 모양이 깨진다</button><button class="opt">아무 문제 없다. 어느 자식과 바꾸든 결국 제자리를 찾는다</button><button class="opt" data-correct>왼쪽 자식이 오른쪽보다 클 때 왼쪽을 올리면, 새 부모가 오른쪽 자식보다 커서 힙 성질이 깨진다</button>
+    </div><div class="quiz-exp">예를 들어 a[i] = 9, 왼쪽 5, 오른쪽 3이면 5를 올린 순간 부모 5 &gt; 오른쪽 자식 3이 된다. 반드시 더 작은 자식과 바꿔야 한다. 비교 횟수는 층마다 상수이므로 복잡도는 그대로고, 자리만 바꾸므로 모양도 깨지지 않는다.</div></div>
+    <div class="quiz-q"><p>메모리가 넉넉하지 않은 서버에서 10억 건의 로그를 한 번 훑으며 응답 시간이 가장 긴 100건을 남기려 한다. 가장 알맞은 방법은?</p><div class="opts">
+      <button class="opt">모든 값을 최대 힙에 넣고 100번 꺼낸다</button><button class="opt" data-correct>크기 100의 최소 힙을 두고, 루트보다 큰 값이 오면 루트와 바꾼다</button><button class="opt">크기 100의 최대 힙을 두고, 루트보다 작은 값이 오면 루트와 바꾼다</button><button class="opt">모두 배열에 모아 정렬한 뒤 뒤에서 100개를 고른다</button>
+    </div><div class="quiz-exp">최소 힙의 루트는 상위 100개 중 가장 작은 값, 즉 문턱이므로 새 값과 한 번 비교해 내보낼 것을 바로 정할 수 있다. 메모리는 100개분이다. 첫째와 넷째 보기는 10억 개를 모두 담아야 한다. 셋째는 가장 작은 100개를 고르는 방법이다.</div></div>
+    <div class="quiz-q"><p>아래에서부터 힙 만들기가 O(n)인 가장 핵심적인 이유는?</p><div class="opts">
+      <button class="opt">내리기가 올리기보다 비교를 적게 하기 때문</button><button class="opt">잎 노드에서는 내리기를 아예 시작하지 않기 때문</button><button class="opt">완전 이진 트리의 높이가 log₂ n이기 때문</button><button class="opt" data-correct>노드 대부분이 바닥 근처에 있어 조금만 내려가고, 멀리 내려가는 노드는 아주 적기 때문</button>
+    </div><div class="quiz-exp">높이 h인 노드는 약 n/2<sup>h+1</sup>개이고 각자 h칸까지만 내려가므로 합이 n을 넘지 않는다. 내리기는 층마다 비교가 2번으로 오히려 올리기보다 많다. 잎을 건너뛰는 것은 절반을 아끼지만 그것만으로는 O(n log n)을 O(n)으로 바꾸지 못한다. 높이 log₂ n은 하나씩 넣기에도 똑같이 성립한다.</div></div>
+    <div class="quiz-q"><p>그림 10-3의 상태(lo 꼭대기 29, 6개 / hi 꼭대기 31, 6개)에 배달 시간 30이 들어왔다. 갱신이 끝난 뒤의 중앙값은?</p><div class="opts">
+      <button class="opt">29.5</button><button class="opt">29</button><button class="opt">31</button><button class="opt" data-correct>30</button>
+    </div><div class="quiz-exp">30 &gt; lo의 꼭대기 29이므로 hi에 들어가 hi가 7개가 된다. |hi| &gt; |lo|이므로 hi의 최솟값 30을 lo로 옮기면 lo 7개, hi 6개다. 개수가 홀수이므로 중앙값은 lo의 꼭대기 30이다. 13개를 정렬하면 가운데(7번째) 값도 30이다.</div></div>
+    <div class="quiz-q"><p>파이썬 이벤트 시뮬레이션에서 사건을 (시각, 사건 정보 사전)으로 힙에 넣었더니 가끔 <code>TypeError</code>가 났다. 가장 좋은 고침은?</p><div class="opts">
+      <button class="opt" data-correct>(시각, 순번, 사건 정보)로 넣어 같은 시각이면 순번으로 가린다</button><button class="opt">시각에 작은 난수를 더해 같은 시각이 나오지 않게 한다</button><button class="opt">heapq 대신 정렬된 리스트에 bisect로 넣는다</button><button class="opt">시각을 정수로 바꾼다</button>
+    </div><div class="quiz-exp">시각이 같으면 튜플 비교가 다음 원소인 사전으로 넘어가는데 사전끼리는 크기를 비교할 수 없다. 늘 증가하는 순번을 사이에 두면 비교가 거기서 끝나고, 같은 시각 사건이 예약 순서대로 나온다. 난수는 결과를 바꾸고 재현을 어렵게 한다. bisect 리스트도 같은 시각에서 같은 비교를 하고, 넣기가 O(n)이다. 정수로 바꾸면 같은 시각이 오히려 늘어난다.</div></div>
+    <div class="quiz-q"><p>0부터 센 4-진 힙에서 칸 5의 부모와 자식 칸은?</p><div class="opts">
+      <button class="opt">부모 2, 자식 10~11</button><button class="opt" data-correct>부모 1, 자식 21~24</button><button class="opt">부모 1, 자식 20~23</button><button class="opt">부모 2, 자식 21~24</button>
+    </div><div class="quiz-exp">d-진 힙에서 부모는 ⌊(i − 1)/d⌋ = ⌊4/4⌋ = 1, 자식은 di + 1 ~ di + d = 21 ~ 24다. 첫 번째 보기는 이진 힙의 공식, 세 번째는 1부터 세는 공식과 섞은 것, 네 번째는 부모를 ⌊i/2⌋로 계산한 것이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  // 최소 힙 연산을 한 줄씩 기록한다. op는 "push"(x를 넣기) 또는 "pop". 반환 {steps, a(끝난 뒤 배열), top(꺼낸 값)}
+  // 단계마다 {a, line(의사 코드 줄), i(지금 칸), j(비교 상대 칸, 없으면 -1), cmp, swp, note}
+  function heapTrace(a0, op, x) {
+    const a = a0.slice(), steps = [];
+    let cmp = 0, swp = 0, top = null;
+    const rec = (line, i, j, note) => steps.push({ a: a.slice(), line, i, j, cmp, swp, note });
+    const swap = (p, q) => { const t = a[p]; a[p] = a[q]; a[q] = t; swp++; };
+    if (op === "push") {
+      a.push(x);
+      let i = a.length - 1;
+      rec(1, i, -1, `${x}을(를) 끝 칸 ${i}에 넣는다`);
+      for (;;) {
+        if (i === 0) { rec(2, 0, -1, "i = 0: 루트에 닿아 멈춘다"); break; }
+        const p = (i - 1) >> 1;
+        rec(3, i, p, `부모 칸 = (${i} − 1) // 2 = ${p}`);
+        cmp++;
+        if (a[p] <= a[i]) { rec(4, i, p, `부모 ${a[p]} ≤ ${a[i]}: 힙 성질이 맞아 멈춘다`); break; }
+        rec(4, i, p, `부모 ${a[p]} > ${a[i]}: 바꿔야 한다`);
+        swap(p, i); i = p;
+        rec(5, i, -1, `바꾸고 i ← ${i}`);
+      }
+      return { steps, a, top };
+    }
+    if (!a.length) { rec(6, -1, -1, "힙이 비어 있어 꺼낼 것이 없다"); return { steps, a, top }; }
+    top = a[0];
+    const last = a.pop();
+    if (a.length) a[0] = last;
+    rec(7, a.length ? 0 : -1, -1, a.length ? `최솟값 ${top}을(를) 꺼내고 끝 칸의 ${last}을(를) 루트로 옮긴다` : `마지막 원소 ${top}을(를) 꺼냈다`);
+    let i = 0;
+    const n = a.length;
+    if (n) rec(8, 0, -1, "루트에서 내리기 시작");
+    while (n && 2 * i + 1 < n) {
+      let c = 2 * i + 1;
+      rec(10, i, c, `왼쪽 자식 칸 = 2·${i} + 1 = ${c}`);
+      if (c + 1 < n) {
+        cmp++;
+        if (a[c + 1] < a[c]) { c = c + 1; rec(11, i, c, `오른쪽 자식 ${a[c]}이(가) 더 작다: c ← ${c}`); }
+        else rec(11, i, c, `왼쪽 자식 ${a[c]} ≤ 오른쪽 자식 ${a[c + 1]}: c는 그대로`);
+      }
+      cmp++;
+      if (a[i] <= a[c]) { rec(12, i, c, `${a[i]} ≤ 자식 ${a[c]}: 힙 성질이 맞아 멈춘다`); break; }
+      rec(12, i, c, `${a[i]} > 자식 ${a[c]}: 바꿔야 한다`);
+      swap(i, c); i = c;
+      rec(13, i, -1, `바꾸고 i ← ${i}`);
+    }
+    if (n && 2 * i + 1 >= n) rec(9, i, -1, `칸 ${i}에는 자식이 없다(2·${i} + 1 ≥ ${n})`);
+    rec(14, -1, -1, `${top}을(를) 돌려준다`);
+    return { steps, a, top };
+  }
+  // 내리기의 다음 선택: 자식이 없거나 a[i]가 더 작은 자식 이하이면 "stop", 아니면 더 작은 자식 쪽 "l"·"r"(같으면 왼쪽)
+  function siftChoice(a, i) {
+    const l = 2 * i + 1, r = l + 1;
+    if (l >= a.length) return "stop";
+    const c = r < a.length && a[r] < a[l] ? r : l;
+    return a[i] <= a[c] ? "stop" : c === l ? "l" : "r";
+  }
+  // 힙 a의 끝에 x를 넣고 올렸을 때 x가 멈추는 칸 번호(부모가 x 이하이면 멈춘다)
+  function siftUpLand(a, x) {
+    let i = a.length;
+    while (i > 0 && a[(i - 1) >> 1] > x) i = (i - 1) >> 1;
+    return i;
+  }
+  // 힙 만들기의 비교·교환 수. how "insert"(하나씩 넣고 올리기) 또는 "floyd"(아래에서부터 내리기)
+  function buildCount(arr, how) {
+    const a = Float64Array.from(arr), n = a.length;
+    let cmp = 0, swp = 0;
+    if (how === "insert") {
+      for (let k = 1; k < n; k++) {
+        let i = k;
+        while (i > 0) { const p = (i - 1) >> 1; cmp++; if (a[p] <= a[i]) break; const t = a[p]; a[p] = a[i]; a[i] = t; swp++; i = p; }
+      }
+    } else {
+      for (let s = (n >> 1) - 1; s >= 0; s--) {
+        let i = s;
+        for (;;) {
+          const l = 2 * i + 1;
+          if (l >= n) break;
+          let c = l;
+          if (l + 1 < n) { cmp++; if (a[l + 1] < a[l]) c = l + 1; }
+          cmp++;
+          if (a[i] <= a[c]) break;
+          const t = a[i]; a[i] = a[c]; a[c] = t; swp++; i = c;
+        }
+      }
+    }
+    return { cmp, swp, a };
+  }
+  // 스트림에서 가장 큰 k개를 크기 k 최소 힙으로 고른다. at 배열을 주면 교체가 일어난 위치(1부터)를 담는다. 반환 {cmp, repl(힙을 고친 횟수), heap}
+  function topKCount(arr, k, at) {
+    const h = new Float64Array(Math.max(1, k));
+    let size = 0, cmp = 0, repl = 0;
+    for (let t = 0; t < arr.length; t++) {
+      const x = arr[t];
+      if (size < k) {
+        let i = size++; h[i] = x;
+        while (i > 0) { const p = (i - 1) >> 1; cmp++; if (h[p] <= h[i]) break; const s = h[p]; h[p] = h[i]; h[i] = s; i = p; }
+        continue;
+      }
+      cmp++;
+      if (x <= h[0]) continue;
+      h[0] = x; repl++;
+      if (at) at.push(t + 1);
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        if (l >= size) break;
+        let c = l;
+        if (l + 1 < size) { cmp++; if (h[l + 1] < h[l]) c = l + 1; }
+        cmp++;
+        if (h[i] <= h[c]) break;
+        const s = h[i]; h[i] = h[c]; h[c] = s; i = c;
+      }
+    }
+    return { cmp, repl, heap: Array.from(h.subarray(0, size)) };
+  }
+  // 하향식 병합 정렬의 비교 수(전부 정렬하는 쪽의 비용)
+  function mergeSortCmp(arr) {
+    const a = Float64Array.from(arr), b = new Float64Array(a.length);
+    let cmp = 0;
+    const sort = (lo, hi) => {
+      if (hi - lo < 2) return;
+      const mid = (lo + hi) >> 1;
+      sort(lo, mid); sort(mid, hi);
+      let i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) { cmp++; b[k++] = a[j] < a[i] ? a[j++] : a[i++]; }
+      while (i < mid) b[k++] = a[i++];
+      while (j < hi) b[k++] = a[j++];
+      for (let t = lo; t < hi; t++) a[t] = b[t];
+    };
+    sort(0, a.length);
+    return cmp;
+  }
+  // k개의 정렬된 목록을 최소 힙으로 병합하며 기록한다. 힙 원소는 [값, 목록 번호, 목록 안 위치](값이 같으면 목록 번호가 작은 쪽이 먼저)
+  // record false면 단계를 남기지 않는다. 반환 {steps:[{heap, out, ptr, line, pick, cmp, scan}], cmp, scan(매번 남은 머리를 모두 훑었다면 든 비교 수), out}
+  function mergeTrace(lists, record = true) {
+    const h = [], out = [], ptr = lists.map(() => 0), steps = [];
+    let cmp = 0, scan = 0;
+    const less = (x, y) => { cmp++; return x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]); };
+    const up = (i) => { while (i > 0) { const p = (i - 1) >> 1; if (!less(h[i], h[p])) break; const t = h[i]; h[i] = h[p]; h[p] = t; i = p; } };
+    const down = (i) => { for (;;) { const l = 2 * i + 1; if (l >= h.length) break; let c = l; if (l + 1 < h.length && less(h[l + 1], h[l])) c = l + 1; if (!less(h[c], h[i])) break; const t = h[i]; h[i] = h[c]; h[c] = t; i = c; } };
+    const rec = (line, pick) => record && steps.push({ heap: h.map((e) => e.slice()), out: out.slice(), ptr: ptr.slice(), line, pick, cmp, scan });
+    lists.forEach((L, li) => { if (L.length) { h.push([L[0], li, 0]); up(h.length - 1); } });
+    rec(0, null);
+    while (h.length) {
+      const top = h[0];
+      scan += h.length - 1;
+      out.push(top[0]); ptr[top[1]] = top[2] + 1;
+      rec(2, top);
+      const L = lists[top[1]];
+      if (top[2] + 1 < L.length) { h[0] = [L[top[2] + 1], top[1], top[2] + 1]; down(0); rec(3, top); }
+      else { const last = h.pop(); if (h.length) { h[0] = last; down(0); } rec(4, top); }
+    }
+    rec(5, null);
+    return { steps, cmp, scan, out };
+  }
+  // 두 힙으로 중앙값을 유지한다. lo는 작은 절반(최대 힙), hi는 큰 절반(최소 힙). 반환 steps:[{x, lo, hi, line, med, note}]
+  function medianTrace(xs) {
+    const lo = AL.PQ((p, q) => q - p), hi = AL.PQ(), steps = [];
+    const med = () => (!lo.size() ? null : lo.size() > hi.size() ? lo.peek() : (lo.peek() + hi.peek()) / 2);
+    const rec = (x, line, note) => steps.push({ x, lo: lo.data().slice(), hi: hi.data().slice(), line, med: med(), note });
+    rec(null, -1, "아직 값이 없다");
+    xs.forEach((x) => {
+      if (!lo.size() || x <= lo.peek()) { lo.push(x); rec(x, 1, `${x} ≤ 작은 쪽의 최댓값이므로 작은 쪽(최대 힙)에 넣는다`); }
+      else { hi.push(x); rec(x, 2, `${x} > 작은 쪽의 최댓값 ${lo.peek()}이므로 큰 쪽(최소 힙)에 넣는다`); }
+      if (lo.size() > hi.size() + 1) { const v = lo.pop(); hi.push(v); rec(x, 3, `작은 쪽이 둘 더 많아 최댓값 ${v}을(를) 큰 쪽으로 옮긴다`); }
+      else if (hi.size() > lo.size()) { const v = hi.pop(); lo.push(v); rec(x, 4, `큰 쪽이 더 많아 최솟값 ${v}을(를) 작은 쪽으로 옮긴다`); }
+      rec(x, 5, lo.size() > hi.size() ? `개수가 홀수: 중앙값은 작은 쪽의 꼭대기 ${lo.peek()}` : `개수가 짝수: 두 꼭대기 ${lo.peek()}와 ${hi.peek()}의 평균`);
+    });
+    return steps;
+  }
+  // 배달 사건 시뮬레이션(가상의 모형). 기사 m명, 주문 간격은 평균 gap분의 지수 분포, 가게까지 4~12분, 배달 8~20분(균등).
+  // 사건을 시각 순서로 우선순위 큐에서 꺼낸다. 같은 시각이면 먼저 예약한 사건이 먼저다. T분 뒤의 주문은 만들지 않는다.
+  // 반환 {log:[{t, kind, ord, cour, pq, wait, busy, line}], orders:[{t0, ta, tp, td, c}], n}
+  function eventSim(m, gap, T, seed) {
+    const r = AL.rng(seed), pq = AL.PQ((p, q) => p.t - q.t || p.seq - q.seq), orders = [], waitQ = [], busy = new Array(m).fill(-1), log = [];
+    let seq = 0;
+    const at = (t, kind, ord, cour) => pq.push({ t: Math.round(t * 10) / 10, kind, ord, cour, seq: seq++ });
+    const assign = (t, o, c) => { busy[c] = o; orders[o].ta = t; orders[o].c = c; at(t + 4 + r() * 8, "pickup", o, c); };
+    at(r.exp(gap), "order", -1, -1);
+    while (pq.size() && log.length < 400) {
+      const e = pq.pop(), t = e.t;
+      let line = 1;
+      if (e.kind === "order") {
+        const o = orders.length; orders.push({ t0: t, ta: null, tp: null, td: null, c: -1 }); e.ord = o;
+        const nt = t + r.exp(gap);
+        if (nt <= T) at(nt, "order", -1, -1);
+        const c = busy.indexOf(-1);
+        if (c >= 0) assign(t, o, c); else waitQ.push(o);
+        e.cour = c; line = 2;
+      } else if (e.kind === "pickup") {
+        orders[e.ord].tp = t; at(t + 8 + r() * 12, "done", e.ord, e.cour); line = 3;
+      } else {
+        orders[e.ord].td = t; busy[e.cour] = -1;
+        if (waitQ.length) assign(t, waitQ.shift(), e.cour);
+        line = 4;
+      }
+      log.push({ t, kind: e.kind, ord: e.ord, cour: e.cour, line, pq: pq.data().map((x) => ({ t: x.t, kind: x.kind, ord: x.ord, cour: x.cour })).sort((p, q) => p.t - q.t), wait: waitQ.slice(), busy: busy.slice() });
+    }
+    return { log, orders, n: orders.length };
+  }
+  // d-진 최소 힙의 비교 수(키가 점점 커지는 다익스트라·이벤트 시뮬레이션 같은 작업). 먼저 n개를 넣고, 라운드마다
+  // 최솟값 꺼내기 1번, 새 키 넣기 1번, 무작위 원소의 키 줄이기 ups − 1번을 한다. 새 키는 방금 꺼낸 값 + 0~100,
+  // 줄인 키는 keys가 "avg"이면 방금 꺼낸 값과 원래 키 사이에서 고르고, "worst"이면 지금의 최솟값보다 작게 정해 루트까지 올라가게 한다(새 키도 같다).
+  // 반환 {up, down}(올리기 한 번·꺼내기 한 번의 평균 비교 수)
+  function daryCount(d, n, ups, rounds, keys, seed) {
+    const r = AL.rng(seed), h = new Float64Array(n + 1);
+    let size = 0, uc = 0, un = 0, dc = 0, dn = 0, on = false, base = 0;
+    const up = (i) => {
+      while (i > 0) { const p = Math.floor((i - 1) / d); if (on) uc++; if (h[p] <= h[i]) break; const t = h[p]; h[p] = h[i]; h[i] = t; i = p; }
+      if (on) un++;
+    };
+    const pop = () => {
+      const top = h[0]; h[0] = h[--size];
+      let i = 0;
+      for (;;) {
+        const f = d * i + 1;
+        if (f >= size) break;
+        let c = f;
+        const e = Math.min(f + d, size);
+        for (let k = f + 1; k < e; k++) { dc++; if (h[k] < h[c]) c = k; }
+        dc++;
+        if (h[i] <= h[c]) break;
+        const t = h[i]; h[i] = h[c]; h[c] = t; i = c;
+      }
+      dn++;
+      return top;
+    };
+    for (let k = 0; k < n; k++) { h[size] = r() * 100; up(size++); }
+    on = true;
+    for (let k = 0; k < rounds; k++) {
+      base = pop();
+      const w = keys === "worst";
+      h[size] = w ? h[0] - 1 - r() : base + r() * 100; up(size++);
+      for (let j = 1; j < ups; j++) { const i = r.int(size); h[i] = w ? h[0] - 1 - r() : base + r() * (h[i] - base); up(i); }
+    }
+    return { up: un ? uc / un : 0, down: dn ? dc / dn : 0 };
+  }
+
+  const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // 완전 d-진 트리에서 칸 i의 좌표(층마다 고르게)
+  const nodeXY = (i, d, x0, w, y0, dy) => {
+    let depth = 0, first = 0, cnt = 1;
+    while (i >= first + cnt) { first += cnt; cnt *= d; depth++; }
+    return [x0 + ((i - first + 0.5) * w) / cnt, y0 + depth * dy];
+  };
+  const levelsOf = (n, d) => { let L = 0, tot = 0, cnt = 1; while (tot < n) { tot += cnt; cnt *= d; L++; } return L; };
+  // 배열 a를 힙 트리로 그린다. o.style(i) → {fill, stroke, lw, text, bold}. 반환: 노드마다 {x, y, r}
+  const drawTree = (ctx, a, bx, o = {}) => {
+    const P = ST.palette(), n = a.length, d = o.d || 2;
+    if (!n) { ST.text(ctx, o.empty || "비어 있음", bx.x + bx.w / 2, bx.y + 20, { align: "center", color: P.dim, size: 12 }); return []; }
+    const L = levelsOf(n, d), leafW = bx.w / Math.pow(d, L - 1);
+    const r = Math.max(7, Math.min(o.r0 || 18, leafW / 2 - 1.5));
+    const dy = L > 1 ? (bx.h - 2 * r) / (L - 1) : 0;
+    const pos = a.map((_, i) => nodeXY(i, d, bx.x, bx.w, bx.y + r, dy));
+    ctx.strokeStyle = P.border; ctx.lineWidth = 1.5;
+    for (let i = 1; i < n; i++) { const p = Math.floor((i - 1) / d); ctx.beginPath(); ctx.moveTo(pos[p][0], pos[p][1]); ctx.lineTo(pos[i][0], pos[i][1]); ctx.stroke(); }
+    a.forEach((v, i) => {
+      const s = (o.style && o.style(i)) || {}, [x, y] = pos[i];
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+      ctx.fillStyle = s.fill || P.surface; ctx.fill();
+      ctx.strokeStyle = s.stroke || P.border; ctx.lineWidth = s.lw || 1.2; ctx.stroke();
+      const label = o.label ? o.label(v, i) : String(v);
+      ST.text(ctx, label, x, y + 0.5, { align: "center", size: Math.max(9, Math.min(14, r * (label.length > 2 ? 0.62 : 0.8))), mono: true, bold: !!s.bold, color: s.text || P.text });
+      if (o.idx && r >= 11) ST.text(ctx, String(i), x + r + 1, y - r + 1, { size: 10, color: P.faint, mono: true });
+    });
+    return pos.map(([x, y]) => ({ x, y, r }));
+  };
+  const lines = (id) => $(id).querySelectorAll(".ln");
+  const mark = (lns, k) => lns.forEach((el, i) => el.classList.toggle("on", i === k));
+
+  /* 1. 넣기와 꺼내기 한 줄씩 */
+  {
+    const CAP = 20, LN = lines("hp-code");
+    let rnd = 1, before = [2, 5, 3, 9, 6, 8, 4, 12, 10, 7], op = "push", tr = heapTrace(before, "push", 1), sp = null;
+    const state = (k) => (k === 0 ? { a: before, line: -1, i: -1, j: -1, cmp: 0, swp: 0, note: "시작 전" } : tr.steps[k - 1]);
+    const size = { height: 370 };
+    const view = ST.canvas("#cv-hp", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = state(k), a = s.a, small = w < 480;
+      const perRow = Math.max(1, Math.min(CAP, Math.floor((w - 16) / (small ? 28 : 36)))), cw = Math.min(40, (w - 16) / perRow), rows = Math.ceil(CAP / perRow);
+      const arrTop = h - rows * 44 - 4;
+      drawTree(ctx, a, { x: 8, y: 30, w: w - 16, h: arrTop - 44 }, { r0: 18, idx: true, empty: "힙이 비어 있다", style: (i) => (i === s.i ? { fill: P.accent, stroke: P.accent, text: P.onAccent, bold: true } : i === s.j ? { stroke: P.c2, lw: 3 } : null) });
+      a.forEach((v, i) => {
+        const x = 8 + (i % perRow) * cw, y = arrTop + Math.floor(i / perRow) * 44;
+        ST.box(ctx, x + 1, y, cw - 2, 24, { fill: i === s.i ? P.accent : P.surface, stroke: i === s.j ? P.c2 : P.border, lw: i === s.j ? 2.5 : 1, text: String(v), mono: true, size: small ? 11 : 13, color: i === s.i ? P.onAccent : P.text, r: 4 });
+        ST.text(ctx, String(i), x + cw / 2, y + 33, { align: "center", size: 10, color: P.faint, mono: true });
+      });
+      let f = "부모 (i − 1) // 2 · 자식 2i + 1, 2i + 2";
+      if (s.line === 3) f = `부모 = (${s.i} − 1) // 2 = ${s.j}`;
+      else if (s.line === 10) f = `왼쪽 자식 = 2·${s.i} + 1 = ${2 * s.i + 1}`;
+      ST.text(ctx, f, 8, 14, { size: 12, color: P.dim });
+      if (op === "pop" && k > 0 && tr.top != null) ST.text(ctx, "꺼낸 값 " + tr.top, w - 8, 14, { align: "right", size: 13, bold: true, color: P.ok });
+    }, size);
+    sp = ST.stepper("hp-step", {
+      total: () => tr.steps.length, speed: 2.5,
+      onStep: (k) => {
+        const s = state(k), a = s.a;
+        mark(LN, s.line);
+        const jn = s.line === 3 || s.line === 4 ? "p" : "c";
+        $("hp-vars").innerHTML = `<span>i = <b>${s.i < 0 ? "—" : s.i}</b></span><span>${jn} = <b>${s.j < 0 ? "—" : s.j}</b></span><span>a[i] = <b>${s.i >= 0 && s.i < a.length ? a[s.i] : "—"}</b></span><span>a[${jn}] = <b>${s.j >= 0 && s.j < a.length ? a[s.j] : "—"}</b></span><span>n = <b>${a.length}</b></span>`;
+        ST.stat("hp-o1", `${a.length}개 · 높이 ${a.length ? Math.floor(Math.log2(a.length)) : 0}`);
+        ST.stat("hp-o2", `${s.cmp} / ${s.swp}`);
+        ST.stat("hp-o3", k === 0 ? (op === "push" ? "넣기 시작 전" : "꺼내기 시작 전") : s.note);
+        view.redraw();
+      },
+    });
+    const run = (o, x) => { before = tr.a; op = o; tr = heapTrace(before, o, x); sp.reset(); if (!still) sp.play(); };
+    $("hp-push").onclick = () => {
+      if (tr.a.length >= CAP) { ST.stat("hp-o3", `힙이 가득 찼다(${CAP}개). 먼저 꺼내 보자`); return; }
+      const x = ST.clamp(Math.round(Number($("hp-x").value)) || 1, 1, 99);
+      $("hp-x").value = x; run("push", x);
+    };
+    $("hp-pop").onclick = () => run("pop");
+    $("hp-rand").onclick = () => {
+      const r = AL.rng(++rnd), vals = AL.range(9 + r.int(5), () => 1 + r.int(60));
+      tr = { a: Array.from(buildCount(vals, "floyd").a), steps: [] };
+      run("pop");
+    };
+  }
+
+  /* 2. 직접 해보기: 내릴 자식과 멈출 칸 */
+  {
+    let mode = "down", rnd = 100, a = [], i = 0, x = 0, path = [], done = false, right = 0, tries = 0, swaps = 0, land = -1, pos = [];
+    const msg = (t, cls) => { const el = $("sf-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const score = () => {
+      ST.stat("sf-o1", `${right} / ${tries}`);
+      ST.stat("sf-o2", mode === "down" ? `교환 ${swaps}번${done ? " · 완성" : ""}` : `새 값 ${x}${done ? " · 완성" : ""}`);
+    };
+    const view = ST.canvas("#cv-sf", (ctx, w, h) => {
+      const P = ST.palette();
+      const show = mode === "up" && !done ? a.concat([x]) : a;
+      const kids = [2 * i + 1, 2 * i + 2];
+      pos = drawTree(ctx, show, { x: 8, y: 16, w: w - 16, h: h - 28 }, {
+        r0: 19, idx: true,
+        style: (k) => {
+          if (mode === "down") {
+            if (k === i) return done ? { fill: P.ok, stroke: P.ok, text: P.onAccent, bold: true } : { stroke: P.accent, lw: 3.5, bold: true };
+            if (!done && kids.includes(k)) return { stroke: P.c2, lw: 2.5 };
+            return null;
+          }
+          if (done) return k === land ? { fill: P.ok, stroke: P.ok, text: P.onAccent, bold: true } : null;
+          if (k === show.length - 1) return { fill: P.accent, stroke: P.accent, text: P.onAccent, bold: true };
+          if (path.includes(k)) return { stroke: P.c2, lw: 2.5 };
+          return null;
+        },
+      });
+    }, { aspect: 0.5, minHeight: 250, maxHeight: 330 });
+    const pathButtons = () => {
+      const host = $("sf-up");
+      host.innerHTML = "";
+      if (mode !== "up") return;
+      const n = a.length;
+      path.forEach((k) => {
+        const b = document.createElement("button");
+        b.className = "btn"; b.textContent = k === n ? `칸 ${k}(끝, 그대로)` : `칸 ${k}(지금 ${a[k]})`;
+        b.onclick = () => chooseUp(k);
+        host.appendChild(b);
+      });
+    };
+    const newProblem = () => {
+      const r = AL.rng(++rnd), vals = r.sample(AL.range(60, (k) => k + 1), 11 + r.int(5));
+      done = false; swaps = 0; land = -1;
+      if (mode === "down") {
+        const h = Array.from(buildCount(vals, "floyd").a), last = h.pop();
+        h[0] = last; a = h; i = 0;
+        msg(`최솟값을 꺼내고 끝 칸의 ${last}을(를) 루트로 옮겼다. 어느 쪽과 바꿀까, 아니면 멈출까?`);
+      } else {
+        a = Array.from(buildCount(vals.slice(1), "floyd").a); x = vals[0];
+        path = [a.length]; let k = a.length; while (k > 0) { k = (k - 1) >> 1; path.push(k); }
+        msg(`${x}을(를) 끝 칸 ${a.length}에 넣었다. 올리기를 마치면 어느 칸에 멈출까?`);
+      }
+      $("sf-down").style.display = mode === "down" ? "" : "none";
+      $("sf-up").style.display = mode === "up" ? "" : "none";
+      pathButtons(); score(); view.redraw();
+    };
+    const chooseDown = (c) => {
+      if (mode !== "down" || done) return;
+      tries++;
+      const ans = siftChoice(a, i), l = 2 * i + 1, rr = l + 1, has = (k) => k < a.length;
+      const small = has(rr) && a[rr] < a[l] ? rr : l;
+      if (c === ans) {
+        right++;
+        if (c === "stop") { done = true; msg(has(l) ? `맞다. ${a[i]} ≤ 더 작은 자식 ${a[small]}이므로 여기서 멈춘다. 힙 성질이 다시 성립한다.` : `맞다. 칸 ${i}에는 자식이 없으므로 여기서 멈춘다. 힙 완성.`, "ok"); }
+        else {
+          const ch = c === "l" ? l : rr, other = c === "l" ? rr : l;
+          msg(`맞다. ${has(other) ? `${a[ch]} < ${a[other]}이고 ` : ""}${a[i]} > ${a[ch]}이므로 바꿨다. 다음은?`, "ok");
+          const t = a[i]; a[i] = a[ch]; a[ch] = t; i = ch; swaps++;
+        }
+      } else if (ans === "stop") {
+        msg(has(l) ? `${a[i]}은(는) 더 작은 자식 ${a[small]} 이하라 이미 제자리다. 여기서 멈춰야 한다.` : `칸 ${i}에는 자식이 없다. 여기서 멈춘다.`, "bad");
+      } else if (c === "stop") {
+        msg(`${a[i]} > 자식 ${a[small]}이므로 아직 힙 성질이 깨져 있다. 더 내려가야 한다.`, "bad");
+      } else {
+        const ch = c === "l" ? l : rr;
+        msg(has(ch) ? `${a[ch]}보다 ${a[small]}이(가) 더 작다. 큰 쪽을 올리면 새 부모 ${a[ch]} > ${a[small]}가 되어 힙 성질이 깨진다.` : "그쪽에는 자식이 없다.", "bad");
+      }
+      score(); view.redraw();
+    };
+    const chooseUp = (k) => {
+      if (mode !== "up" || done) return;
+      tries++;
+      const ans = siftUpLand(a, x), par = (q) => (q - 1) >> 1;
+      if (k === ans) {
+        right++; done = true; land = ans;
+        msg(ans === 0 ? `맞다. ${x}은(는) 경로의 모든 값보다 작아 루트까지 올라간다.` : `맞다. 칸 ${par(ans)}의 ${a[par(ans)]} ≤ ${x}이므로 칸 ${ans}에서 멈춘다.`, "ok");
+        a = heapTrace(a, "push", x).a;
+      } else if (k < ans) msg(`칸 ${par(ans)}의 ${a[par(ans)]} < ${x}이므로 ${x}은(는) 그보다 위로 올라갈 수 없다.`, "bad");
+      else msg(`칸 ${k}의 부모 칸 ${par(k)}에 있는 ${a[par(k)]}이(가) ${x}보다 크므로 아직 더 올라가야 한다.`, "bad");
+      pathButtons(); score(); view.redraw();
+    };
+    $("sf-l").onclick = () => chooseDown("l");
+    $("sf-r").onclick = () => chooseDown("r");
+    $("sf-stop").onclick = () => chooseDown("stop");
+    $("sf-new").onclick = newProblem;
+    $("sf-hint").onclick = () => {
+      if (done) { msg("이 문제는 끝났다. ‘새 문제’를 누르자."); return; }
+      if (mode === "down") { const c = siftChoice(a, i); msg(`힌트: ${c === "stop" ? "여기서 멈춘다" : c === "l" ? "왼쪽 자식과 바꾼다" : "오른쪽 자식과 바꾼다"}. 두 자식 중 작은 쪽과 지금 값을 비교해 보자.`); }
+      else msg(`힌트: 칸 ${siftUpLand(a, x)}에서 멈춘다. 경로를 아래에서부터 따라 올라가며 부모가 ${x}보다 큰 동안만 올라간다.`);
+    };
+    $("cv-sf").addEventListener("pointerdown", (ev) => {
+      const rc = ev.currentTarget.getBoundingClientRect(), px = ev.clientX - rc.left, py = ev.clientY - rc.top;
+      const k = pos.findIndex((p) => (p.x - px) ** 2 + (p.y - py) ** 2 <= (p.r + 6) ** 2);
+      if (k < 0 || done) return;
+      if (mode === "down") {
+        if (k === i) chooseDown("stop"); else if (k === 2 * i + 1) chooseDown("l"); else if (k === 2 * i + 2) chooseDown("r");
+        else msg("지금 칸의 자식을 누르거나, 지금 칸을 눌러 멈춘다.");
+      } else if (path.includes(k)) chooseUp(k);
+    });
+    ST.seg("sf-mode", (v) => { mode = v; newProblem(); });
+    newProblem();
+  }
+
+  /* 3. 힙 만들기 경주 */
+  {
+    const NS = [1000, 2000, 5000, 10000, 20000, 50000, 100000];
+    let data = null, view = null;
+    const compute = () => {
+      const N = NS[ni()], shape = sh();
+      data = { N, pts: AL.range(12, (k) => { const n = Math.round((N * (k + 1)) / 12), a = AL.makeArray(n, shape, 1), p = buildCount(a, "insert"), q = buildCount(a, "floyd"); return { n, ins: { cmp: p.cmp, swp: p.swp }, fl: { cmp: q.cmp, swp: q.swp } }; }) };
+    };
+    const redo = () => { compute(); if (view) view.redraw(); };
+    const sh = ST.seg("bd-shape", redo), met = ST.seg("bd-metric", () => view && view.redraw());
+    const ni = ST.range("bd-n", (v) => ST.num(NS[v]), redo);
+    compute();
+    view = ST.canvas("#cv-bd", (ctx, w, h) => {
+      const P = ST.palette(), m = met(), N = data.N, pts = data.pts;
+      const theo1 = (n) => n * Math.log2(n), theo2 = (n) => (m === "cmp" ? 2 * n : n);
+      const ymax = Math.max(theo1(N), ...pts.map((p) => Math.max(p.ins[m], p.fl[m]))) * 1.05;
+      const xs = AL.linspace(N / 40, N, 40);
+      ST.chart(ctx, null, {
+        x: [0, N], y: [0, ymax], xLabel: "원소 수 n", yLabel: m === "cmp" ? "비교 횟수" : "교환 횟수", xFmt: (v) => ST.kn(v), yFmt: (v) => ST.kn(v),
+        series: [
+          { data: xs.map((n) => [n, theo1(n)]), color: P.c1, width: 1.2, dash: [5, 4] },
+          { data: xs.map((n) => [n, theo2(n)]), color: P.c2, width: 1.2, dash: [5, 4] },
+          { data: [[0, 0], ...pts.map((p) => [p.n, p.ins[m]])], color: P.c1, width: 2.6 },
+          { data: [[0, 0], ...pts.map((p) => [p.n, p.fl[m]])], color: P.c2, width: 2.6 },
+        ],
+      });
+      const last = pts[pts.length - 1];
+      ST.stat("bd-o1", ST.num(last.ins[m]));
+      ST.stat("bd-o2", ST.num(last.fl[m]));
+      ST.stat("bd-o3", `${(last.ins[m] / N).toFixed(2)} vs ${(last.fl[m] / N).toFixed(2)}`);
+    }, { aspect: 0.55, minHeight: 280, maxHeight: 400 });
+  }
+
+  /* 4. 상위 k개 */
+  {
+    const KS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000], cache = {};
+    let res = null, view = null;
+    const harm = (n) => { let s = 0; for (let t = 1; t <= n; t++) s += 1 / t; return s; };
+    const compute = () => {
+      const n = Number(nn()), shape = sh(), k = Math.min(KS[ki()], n), key = n + shape;
+      if (!cache[key]) { const a = AL.makeArray(n, shape, 1); cache[key] = { a, sortCmp: mergeSortCmp(a) }; }
+      const at = [], r = topKCount(cache[key].a, k, at);
+      res = { n, k, shape, at, cmp: r.cmp, repl: r.repl, sortCmp: cache[key].sortCmp, exp: k * (harm(n) - harm(k)) };
+    };
+    const redo = () => { compute(); if (view) view.redraw(); };
+    const nn = ST.seg("tk-n", redo), sh = ST.seg("tk-shape", redo);
+    const ki = ST.range("tk-k", (v) => String(KS[v]), redo);
+    compute();
+    view = ST.canvas("#cv-tk", (ctx, w, h) => {
+      const P = ST.palette(), { n, k, at } = res, top = 74;
+      // 비교 횟수 막대(같은 눈금)
+      const mx = Math.max(res.cmp, res.sortCmp), bw = w - 150;
+      [["힙", res.cmp, P.c1], ["정렬", res.sortCmp, P.c2]].forEach(([name, v, col], j) => {
+        const y = 10 + j * 28;
+        ST.text(ctx, name, 8, y + 10, { size: 12, color: P.dim });
+        ctx.fillStyle = col; ctx.globalAlpha = 0.85; ctx.fillRect(44, y, Math.max(2, (bw * v) / mx), 20); ctx.globalAlpha = 1;
+        ST.text(ctx, ST.num(v) + "번", 50 + Math.max(2, (bw * v) / mx), y + 10, { size: 12, color: P.text, mono: true });
+      });
+      // 교체 누계
+      const ts = [], ys = [];
+      const step = Math.max(1, Math.floor(at.length / 400));
+      for (let j = 0; j < at.length; j += step) { ts.push(at[j]); ys.push(j + 1); }
+      if (at.length) { ts.push(at[at.length - 1]); ys.push(at.length); }
+      const ser = ts.map((t, j) => [t, ys[j]]);
+      if (ser.length) ser.push([n, at.length]);
+      const geo = AL.range(60, (j) => Math.round(k + 1 + (n - k - 1) * Math.pow(j / 59, 3))).filter((t, j, arr) => j === 0 || t > arr[j - 1]);
+      let H = 0, tPrev = k; const theo = [];
+      geo.forEach((t) => { for (let u = tPrev + 1; u <= t; u++) H += 1 / u; tPrev = t; theo.push([t, k * H]); });
+      const ymax = Math.max(10, at.length, res.exp) * 1.3;
+      ST.chart(ctx, { x: 64, y: top, w: w - 64 - 18, h: h - top - 46 }, {
+        x: [Math.max(1, k), n], y: [1, ymax], logX: true, logY: true, xLabel: "지금까지 본 값 t(로그 눈금)", yLabel: "교체 누계(로그)", xFmt: (v) => ST.kn(v), yFmt: (v) => ST.kn(v),
+        series: [{ data: theo, color: P.dim, width: 1.4, dash: [5, 4] }, { data: ser, color: P.c1, width: 2.4 }],
+      });
+      if (!at.length) ST.text(ctx, "처음 k개 뒤로 한 번도 교체되지 않았다", 64 + (w - 82) / 2, top + (h - top - 46) / 2, { align: "center", size: 12, color: P.dim });
+      ST.stat("tk-o1", ST.num(res.cmp));
+      ST.stat("tk-o2", ST.num(res.sortCmp));
+      ST.stat("tk-o3", `${ST.num(res.repl)} / ${res.shape === "perm" ? ST.num(Math.round(res.exp)) : "—"}`);
+      ST.stat("tk-o4", `${ST.num(k)}개 vs ${ST.num(n)}개`);
+    }, { aspect: 0.6, minHeight: 300, maxHeight: 420 });
+  }
+
+  /* 5. k개 목록 병합 */
+  {
+    const EX = "3 9 15 21 / 1 8 12 / 5 6 20 25 / 2 11 13", NAMES = "ABCDEFGH", LN = lines("mg-code");
+    let lists = [], tr = null, rnd = 10, sp = null, view = null;
+    const parse = (s) => String(s).split("/").map((p) => (p.match(/\d+/g) || []).map(Number).filter((v) => v <= 999).slice(0, 12).sort((x, y) => x - y)).filter((L) => L.length).slice(0, 8);
+    const total = () => lists.reduce((s, L) => s + L.length, 0);
+    const size = { height: 340 };
+    const fit = () => { size.height = 46 + Math.max(1, lists.length) * 28 + 150 + 80; if (view) view.resize(); };
+    const load = (s) => { lists = parse(s); $("mg-in").value = lists.map((L) => L.join(" ")).join(" / "); tr = mergeTrace(lists); fit(); if (sp) sp.reset(); };
+    load(EX);
+    view = ST.canvas("#cv-mg", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = tr.steps[Math.min(k, tr.steps.length - 1)], small = w < 480;
+      if (!lists.length) { ST.text(ctx, "목록을 입력하세요", w / 2, h / 2, { align: "center", color: P.dim }); return; }
+      const maxLen = Math.max(...lists.map((L) => L.length)), lw = 34, cw = Math.min(34, (w - lw - 12) / maxLen);
+      ST.text(ctx, "목록", 8, 12, { size: 12, color: P.dim });
+      lists.forEach((L, li) => {
+        const y = 24 + li * 28;
+        ST.text(ctx, NAMES[li], 12, y + 11, { size: 12, bold: true, color: P.dim });
+        L.forEach((v, j) => {
+          const used = j < s.ptr[li], head = j === s.ptr[li], hot = s.pick && s.pick[1] === li && s.pick[2] === j;
+          ST.box(ctx, lw + j * cw, y, cw - 3, 22, { fill: hot ? P.accent : P.surface, stroke: head ? P.c2 : P.border, lw: head ? 2.2 : 1, text: String(v), mono: true, size: small ? 10 : 12, color: hot ? P.onAccent : used ? P.faint : P.text, r: 4 });
+        });
+      });
+      const ty = 30 + lists.length * 28;
+      ST.text(ctx, `힙(${s.heap.length}개)`, 8, ty + 6, { size: 12, color: P.dim });
+      drawTree(ctx, s.heap, { x: 8, y: ty + 16, w: w - 16, h: 120 }, { r0: 17, label: (e) => e[0] + NAMES[e[1]], empty: "힙이 비었다", style: (i) => (i === 0 ? { stroke: P.c2, lw: 2.5, bold: true } : { stroke: P.c2, lw: 1.2 }) });
+      const oy = ty + 150, per = Math.max(4, Math.floor((w - 16) / (small ? 26 : 30))), ow = (w - 16) / per;
+      const out = s.out, shown = out.length > per ? out.slice(out.length - per + 1) : out;
+      ST.text(ctx, `출력(${out.length} / ${total()})`, 8, oy + 6, { size: 12, color: P.dim });
+      const cells = out.length > per ? ["…"].concat(shown) : shown;
+      cells.forEach((v, j) => ST.box(ctx, 8 + j * ow, oy + 18, ow - 3, 22, { fill: j === cells.length - 1 && s.line === 2 ? P.accent : P.surface, stroke: P.ok, text: String(v), mono: true, size: small ? 10 : 12, color: j === cells.length - 1 && s.line === 2 ? P.onAccent : P.text, r: 4 }));
+    }, size);
+    sp = ST.stepper("mg-step", {
+      total: () => tr.steps.length - 1, speed: 2,
+      onStep: (k) => {
+        const s = tr.steps[Math.min(k, tr.steps.length - 1)];
+        mark(LN, s.line);
+        $("mg-vars").innerHTML = `<span>꺼낸 값 = <b>${s.pick ? s.pick[0] : "—"}</b></span><span>목록 = <b>${s.pick ? NAMES[s.pick[1]] : "—"}</b></span><span>힙 크기 = <b>${s.heap.length}</b></span><span>비교 = <b>${s.cmp}</b></span>`;
+        ST.stat("mg-o1", `${s.cmp} / ${tr.cmp}`);
+        ST.stat("mg-o2", String(tr.scan));
+        ST.stat("mg-o3", `${s.out.length} / ${total()}`);
+        if (view) view.redraw();
+      },
+    });
+    $("mg-in").addEventListener("change", () => load($("mg-in").value));
+    $("mg-ex").onclick = () => load(EX);
+    $("mg-rand").onclick = () => { const r = AL.rng(++rnd); load(AL.range(8, () => AL.range(3 + r.int(6), () => 1 + r.int(99)).join(" ")).join(" / ")); };
+  }
+
+  /* 6. 두 힙으로 중앙값 */
+  {
+    const LN = lines("md-code");
+    let xs = [], st = null, rnd = 20, sp = null;
+    const parse = (s) => (String(s).match(/\d+/g) || []).map(Number).filter((v) => v >= 1 && v <= 999).slice(0, 30);
+    const load = () => { st = medianTrace(xs); if (sp) sp.reset(); };
+    const idxAt = (k) => { let c = 0; for (let j = 1; j <= k; j++) if (st[j].line === 1 || st[j].line === 2) c++; return c; };
+    const fmtMed = (v) => (v == null ? "—" : Number.isInteger(v) ? String(v) : v.toFixed(1));
+    xs = parse($("md-in").value); load();
+    const view = ST.canvas("#cv-md", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = st[k], seen = idxAt(k), small = w < 480;
+      if (!xs.length) { ST.text(ctx, "배달 시간을 입력하세요", w / 2, h / 2, { align: "center", color: P.dim }); return; }
+      const per = Math.min(xs.length, Math.max(8, Math.floor((w - 16) / (small ? 24 : 30)))), cw = (w - 16) / per, first = seen > per ? seen - per : 0;
+      for (let j = 0; j < per && first + j < xs.length; j++) {
+        const t = first + j, cur = t === seen - 1, past = t < seen;
+        ST.box(ctx, 8 + j * cw, 8, cw - 3, 24, { fill: cur ? P.accent : P.surface, text: String(xs[t]), mono: true, size: small ? 10 : 12, color: cur ? P.onAccent : past ? P.text : P.faint, r: 4 });
+      }
+      const half = (w - 24) / 2, ty = 66, th = h - ty - 12;
+      ST.text(ctx, `lo · 최대 힙 (${s.lo.length}개)`, 8 + half / 2, 50, { align: "center", size: 12, bold: true, color: P.c1 });
+      ST.text(ctx, `hi · 최소 힙 (${s.hi.length}개)`, 16 + half * 1.5, 50, { align: "center", size: 12, bold: true, color: P.c2 });
+      drawTree(ctx, s.lo, { x: 8, y: ty, w: half, h: th - 30 }, { r0: 17, style: (i) => (i === 0 ? { stroke: P.c1, lw: 3, bold: true } : { stroke: P.c1, lw: 1.2 }) });
+      drawTree(ctx, s.hi, { x: 16 + half, y: ty, w: half, h: th - 30 }, { r0: 17, style: (i) => (i === 0 ? { stroke: P.c2, lw: 3, bold: true } : { stroke: P.c2, lw: 1.2 }) });
+      ST.text(ctx, "중앙값 " + fmtMed(s.med), w / 2, h - 14, { align: "center", size: 14, bold: true, color: P.accent });
+    }, { aspect: 0.62, minHeight: 300, maxHeight: 380 });
+    sp = ST.stepper("md-step", {
+      total: () => st.length - 1, speed: 2,
+      onStep: (k) => {
+        const s = st[k], seen = idxAt(k), pre = xs.slice(0, seen);
+        mark(LN, s.line);
+        $("md-vars").innerHTML = `<span>x = <b>${s.x == null ? "—" : s.x}</b></span><span>|lo| = <b>${s.lo.length}</b></span><span>|hi| = <b>${s.hi.length}</b></span><span>lo.top = <b>${s.lo.length ? s.lo[0] : "—"}</b></span><span>hi.top = <b>${s.hi.length ? s.hi[0] : "—"}</b></span>`;
+        ST.stat("md-o1", fmtMed(s.med));
+        ST.stat("md-o2", pre.length ? fmtMed(AL.median(pre)) : "—");
+        ST.stat("md-o3", s.note);
+        view.redraw();
+      },
+    });
+    $("md-in").addEventListener("change", () => { xs = parse($("md-in").value); $("md-in").value = xs.join(" "); load(); });
+    $("md-rand").onclick = () => { const r = AL.rng(++rnd); xs = AL.range(15, () => ST.clamp(Math.round(r.lognormal(Math.log(28), 0.35)), 5, 180)); $("md-in").value = xs.join(" "); load(); };
+  }
+
+  /* 7. 배달 사건 시뮬레이션 */
+  {
+    const LN = lines("ev-code"), KIND = { order: "주문 생성", pickup: "가게 도착", done: "배달 완료" }, T = 120;
+    let seed = 1, sim = null, endT = T, sp = null, view = null;
+    const recompute = () => { sim = eventSim(mm(), gg(), T, seed); endT = Math.max(T, ...sim.log.map((e) => e.t)); fit(); if (sp) { sp.refresh(); sp.set(Math.min(12, sim.log.length)); } };
+    const mm = ST.range("ev-m", (v) => v + "명", recompute), gg = ST.range("ev-gap", (v) => v + "분", recompute);
+    sim = eventSim(mm(), gg(), T, seed); endT = Math.max(T, ...sim.log.map((e) => e.t));
+    const size = { height: 300 };
+    function fit() { size.height = 70 + (mm() + 1) * 34; if (view) view.resize(); }
+    view = ST.canvas("#cv-ev", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), e = k ? sim.log[k - 1] : null, now = e ? e.t : 0, m = mm(), left = w < 480 ? 46 : 58;
+      const X = (t) => left + ((w - left - 12) * t) / endT, rowY = (r) => 28 + r * 34;
+      ST.text(ctx, "주문", 6, rowY(0), { size: 12, color: P.dim });
+      for (let c = 0; c < m; c++) ST.text(ctx, "기사 " + (c + 1), 6, rowY(c + 1), { size: 12, color: P.dim });
+      ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+      for (let t = 0; t <= endT; t += 30) { ctx.beginPath(); ctx.moveTo(X(t), 12); ctx.lineTo(X(t), rowY(m) + 14); ctx.stroke(); ST.text(ctx, t + "분", X(t), rowY(m) + 28, { align: "center", size: 11, color: P.dim }); }
+      const seg = (r, a, b, col) => { if (b <= a) return; ctx.fillStyle = col; ctx.globalAlpha = 0.8; ctx.fillRect(X(a), rowY(r) - 7, Math.max(1.5, X(b) - X(a)), 14); ctx.globalAlpha = 1; };
+      sim.orders.forEach((o) => {
+        if (o.t0 > now) return;
+        const assigned = o.ta != null && o.ta <= now;
+        if (!assigned || o.ta > o.t0) { ctx.strokeStyle = P.warn; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(o.t0), rowY(0)); ctx.lineTo(X(assigned ? o.ta : now), rowY(0)); ctx.stroke(); }
+        ctx.fillStyle = P.text; ctx.fillRect(X(o.t0) - 1, rowY(0) - 8, 2, 16);
+        if (assigned) {
+          seg(o.c + 1, o.ta, o.tp != null ? Math.min(o.tp, now) : now, P.c1);
+          if (o.tp != null && o.tp <= now) seg(o.c + 1, o.tp, o.td != null ? Math.min(o.td, now) : now, P.c3);
+        }
+      });
+      if (e) e.pq.forEach((q) => { const r = q.kind === "order" ? 0 : sim.orders[q.ord].c + 1; ctx.strokeStyle = P.c2; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(q.t), rowY(r), 5, 0, 7); ctx.stroke(); });
+      ctx.strokeStyle = P.accent; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(now), 10); ctx.lineTo(X(now), rowY(m) + 14); ctx.stroke();
+      if (e) { const r = e.kind === "order" ? 0 : e.cour + 1; ctx.fillStyle = P.accent; ctx.beginPath(); ctx.arc(X(now), rowY(r), 6, 0, 7); ctx.fill(); }
+    }, size);
+    fit();
+    sp = ST.stepper("ev-step", {
+      total: () => sim.log.length, speed: 3,
+      onStep: (k) => {
+        const e = k ? sim.log[k - 1] : null, now = e ? e.t : 0;
+        mark(LN, e ? e.line : 0);
+        const q = e ? e.pq : [];
+        $("ev-pq").innerHTML = "사건 큐: " + (k === 0 ? `<span class="top">첫 주문 예약됨</span>` : q.length ? q.slice(0, 8).map((x, j) => `<span class="${j ? "" : "top"}">${x.t.toFixed(1)}분 ${KIND[x.kind]}${x.ord >= 0 ? " #" + x.ord : ""}</span>`).join("") + (q.length > 8 ? ` … 외 ${q.length - 8}개` : "") : "비었다(시뮬레이션 끝)");
+        const idle = e ? e.busy.filter((b) => b < 0).length : mm();
+        $("ev-vars").innerHTML = `<span>t = <b>${now.toFixed(1)}분</b></span><span>사건 = <b>${e ? KIND[e.kind] + (e.ord >= 0 ? " #" + e.ord : "") : "—"}</b></span><span>큐 크기 = <b>${q.length}</b></span><span>대기 주문 = <b>${e ? e.wait.length : 0}</b></span><span>쉬는 기사 = <b>${idle}</b></span>`;
+        ST.stat("ev-o1", now.toFixed(1) + "<small>분</small>");
+        ST.stat("ev-o2", `${k} / ${ST.num(Math.round(endT * 60))}`);
+        const w = sim.orders.filter((o) => o.ta != null && o.ta <= now).map((o) => o.ta - o.t0), all = sim.orders.filter((o) => o.ta != null).map((o) => o.ta - o.t0);
+        ST.stat("ev-o3", `${w.length ? AL.mean(w).toFixed(1) : "—"}<small>분 · 끝까지 ${all.length ? AL.mean(all).toFixed(1) : "—"}분</small>`);
+        if (view) view.redraw();
+      },
+    });
+    $("ev-seed").onclick = () => { seed++; recompute(); };
+    sp.set(Math.min(12, sim.log.length));
+  }
+
+  /* 8. d-진 힙의 저울 */
+  {
+    const UPS = [1, 2, 4, 8, 16, 32], NS = [1000, 10000, 100000];
+    let res = null, view = null;
+    const compute = () => {
+      const ups = UPS[ui()], n = NS[ni()], keys = kk();
+      res = { ups, n, keys, rows: AL.range(15, (j) => { const d = j + 2, c = daryCount(d, n, ups, 2000, keys, 1); return { d, up: ups * c.up, down: c.down, tot: ups * c.up + c.down }; }) };
+    };
+    const redo = () => { compute(); if (view) view.redraw(); };
+    const ui = ST.range("dy-up", (v) => UPS[v] + "번", redo), ni = ST.range("dy-n", (v) => ST.num(NS[v]), redo);
+    const kk = ST.seg("dy-keys", redo);
+    compute();
+    view = ST.canvas("#cv-dy", (ctx, w, h) => {
+      const P = ST.palette(), rows = res.rows, best = rows.reduce((b, r) => (r.tot < b.tot ? r : b));
+      const theo = AL.linspace(2, 16, 57).map((d) => [d, (res.ups + d) * Math.log(res.n) / Math.log(d)]);
+      const ymax = Math.max(...rows.map((r) => r.tot)) * 1.15;
+      ST.chart(ctx, null, {
+        x: [2, 16], y: [0, ymax], xLabel: "자식 수 d", yLabel: "꺼내기 한 번당 비교", xTicks: [2, 4, 6, 8, 10, 12, 14, 16],
+        series: [
+          { data: theo, color: P.dim, width: 1.2, dash: [5, 4] },
+          { data: rows.map((r) => [r.d, r.up]), color: P.c2, width: 2 },
+          { data: rows.map((r) => [r.d, r.down]), color: P.c3, width: 2 },
+          { data: rows.map((r) => [r.d, r.tot]), color: P.c1, width: 3 },
+        ],
+        points: [{ x: best.d, y: best.tot, color: P.accent, r: 6, label: "최선 d = " + best.d }],
+      });
+      const two = rows[0];
+      ST.stat("dy-o1", "d = " + best.d);
+      ST.stat("dy-o2", `${two.tot.toFixed(1)} → ${best.tot.toFixed(1)}`);
+      ST.stat("dy-o3", best.d === 2 ? "같다" : `${ST.pct(1 - best.tot / two.tot, 0)} 적다`);
+    }, { aspect: 0.55, minHeight: 280, maxHeight: 400 });
+  }
+})();
+</script>
+</body>
+</html>

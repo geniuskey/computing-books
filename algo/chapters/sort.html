@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>기본 정렬 · AlgoBook</title>
+<meta name="description" content="선택·삽입·버블 정렬을 한 단계씩 나란히 돌리고 비교와 교환을 세어 본다. 역순쌍과 삽입 정렬의 관계, 거의 정렬된 입력, 안정성과 다중 키 정렬, 셸 정렬의 간격 수열을 직접 실험한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .in-cells { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; padding: 18px; }
+  .in-cells .cell { cursor: pointer; font-size: 17px; font-weight: 700; padding: 12px 0; color: var(--text); }
+  .in-cells .cell:disabled { cursor: default; }
+  .st-table td, .st-table th { white-space: nowrap; text-align: center; }
+  .st-table td.bad { color: var(--bad); font-weight: 700; }
+  .st-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="sort">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 05</div>
+    <h1>기본 정렬</h1>
+    <p class="lead">카드 여덟 장을 손에 들고 순서대로 정리해 보자. 대부분의 사람은 왼쪽부터 한 장씩 보며 이미 정리한 카드 사이의 알맞은 자리에 끼워 넣는다. 이 방법을 그대로 옮긴 것이 삽입 정렬이다. 카드가 8장이면 금방 끝나지만 골목지도(1장의 가상 서비스)의 하루 주문 200,000건이라면 이야기가 다르다. 무작위 순서라면 끼워 넣는 동안 약 100억 번을 옮겨야 하고, 이미 거의 정렬된 목록이라면 몇십만 번이면 끝난다. 이 장에서는 가장 단순한 세 가지 정렬을 한 단계씩 돌려 보며, 무엇을 세어야 비용을 알 수 있는지, 입력의 ‘모양’이 비용을 어떻게 바꾸는지를 숫자로 확인한다.</p>
+    <ul class="objectives">
+      <li>정렬 문제와 비교 모형을 정의하고, 비교와 교환을 따로 센다.</li>
+      <li>선택·삽입·버블 정렬의 동작과 불변식을 설명하고 한 단계씩 따라간다.</li>
+      <li>세 정렬의 비교·교환 횟수를 입력 모양(무작위·정렬됨·역순·거의 정렬됨·같은 값 많음)별로 계산한다.</li>
+      <li>역순쌍의 수가 삽입 정렬의 교환 수와 같은 이유를 말하고, 거의 정렬된 입력에서 삽입 정렬이 빠른 이유를 안다.</li>
+      <li>안정 정렬과 제자리 정렬을 구분하고, 안정성을 이용해 여러 키로 정렬한다.</li>
+      <li>셸 정렬이 간격을 줄여 가며 삽입 정렬을 빠르게 만드는 원리와 간격 수열의 영향을 실험한다.</li>
+    </ul>
+  </header>
+
+  <section id="problem">
+    <h2>정렬 문제와 비교 모형</h2>
+    <p>정렬 문제는 다음과 같다. 입력은 n개의 원소 a[0], a[1], …, a[n − 1]이고, 출력은 같은 원소들을 a[0] ≤ a[1] ≤ … ≤ a[n − 1]이 되도록 다시 늘어놓은 것이다. ‘같은 원소들’이라는 조건이 중요하다. 원소를 빼거나 복사하면 안 되고 순서만 바꿔야 한다. 출력은 입력의 한 순열이다.</p>
+    <p>이 장과 다음 장의 정렬은 원소에 대해 “a[i]가 a[j]보다 큰가?”라는 질문만 한다. 값이 정수인지 문자열인지, 어떤 구조인지는 보지 않는다. 이런 알고리즘을 <span class="term">비교 정렬</span><span class="en">(comparison sort)</span>이라고 하고, 비교 한 번을 비용의 단위로 세는 관점을 <span class="term">비교 모형</span><span class="en">(comparison model)</span>이라고 한다. 비교만 쓰기 때문에 같은 코드가 숫자, 이름, (가게, 시각) 묶음을 모두 정렬한다. 대신 비교 모형에서는 어떤 정렬도 최악의 경우 약 n log₂ n번보다 적게 비교할 수 없다는 하한이 있다(<a href="linearsort.html">7장</a>).</p>
+    <p>비용은 두 가지로 센다. <b>비교</b>는 두 원소의 크기를 묻는 횟수이고, <b>교환</b>은 두 칸의 값을 맞바꾸는 횟수다. 둘을 나눠 세는 이유는 상황마다 비싼 쪽이 다르기 때문이다. 정수 배열에서는 둘 다 싸지만, 문자열을 비교하면 글자를 하나씩 봐야 해서 비교가 비싸고, 큰 레코드를 옮기면 교환이 비싸다. 이 장에서 셀 세 정렬은 모두 추가 메모리를 몇 칸만 쓰고 배열 안에서 자리를 바꿔 정렬한다. 이런 정렬을 <span class="term">제자리 정렬</span><span class="en">(in-place sort)</span>이라고 한다.</p>
+    <div class="callout"><strong>이 장의 세는 법</strong><p>시뮬레이터와 본문의 숫자는 모두 실제로 정렬을 돌리며 센 값이다. 비교는 원소끼리의 비교만 세고, 반복문의 i &lt; n 같은 첨자 비교는 세지 않는다. 삽입 정렬은 이웃한 두 칸을 맞바꾸는 방식으로 구현했으므로, 원소 하나를 한 칸 옮길 때마다 교환 1번으로 센다.</p></div>
+  </section>
+
+  <section id="three">
+    <h2>세 가지 기본 정렬</h2>
+    <h3>선택 정렬</h3>
+    <p><span class="term">선택 정렬</span><span class="en">(selection sort)</span>은 아직 정렬되지 않은 부분에서 가장 작은 원소를 찾아 맨 앞으로 보낸다. i = 0일 때 전체에서 최솟값을 찾아 a[0]과 바꾸고, i = 1일 때 나머지에서 최솟값을 찾아 a[1]과 바꾼다. 불변식은 “a[0..i)는 전체에서 가장 작은 i개가 정렬된 상태로 들어 있다”이다. 그래서 i번째 단계가 끝난 칸은 다시는 움직이지 않는다. 최솟값을 찾는 데 남은 원소를 모두 봐야 하므로 비교는 입력과 상관없이 (n − 1) + (n − 2) + … + 1 = n(n − 1)/2번이다. 대신 교환은 단계마다 많아야 한 번, 모두 n − 1번 이하다.</p>
+    <h3>삽입 정렬</h3>
+    <p><span class="term">삽입 정렬</span><span class="en">(insertion sort)</span>은 카드를 정리하는 방법이다. a[0..i)가 이미 정렬되어 있을 때 a[i]를 왼쪽 이웃과 비교해 이웃이 더 크면 맞바꾸고, 이웃이 작거나 같아질 때까지 왼쪽으로 옮긴다. 불변식은 “a[0..i)는 <b>처음 i개 원소</b>가 정렬된 상태다”이다. 선택 정렬과 달리 정렬된 앞부분이 최종 자리는 아니다. 뒤에서 더 작은 원소가 오면 밀려난다. 그림 5-1은 [5, 2, 4, 6, 1, 3]을 삽입 정렬하는 과정이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 285" style="min-width:600px" role="img" aria-label="5, 2, 4, 6, 1, 3을 삽입 정렬할 때 각 단계 뒤의 배열">
+<text x="16" y="42" class="t" style="font-weight:700">처음</text><rect x="203" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="230" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="263" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="290" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="323" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="350" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="383" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="410" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="443" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="470" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="503" y="20" width="54" height="34" rx="5" class="f-surface s-line"/><text x="530" y="42" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="16" y="86" class="t" style="font-weight:700">i = 1 뒤</text><text x="100" y="86" class="t-dim t-mono" style="font-size:11px">2 끼움</text><rect x="203" y="64" width="54" height="34" rx="5" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="230" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="263" y="64" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="290" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="323" y="64" width="54" height="34" rx="5" class="f-surface s-line"/><text x="350" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="383" y="64" width="54" height="34" rx="5" class="f-surface s-line"/><text x="410" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="443" y="64" width="54" height="34" rx="5" class="f-surface s-line"/><text x="470" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="503" y="64" width="54" height="34" rx="5" class="f-surface s-line"/><text x="530" y="86" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="16" y="130" class="t" style="font-weight:700">i = 2 뒤</text><text x="100" y="130" class="t-dim t-mono" style="font-size:11px">4 끼움</text><rect x="203" y="108" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="230" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="263" y="108" width="54" height="34" rx="5" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="290" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="323" y="108" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="350" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="383" y="108" width="54" height="34" rx="5" class="f-surface s-line"/><text x="410" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="443" y="108" width="54" height="34" rx="5" class="f-surface s-line"/><text x="470" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="503" y="108" width="54" height="34" rx="5" class="f-surface s-line"/><text x="530" y="130" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="16" y="174" class="t" style="font-weight:700">i = 3 뒤</text><text x="100" y="174" class="t-dim t-mono" style="font-size:11px">6 끼움</text><rect x="203" y="152" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="230" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="263" y="152" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="290" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="323" y="152" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="350" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="383" y="152" width="54" height="34" rx="5" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="410" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="443" y="152" width="54" height="34" rx="5" class="f-surface s-line"/><text x="470" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="503" y="152" width="54" height="34" rx="5" class="f-surface s-line"/><text x="530" y="174" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="16" y="218" class="t" style="font-weight:700">i = 4 뒤</text><text x="100" y="218" class="t-dim t-mono" style="font-size:11px">1 끼움</text><rect x="203" y="196" width="54" height="34" rx="5" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="230" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="263" y="196" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="290" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="323" y="196" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="350" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="383" y="196" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="410" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="443" y="196" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="470" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="503" y="196" width="54" height="34" rx="5" class="f-surface s-line"/><text x="530" y="218" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="16" y="262" class="t" style="font-weight:700">i = 5 뒤</text><text x="100" y="262" class="t-dim t-mono" style="font-size:11px">3 끼움</text><rect x="203" y="240" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="230" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="263" y="240" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="290" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="323" y="240" width="54" height="34" rx="5" class="f-acc-soft s-line" style="stroke:var(--accent);stroke-width:2"/><text x="350" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><rect x="383" y="240" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="410" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="443" y="240" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="470" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="503" y="240" width="54" height="34" rx="5" class="f-ok-soft s-line"/><text x="530" y="262" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><text x="574" y="262" class="t-dim" style="font-size:12px">교환 9번</text>
+      </svg></div>
+      <figcaption><b>그림 5-1.</b> [5, 2, 4, 6, 1, 3]의 삽입 정렬. 초록 칸이 정렬된 앞부분이고, 진한 테두리가 그 단계에 끼워 넣은 원소의 새 자리다. i = 3에서 6은 이미 제자리라 비교 한 번으로 끝나고, i = 4에서 1은 맨 앞까지 네 칸을 옮긴다. 이웃 교환은 모두 9번이다.</figcaption>
+    </figure>
+    <h3>버블 정렬</h3>
+    <p><span class="term">버블 정렬</span><span class="en">(bubble sort)</span>은 배열을 왼쪽에서 오른쪽으로 훑으며 이웃한 두 원소가 거꾸로 되어 있으면 맞바꾼다. 한 번 훑고 나면 가장 큰 원소가 거품처럼 맨 끝으로 올라가 자리를 잡는다. 그다음에는 끝 하나를 빼고 다시 훑는다. 한 번 훑는 동안 교환이 한 번도 없으면 이미 정렬된 것이므로 멈춘다(이 책의 구현은 이 조기 종료를 쓴다). 버블 정렬은 이해하기 쉽지만, 아래에서 보듯 세 정렬 가운데 실제로 쓸 이유가 가장 적다.</p>
+<pre class="codebox"><span class="k">def</span> selection_sort(a):
+    <span class="k">for</span> i <span class="k">in</span> range(len(a) - <span class="n">1</span>):
+        m = min(range(i, len(a)), key=a.__getitem__)   <span class="c"># 남은 부분의 최솟값 위치</span>
+        a[i], a[m] = a[m], a[i]
+
+<span class="k">def</span> insertion_sort(a):
+    <span class="k">for</span> i <span class="k">in</span> range(<span class="n">1</span>, len(a)):
+        j = i
+        <span class="k">while</span> j &gt; <span class="n">0</span> <span class="k">and</span> a[j - <span class="n">1</span>] &gt; a[j]:              <span class="c"># 왼쪽 이웃이 더 크면 한 칸 왼쪽으로</span>
+            a[j - <span class="n">1</span>], a[j] = a[j], a[j - <span class="n">1</span>]
+            j -= <span class="n">1</span>
+
+<span class="k">def</span> bubble_sort(a):
+    <span class="k">for</span> end <span class="k">in</span> range(len(a) - <span class="n">1</span>, <span class="n">0</span>, -<span class="n">1</span>):
+        swapped = <span class="k">False</span>
+        <span class="k">for</span> j <span class="k">in</span> range(end):
+            <span class="k">if</span> a[j] &gt; a[j + <span class="n">1</span>]:
+                a[j], a[j + <span class="n">1</span>] = a[j + <span class="n">1</span>], a[j]
+                swapped = <span class="k">True</span>
+        <span class="k">if</span> <span class="k">not</span> swapped:                              <span class="c"># 한 번 훑는 동안 교환이 없으면 끝</span>
+            <span class="k">break</span></pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">역순으로 놓인 [6, 5, 4, 3, 2, 1]을 세 정렬로 정렬한다. 교환을 가장 적게 하는 것은?</p><p class="wi-hint">아래 시뮬레이터에서 입력을 ‘역순’으로 바꾸고 끝까지 돌려 보자.</p><div class="opts">
+      <button class="opt" data-correct>선택 정렬(3번)</button><button class="opt">삽입 정렬(6번)</button><button class="opt">버블 정렬(5번)</button>
+    </div><div class="quiz-exp">선택 정렬은 단계마다 최솟값을 앞으로 보내는 교환을 한 번씩만 한다. 역순에서는 1↔6, 2↔5, 3↔4를 바꾸면 끝나 3번이다. 삽입 정렬과 버블 정렬은 이웃끼리만 바꾸므로 거꾸로 된 쌍 15개를 하나씩 풀어야 해서 둘 다 15번 교환한다. 비교는 셋 모두 15번이다.</div></div>
+
+    <div class="sim" id="sim-three">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선택 · 삽입 · 버블 정렬을 나란히 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-th"></canvas></div>
+        <pre class="codebox trace" id="th-code"></pre>
+      </div>
+      <div class="vars" id="th-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 비교·교환하는 칸</span><span><i style="background:var(--ok)"></i>자리가 확정된 칸</span><span><i style="background:var(--text-faint)"></i>아직 모름</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력</span><div class="seg" id="th-in"><button data-value="book" class="on">예</button><button data-value="random">무작위</button><button data-value="reversed">역순</button><button data-value="nearly">거의 정렬됨</button></div></div>
+        <div class="ctrl"><span>오른쪽 의사 코드</span><div class="seg" id="th-show"><button data-value="selection">선택</button><button data-value="insertion" class="on">삽입</button><button data-value="bubble">버블</button></div></div>
+        <div class="btn-row"><button class="btn" id="th-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="th-step"></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 단계는 비교 한 번 또는 교환 한 번이다. 세 정렬이 같은 배열을 동시에 정렬하고, 먼저 끝난 줄은 멈춘다. ① ‘예’에서 선택 정렬은 비교만 길게 하다가 가끔 교환하고, 삽입 정렬은 비교와 교환을 번갈아 한다. ② ‘거의 정렬됨’에서는 삽입 정렬과 버블 정렬이 금방 끝나지만 선택 정렬은 여전히 비교를 모두 한다. ③ ‘역순’에서는 세 정렬의 비교 수가 같고 교환 수만 다르다. 막대 아래의 숫자는 그 줄의 지금까지 비교·교환 횟수다.</div>
+    </div>
+    <p>이웃 교환에 대해 한 가지 짚어 두자. 삽입 정렬은 a[i]를 임시 변수에 꺼내 두고 큰 원소들을 오른쪽으로 한 칸씩 <b>밀어</b> 쓴 뒤 빈자리에 넣는 방식으로도 짤 수 있다. 그러면 교환(쓰기 두 번)이 아니라 쓰기 한 번씩이므로 실제로는 더 빠르다. 비교 횟수와 옮기는 횟수는 같으므로 이 장의 분석은 그대로 성립한다.</p>
+
+    <div class="sim" id="sim-ins">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>삽입 정렬을 손으로: 다음에 왼쪽으로 옮길 원소는?</h3></div>
+      <div class="in-cells" id="in-cells"></div>
+      <div class="practice-msg" id="in-msg"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="in-hint">힌트</button><button class="btn primary" id="in-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도</span><span class="v" id="in-o1">—</span></div>
+        <div class="stat"><span class="k">남은 교환</span><span class="v" id="in-o2">—</span></div>
+        <div class="stat"><span class="k">이 배열의 역순쌍</span><span class="v" id="in-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 삽입 정렬이 다음에 왼쪽 이웃과 맞바꿀 원소를 누른다. 삽입 정렬은 i = 1, 2, …의 순서로 원소를 하나씩 정렬된 앞부분에 끼워 넣고, 끼워 넣는 원소는 왼쪽 이웃이 더 큰 동안 계속 왼쪽으로 간다. 왼쪽 이웃이 작거나 같아지면 그 원소는 자리를 잡은 것이고, 다음 원소로 넘어간다. 거꾸로 된 이웃이라도 아직 차례가 오지 않은 원소를 누르면 틀린다. 정답을 모두 맞히면 교환 횟수가 ‘이 배열의 역순쌍’과 같다는 것을 확인할 수 있다.</div>
+    </div>
+  </section>
+
+  <section id="cost">
+    <h2>비교와 교환을 세기</h2>
+    <p>세 정렬의 비용을 정리하면 다음과 같다. 선택 정렬은 입력과 상관없이 비교가 n(n − 1)/2번으로 같고, 교환만 입력에 따라 0번에서 n − 1번 사이다. 삽입 정렬과 버블 정렬은 입력에 크게 좌우된다. 이미 정렬된 입력이면 둘 다 n − 1번 비교하고 교환은 0번이다. 역순이면 둘 다 n(n − 1)/2번 비교하고 교환한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>n = 1,000(1..1,000의 무작위 순열)</th><th>비교</th><th>교환</th></tr></thead>
+      <tbody>
+        <tr><td>선택 정렬</td><td class="num">499,500</td><td class="num">995</td></tr>
+        <tr><td>삽입 정렬</td><td class="num">250,223</td><td class="num">249,229</td></tr>
+        <tr><td>버블 정렬(조기 종료)</td><td class="num">499,247</td><td class="num">249,229</td></tr>
+        <tr><td>참고: n(n − 1)/2 · n(n − 1)/4</td><td class="num">499,500</td><td class="num">249,750</td></tr>
+      </tbody>
+    </table></div>
+    <p>무작위 입력에서 삽입 정렬은 선택 정렬의 약 절반만 비교한다. 끼워 넣는 원소가 평균적으로 정렬된 앞부분의 절반쯤에서 멈추기 때문이다. 대신 교환은 약 n²/4번으로 선택 정렬의 n − 1번보다 훨씬 많다. 버블 정렬은 교환 수가 삽입 정렬과 정확히 같은데(다음 절에서 이유를 본다) 비교는 선택 정렬만큼 한다. 어느 쪽으로 보나 버블 정렬이 지는 셈이다. 세 정렬 모두 최악과 평균이 Θ(n²)이다(<a href="complexity.html">2장</a>). n이 10배가 되면 비용이 100배가 된다.</p>
+
+    <div class="sim" id="sim-cost">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>입력 모양에 따라 달라지는 비교·교환 횟수</h3></div>
+      <div class="sim-view"><canvas id="cv-co"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>선택 정렬</span><span><i style="background:var(--c2)"></i>삽입 정렬</span><span><i style="background:var(--c3)"></i>버블 정렬</span><span><i style="background:var(--text-faint)"></i>n²/2, n²/4, n(점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력 모양</span><div class="seg" id="co-shape"><button data-value="random" class="on">무작위</button><button data-value="sorted">정렬됨</button><button data-value="reversed">역순</button><button data-value="nearly">거의 정렬됨</button><button data-value="few">같은 값 많음</button></div></div>
+        <div class="ctrl"><span>세는 것</span><div class="seg" id="co-met"><button data-value="cmp" class="on">비교</button><button data-value="swaps">교환</button></div></div>
+        <label class="ctrl"><span>읽을 n <output id="co-n-out"></output></span><input type="range" id="co-n" min="0" max="7" value="6"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">선택 정렬</span><span class="v" id="co-o1">—</span></div>
+        <div class="stat"><span class="k">삽입 정렬</span><span class="v" id="co-o2">—</span></div>
+        <div class="stat"><span class="k">버블 정렬</span><span class="v" id="co-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> n = 10부터 2,000까지 실제로 정렬하며 센 값이다. 두 축 모두 로그 눈금이라, 기울기 2인 직선이 n²에 비례한다는 뜻이다. ① ‘정렬됨’으로 바꾸면 삽입·버블 정렬의 비교가 n 점선까지 내려오지만 선택 정렬은 n²/2에서 꿈쩍하지 않는다. ② ‘교환’으로 바꾸면 선택 정렬만 n 근처에 있다. ③ ‘거의 정렬됨’(정렬 뒤 n/20쌍을 가까운 칸끼리 바꿈)에서는 삽입 정렬의 비교가 거의 n이다. ‘같은 값 많음’은 서로 다른 값이 4개뿐인 배열이다. 같은 값끼리는 바꾸지 않으므로 교환이 무작위보다 적다.</div>
+    </div>
+  </section>
+
+  <section id="inversion">
+    <h2>역순쌍과 삽입 정렬</h2>
+    <p>삽입 정렬의 교환 횟수는 입력의 어떤 성질로 정해질까? 배열에서 i &lt; j인데 a[i] &gt; a[j]인 위치의 쌍 (i, j)를 <span class="term">역순쌍</span><span class="en">(inversion)</span>이라고 한다. 순서가 뒤바뀐 쌍이다. 정렬된 배열에는 역순쌍이 0개, 역순 배열에는 모든 쌍인 n(n − 1)/2개가 있다. 역순쌍의 수는 배열이 얼마나 ‘흐트러져’ 있는지를 재는 자다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 185" style="min-width:600px" role="img" aria-label="배열 3, 1, 4, 2의 역순쌍 세 개를 호로 이은 그림">
+<rect x="258" y="110" width="74" height="40" rx="6" class="f-surface s-line"/><text x="295" y="136" text-anchor="middle" class="t t-mono" style="font-size:16px;font-weight:700">3</text><text x="295" y="168" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">0</text><rect x="348" y="110" width="74" height="40" rx="6" class="f-surface s-line"/><text x="385" y="136" text-anchor="middle" class="t t-mono" style="font-size:16px;font-weight:700">1</text><text x="385" y="168" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">1</text><rect x="438" y="110" width="74" height="40" rx="6" class="f-surface s-line"/><text x="475" y="136" text-anchor="middle" class="t t-mono" style="font-size:16px;font-weight:700">4</text><text x="475" y="168" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">2</text><rect x="528" y="110" width="74" height="40" rx="6" class="f-surface s-line"/><text x="565" y="136" text-anchor="middle" class="t t-mono" style="font-size:16px;font-weight:700">2</text><text x="565" y="168" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">3</text><path d="M295 104 Q340 30.39999999999999 385 104" class="s-acc" style="fill:none;stroke-width:2"/><text x="340" y="63.19999999999999" text-anchor="middle" class="t-acc t-mono" style="font-size:11.5px">(3, 1)</text><path d="M295 104 Q430 -40 565 104" class="s-acc" style="fill:none;stroke-width:2"/><text x="430" y="28" text-anchor="middle" class="t-acc t-mono" style="font-size:11.5px">(3, 2)</text><path d="M475 104 Q520 30.39999999999999 565 104" class="s-acc" style="fill:none;stroke-width:2"/><text x="520" y="63.19999999999999" text-anchor="middle" class="t-acc t-mono" style="font-size:11.5px">(4, 2)</text><text x="16" y="136" class="t" style="font-weight:700">[3, 1, 4, 2]</text><text x="16" y="156" class="t-dim" style="font-size:12px">역순쌍 3개</text><text x="630" y="128" class="t-dim" style="font-size:12px">최대 4 × 3 / 2 = 6</text><text x="630" y="146" class="t-dim" style="font-size:12px">(역순 [4, 3, 2, 1])</text>
+      </svg></div>
+      <figcaption><b>그림 5-2.</b> [3, 1, 4, 2]의 역순쌍은 (3, 1), (3, 2), (4, 2) 세 개다. 삽입 정렬은 이 배열을 정확히 세 번의 이웃 교환으로 정렬한다.</figcaption>
+    </figure>
+    <p>이웃한 두 원소를 맞바꾸면 역순쌍이 정확히 하나 준다. 바꾼 두 원소 사이의 순서만 뒤집히고, 둘과 다른 원소들의 앞뒤 관계는 그대로이기 때문이다. 삽입 정렬은 거꾸로 된 이웃만 바꾸므로 교환마다 역순쌍이 1씩 줄고, 끝나면 0이 된다. 따라서 <b>삽입 정렬의 교환 수 = 입력의 역순쌍 수</b>다. 버블 정렬도 거꾸로 된 이웃만 바꾸므로 교환 수가 같다. 비교는 교환마다 한 번씩에, 원소마다 ‘멈추는’ 비교가 많아야 한 번씩 더해지므로 삽입 정렬은 많아야 (역순쌍 수) + (n − 1)번 비교한다.</p>
+    <div class="formula">\[ \text{삽입 정렬의 교환} = I, \qquad I \le \text{비교} \le I + (n-1), \qquad \mathbb{E}[I] = \frac{n(n-1)}{4} \]<div class="where">I는 역순쌍의 수. 무작위 순열에서는 어느 쌍이든 거꾸로일 확률이 1/2이므로 역순쌍의 기댓값이 모든 쌍의 절반이다. n = 1,000이면 249,750이다.</div></div>
+    <p>이 관계에서 중요한 결론이 하나 나온다. 이웃끼리만 바꾸는 정렬은 무엇이든 교환을 적어도 I번 해야 한다. 한 번에 역순쌍을 하나밖에 못 없애기 때문이다. 무작위 입력의 I는 평균 n(n − 1)/4이므로, 이웃 교환에 기대는 정렬은 평균적으로 Θ(n²)를 벗어날 수 없다. n²을 깨려면 멀리 떨어진 원소를 한 번에 바꿔 역순쌍을 여러 개 없애야 한다. 셸 정렬(이 장의 끝)과 병합·퀵 정렬(<a href="fastsort.html">6장</a>)이 그렇게 한다.</p>
+
+    <div class="sim" id="sim-inv">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>역순쌍 수와 삽입 정렬의 교환 수: 배열을 직접 만들어 보기</h3></div>
+      <div class="sim-view"><canvas id="cv-iv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>교환 수</span><span><i style="background:var(--c1)"></i>비교 수</span><span><i style="background:var(--accent)"></i>내가 만든 배열</span></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="iv-sorted">정렬됨</button><button class="btn" id="iv-rev">역순</button><button class="btn" id="iv-one">작은 값 하나만 뒤에</button><button class="btn primary" id="iv-rand">무작위</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">역순쌍</span><span class="v" id="iv-o1">—</span></div>
+        <div class="stat"><span class="k">삽입 정렬 교환</span><span class="v" id="iv-o2">—</span></div>
+        <div class="stat"><span class="k">삽입 정렬 비교</span><span class="v" id="iv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위쪽 막대 10개를 위아래로 끌어 값을 바꾸면(1~20) 아래 그래프에 그 배열의 점이 찍힌다. 흐린 점은 무작위 배열 300개다. ① 교환 수의 점은 언제나 대각선 y = x 위에 있다. 역순쌍과 교환 수가 같다는 뜻이다. ② 비교 수의 점은 대각선에서 많아야 9(= n − 1)만큼 위에 있다. ③ ‘작은 값 하나만 뒤에’는 정렬된 배열의 맨 뒤에 가장 작은 값을 둔 것이다. 역순쌍이 9개뿐이라 삽입 정렬은 금방 끝난다. 같은 값은 역순쌍으로 세지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="nearly">
+    <h2>거의 정렬된 입력</h2>
+    <p>실무에서 정렬하는 데이터는 무작위가 아닌 경우가 많다. 골목지도의 주문 목록은 주문 시각순으로 쌓이는데, 네트워크가 늦어 몇 건이 몇 초 늦게 기록되면 그 주문들만 제자리보다 조금 뒤에 끼어든다. 이렇게 거의 정렬된 목록을 다시 정렬할 때 삽입 정렬의 비용은 n²이 아니라 n + I다. 주문 2,000건 가운데 20건이 각자 몇 칸 뒤에 끼어들었다면 이 장의 시드에서 I는 117개뿐이고, 삽입 정렬은 2,116번 비교로 끝난다. 거의 n번이다.</p>
+    <p>그런데 ‘거의 정렬됨’에도 종류가 있다. 끼어든 원소가 <b>멀리</b> 떨어져 있으면 원소 하나가 역순쌍을 수백 개씩 만든다. 이 장의 시드에서 2,000건 중 20건을 아무 위치로나 옮기면 역순쌍이 12,099개가 되고, 삽입 정렬은 14,098번 비교한다. 여전히 n²/4 = 999,500보다 훨씬 작지만 n log n 정렬과 비슷해진다. 버블 정렬은 더 극적으로 나빠진다. 뒤쪽의 작은 원소는 한 번 훑을 때마다 <b>한 칸씩만</b> 앞으로 오기 때문에(이런 원소를 흔히 ‘거북이’라고 부른다), 같은 입력에서 1,962,685번을 비교한다. 선택 정렬은 언제나 그렇듯 1,999,000번이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">정렬된 주문 2,000건에 새 주문 20건이 아무 위치에나 끼어들었다. 버블 정렬(조기 종료)의 비교 수는 삽입 정렬의 몇 배쯤일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘아무 데나’를 고르고 끼어든 수를 20으로 맞춰 보자.</p><div class="opts">
+      <button class="opt">비슷하다(1~2배)</button><button class="opt">약 10배</button><button class="opt" data-correct>100배 이상</button>
+    </div><div class="quiz-exp">끼어든 작은 원소가 앞쪽 제자리로 가려면 버블 정렬은 그 거리만큼 패스를 반복해야 하고, 패스마다 거의 n번 비교한다. 이 장의 시드에서 삽입 정렬은 14,098번, 버블 정렬은 1,962,685번을 비교했다. 조기 종료는 교환이 하나라도 남아 있는 한 소용이 없다.</div></div>
+
+    <div class="sim" id="sim-near">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>새 주문 몇 건이 끼어든 목록: 누가 빠른가</h3></div>
+      <div class="sim-view"><canvas id="cv-nr"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>끼어든 위치</span><div class="seg" id="nr-mode"><button data-value="near" class="on">몇 칸 뒤(가까이)</button><button data-value="far">아무 데나</button></div></div>
+        <label class="ctrl"><span>끼어든 주문 수 <output id="nr-m-out"></output></span><input type="range" id="nr-m" min="0" max="100" value="20"></label>
+        <div class="btn-row"><button class="btn primary" id="nr-go">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">역순쌍</span><span class="v" id="nr-o1">—</span></div>
+        <div class="stat"><span class="k">삽입 정렬 비교</span><span class="v" id="nr-o2">—</span></div>
+        <div class="stat"><span class="k">버블 정렬 비교</span><span class="v" id="nr-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 시각순으로 정렬된 가상의 주문 2,000건에서 m건을 빼서 다른 자리에 끼워 넣고, 다섯 정렬로 다시 정렬하며 비교 수를 센다. 가로축은 로그 눈금이다. ‘몇 칸 뒤’는 원래 자리에서 1~10칸 뒤로, ‘아무 데나’는 아무 위치로나 옮긴다. ① 가까이 끼어들면 삽입 정렬이 병합 정렬(<a href="fastsort.html">6장</a>, 약 n log₂ n)보다 적게 비교한다. ② 아무 데나 끼어들면 버블 정렬이 선택 정렬만큼 느려진다. ③ m = 0이면 삽입·버블 정렬은 n − 1 = 1,999번이다. 셸 정렬은 크누스의 간격 수열을 썼다.</div>
+    </div>
+    <p>이 결과가 실제 라이브러리의 설계로 이어진다. 많은 표준 정렬은 길이가 수십 이하인 작은 구간을 삽입 정렬로 처리하고, 이미 정렬된 구간(‘런’)을 찾아 그대로 활용한다. 작은 구간에서는 n²의 상수가 작은 삽입 정렬이 n log n 정렬보다 빠르고, 실제 데이터에는 정렬된 덩어리가 많기 때문이다. 자세한 이야기는 <a href="fastsort.html">6장</a>의 하이브리드 정렬에서 한다.</p>
+  </section>
+
+  <section id="stable">
+    <h2>안정성과 여러 키로 정렬하기</h2>
+    <p>골목지도의 운영자가 오늘 주문을 가게별로 묶어 보되, 같은 가게 안에서는 주문이 들어온 시각 순서를 지키고 싶다고 하자. 주문 목록은 이미 시각순이다. 이것을 가게 이름으로 정렬하면 원하는 결과가 나올까? 정렬 알고리즘에 달려 있다. 가게가 같은 두 주문은 정렬 키가 같으므로, 알고리즘이 둘의 원래 순서를 지켜 줄 의무는 없다.</p>
+    <p>키가 같은 원소들의 원래 순서를 항상 지키는 정렬을 <span class="term">안정 정렬</span><span class="en">(stable sort)</span>이라고 한다. 삽입 정렬과 버블 정렬은 안정적이다. 왼쪽 이웃이 <b>더 클 때만</b> 바꾸므로 같은 키끼리는 서로 앞질러 가지 않는다. 선택 정렬은 불안정하다. 최솟값을 앞으로 보내는 교환이 그 자리에 있던 원소를 멀리 뒤로 던지면서, 같은 키를 가진 원소들을 앞지르게 만들 수 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:640px" role="img" aria-label="시각순 주문을 가게로 정렬할 때 안정 정렬과 불안정 정렬의 결과 비교">
+<text x="16" y="48" class="t" style="font-weight:700">시각순(처음)</text><rect x="184" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="184" y="20" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="233" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="233" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:05</text><rect x="284" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="284" y="20" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="333" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="333" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:10</text><rect x="384" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="384" y="20" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="433" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="433" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:20</text><rect x="484" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="484" y="20" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="533" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="533" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:30</text><rect x="584" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="584" y="20" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="633" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="633" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:40</text><rect x="684" y="20" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="684" y="20" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="733" y="40" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="733" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:50</text><text x="16" y="118" class="t" style="font-weight:700">안정 정렬(삽입)</text><rect x="184" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="184" y="90" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="233" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="233" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:30</text><rect x="284" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="284" y="90" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="333" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="333" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:50</text><rect x="384" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="384" y="90" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="433" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="433" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:05</text><rect x="484" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="484" y="90" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="533" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="533" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:20</text><rect x="584" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="584" y="90" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="633" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="633" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:10</text><rect x="684" y="90" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="684" y="90" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="733" y="110" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="733" y="127" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:40</text><text x="16" y="188" class="t" style="font-weight:700">불안정(선택)</text><rect x="184" y="160" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="184" y="160" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="233" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="233" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:30</text><rect x="284" y="160" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="284" y="160" width="6" height="46" rx="2" style="fill:var(--c1)"/><text x="333" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 A</text><text x="333" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:50</text><rect x="384" y="160" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="384" y="160" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="433" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="433" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:20</text><rect x="484" y="160" width="92" height="46" rx="6" class="f-bad-soft s-line" style="stroke:var(--bad);stroke-width:2"/><rect x="484" y="160" width="6" height="46" rx="2" style="fill:var(--c2)"/><text x="533" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 B</text><text x="533" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:05</text><rect x="584" y="160" width="92" height="46" rx="6" class="f-surface s-line"/><rect x="584" y="160" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="633" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="633" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:40</text><rect x="684" y="160" width="92" height="46" rx="6" class="f-bad-soft s-line" style="stroke:var(--bad);stroke-width:2"/><rect x="684" y="160" width="6" height="46" rx="2" style="fill:var(--c3)"/><text x="733" y="180" text-anchor="middle" class="t" style="font-weight:700">가게 C</text><text x="733" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">11:10</text>
+      </svg></div>
+      <figcaption><b>그림 5-3.</b> 시각순 주문 여섯 건을 가게로 정렬한 결과. 삽입 정렬은 가게마다 시각 순서를 지킨다. 선택 정렬은 첫 단계에서 A(11:30)를 맨 앞으로 보내며 B(11:05)를 B(11:20) 뒤로 던졌고, 비슷한 일이 C에도 일어나 빨간 칸 두 곳에서 시각 순서가 깨졌다.</figcaption>
+    </figure>
+    <p>안정 정렬이 있으면 여러 키로 정렬하는 일이 쉬워진다. (가게, 시각) 순서를 원하면 <b>덜 중요한 키부터</b> 차례로 안정 정렬한다. 먼저 시각으로 정렬하고, 그다음 가게로 안정 정렬하면 가게가 같은 주문들 사이에서는 앞서 만든 시각 순서가 남는다. 이렇게 여러 키를 조합하는 정렬을 <span class="term">다중 키 정렬</span><span class="en">(multi-key sort)</span>이라고 한다. 다른 방법은 비교 함수가 (가게, 시각)을 한꺼번에 비교하게 하는 것이다. 이렇게 하면 안정성이 필요 없지만 키를 한 번에 알아야 한다. 덜 중요한 키부터 안정 정렬을 거듭하는 생각은 <a href="linearsort.html">7장</a>의 기수 정렬에서 다시 쓴다.</p>
+<pre class="codebox"><span class="c"># 파이썬의 list.sort와 sorted는 안정 정렬임이 언어 문서에 보장되어 있다</span>
+orders.sort(key=<span class="k">lambda</span> o: o.time)    <span class="c"># 1단계: 덜 중요한 키</span>
+orders.sort(key=<span class="k">lambda</span> o: o.store)   <span class="c"># 2단계: 더 중요한 키. 같은 가게 안에서는 시각순이 남는다</span>
+<span class="c"># 한 번에: orders.sort(key=lambda o: (o.store, o.time))</span></pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">시각순으로 정렬된 주문을 선택 정렬로 ‘가게’ 기준 정렬했다. 그 다음 같은 결과를 다시 ‘가게’ 기준으로 삽입 정렬하면 가게 안의 시각 순서가 돌아올까?</p><p class="wi-hint">아래 시뮬레이터에서 알고리즘을 바꿔 결과 표를 비교해 보자.</p><div class="opts">
+      <button class="opt">돌아온다. 삽입 정렬은 안정적이기 때문이다</button><button class="opt" data-correct>돌아오지 않는다. 안정 정렬은 지금의 순서를 지킬 뿐이다</button><button class="opt">돌아오지만 가게 순서가 깨진다</button>
+    </div><div class="quiz-exp">안정 정렬은 ‘정렬하기 직전의’ 상대 순서를 지킨다. 선택 정렬이 이미 시각 순서를 망친 뒤라면 삽입 정렬은 망가진 순서를 그대로 지킨다. 되돌리려면 시각으로 다시 정렬한 뒤 가게로 안정 정렬해야 한다.</div></div>
+
+    <div class="sim" id="sim-stable">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>가게별로 묶되 시각 순서는 지키기: 안정 정렬 실험</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="st-table" id="st-tab"></table></div></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>정렬 알고리즘</span><div class="seg" id="st-alg"><button data-value="insertion" class="on">삽입</button><button data-value="bubble">버블</button><button data-value="selection">선택</button><button data-value="shell">셸</button></div></div>
+        <div class="ctrl"><span>비교하는 키</span><div class="seg" id="st-key"><button data-value="store" class="on">가게만</button><button data-value="both">(가게, 시각)</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="st-go">주문 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">시각 순서가 깨진 곳</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">비교 · 교환</span><span class="v" id="st-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 가상의 주문 12건이 시각순으로 들어와 있다(왼쪽 열). 오른쪽 열은 고른 알고리즘으로 ‘가게’만 비교해 정렬한 결과이고, 같은 가게 안에서 앞 주문보다 시각이 이른 칸을 빨갛게 표시한다. ① 삽입과 버블은 항상 0곳이다. ② 선택과 셸 정렬은 주문을 다시 뽑을 때마다 깨진 곳이 생기곤 한다. 셸 정렬은 멀리 떨어진 원소를 바꾸므로 불안정하다. ③ 비교하는 키를 (가게, 시각)으로 바꾸면 어떤 알고리즘이든 0곳이 된다. 키가 같은 원소가 없으면 안정성은 문제가 되지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="shell">
+    <h2>셸 정렬: 멀리 있는 것부터 대충 맞추기</h2>
+    <p>삽입 정렬이 느린 이유는 원소를 한 번에 한 칸씩만 옮기기 때문이었다. 맨 뒤의 작은 원소는 n − 1번을 옮겨야 제자리에 간다. 그렇다면 먼저 멀리 떨어진 원소끼리 대충 정리해 두고, 마지막에 삽입 정렬로 마무리하면 어떨까? 1959년 도널드 셸(Donald Shell)이 발표한 <span class="term">셸 정렬</span><span class="en">(Shellsort)</span>이 이 생각이다.</p>
+    <p>간격 h를 하나 정하고, 위치가 h씩 떨어진 원소들(위치를 h로 나눈 나머지가 같은 원소들)끼리 삽입 정렬한다. 이것을 <span class="term">h-정렬</span><span class="en">(h-sorting)</span>이라고 한다. h-정렬된 배열에서는 어느 원소든 h칸 뒤의 원소보다 크지 않다. 간격을 큰 것에서 작은 것으로 줄여 가며 h-정렬을 반복하고, 마지막 간격을 1로 하면 그 단계가 보통의 삽입 정렬이므로 결과는 반드시 정렬된다. 큰 간격의 단계에서 교환 한 번이 h칸을 건너뛰며 역순쌍을 여러 개 없애므로, 마지막 삽입 정렬이 할 일은 많지 않다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 200" style="min-width:640px" role="img" aria-label="12칸 배열을 간격 4로 정렬하기 전과 후, 같은 색은 간격 4로 떨어진 부분 배열">
+<text x="16" y="52" class="t" style="font-weight:700">처음</text><text x="16" y="70" class="t-dim" style="font-size:12px">역순쌍 36개</text><rect x="173" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="195" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">9</text><text x="195" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">0</text><rect x="223" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="245" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><text x="245" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">1</text><rect x="273" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="295" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">12</text><text x="295" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">2</text><rect x="323" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="345" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><text x="345" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">3</text><rect x="373" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="395" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">7</text><text x="395" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">4</text><rect x="423" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="445" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">11</text><text x="445" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">5</text><rect x="473" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="495" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><text x="495" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">6</text><rect x="523" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="545" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">10</text><text x="545" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">7</text><rect x="573" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="595" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><text x="595" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">8</text><rect x="623" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="645" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="645" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">9</text><rect x="673" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="695" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">8</text><text x="695" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">10</text><rect x="723" y="30" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="745" y="55" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><text x="745" y="22" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">11</text><text x="16" y="142" class="t" style="font-weight:700">4-정렬 뒤</text><text x="16" y="160" class="t-dim" style="font-size:12px">역순쌍 12개</text><rect x="173" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="195" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><rect x="223" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="245" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><rect x="273" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="295" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><rect x="323" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="345" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><rect x="373" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="395" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">7</text><rect x="423" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="445" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><rect x="473" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="495" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">8</text><rect x="523" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="545" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><rect x="573" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c1);stroke-width:2.5"/><text x="595" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">9</text><rect x="623" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c2);stroke-width:2.5"/><text x="645" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">11</text><rect x="673" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c3);stroke-width:2.5"/><text x="695" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">12</text><rect x="723" y="120" width="44" height="40" rx="5" class="f-surface"  style="stroke:var(--c4);stroke-width:2.5"/><text x="745" y="145" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">10</text><text x="170" y="184" class="t-dim" style="font-size:12px">같은 색 = 위치를 4로 나눈 나머지가 같은 칸(간격 4로 떨어진 부분 배열). 각 색 안에서만 삽입 정렬한다.</text>
+      </svg></div>
+      <figcaption><b>그림 5-4.</b> 간격 4로 정렬하기. 같은 색 테두리끼리(예: 위치 0, 4, 8의 9, 7, 5) 삽입 정렬하면 5, 7, 9가 된다. 네 부분 배열을 정리하고 나면 역순쌍이 36개에서 12개로 줄어, 마지막 간격 1의 삽입 정렬은 12번만 교환하면 된다.</figcaption>
+    </figure>
+    <p>셸 정렬의 성능은 간격을 어떤 순서로 쓰느냐, 즉 <span class="term">간격 수열</span><span class="en">(gap sequence)</span>에 달려 있다. 셸의 원래 수열은 n/2, n/4, …, 1인데, 간격들이 서로 배수 관계라 짝수 위치와 홀수 위치가 마지막 단계까지 섞이지 않는 약점이 있고 최악의 경우 Θ(n²)이다. 1, 4, 13, 40, …(h ← 3h + 1)은 최악의 경우 O(n^{3/2})로 알려져 있다. 마르친 치우라(Marcin Ciura)가 2001년 실험으로 찾은 1, 4, 10, 23, 57, 132, 301, 701은 평균 비교 수가 특히 적은 수열로 쓰인다. 셸 정렬의 평균 비용을 정확히 계산하는 식은 대부분의 수열에서 아직 알려져 있지 않다. 그래서 실험이 중요하다.</p>
+
+    <div class="sim" id="sim-shell">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>셸 정렬을 한 단계씩: 간격을 줄여 가며 h-정렬</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-sh"></canvas></div>
+        <pre class="codebox trace" id="sh-code"><span class="ln">for h in 간격 수열(큰 것부터):</span><span class="ln">  for i ← h … n − 1:</span><span class="ln">    j ← i</span><span class="ln">    while j ≥ h and a[j − h] &gt; a[j]:</span><span class="ln">      swap(a[j − h], a[j]); j ← j − h</span></pre>
+      </div>
+      <div class="vars" id="sh-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 비교·교환하는 두 칸(h칸 떨어짐)</span><span><i style="background:var(--c2)"></i>같은 부분 배열(위치 mod h)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>간격 수열</span><div class="seg" id="sh-gap"><button data-value="shell">셸(n/2, n/4, …)</button><button data-value="knuth" class="on">3h + 1</button><button data-value="ciura">치우라</button></div></div>
+        <div class="btn-row"><button class="btn" id="sh-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="sh-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">n = 1,000 비교: 삽입</span><span class="v" id="sh-o1">—</span></div>
+        <div class="stat"><span class="k">셸 n/2…</span><span class="v" id="sh-o2">—</span></div>
+        <div class="stat"><span class="k">3h + 1</span><span class="v" id="sh-o3">—</span></div>
+        <div class="stat"><span class="k">치우라</span><span class="v" id="sh-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 무작위 배열 20칸을 셸 정렬한다. 지금 간격 h로 묶인 부분 배열(지금 비교하는 칸과 위치 mod h가 같은 칸)을 파랗게 표시한다. ① 간격이 클 때 한 번의 교환으로 막대가 멀리 이동하는 것을 보자. ② 변수 줄의 ‘남은 역순쌍’이 간격 1 단계에 들어가기 전에 이미 크게 줄어 있다. ③ 아래 숫자는 같은 1,000개 무작위 순열을 정렬한 비교 수다. 삽입 정렬의 약 25만 번이 셸 정렬에서는 1만 5천 번 안팎으로 준다. 수열에 따라 차이는 있지만 크지 않다.</div>
+    </div>
+  </section>
+
+  <section id="choose">
+    <h2>언제 무엇을 쓰나</h2>
+    <p>세 기본 정렬은 모두 Θ(n²)이므로 큰 배열을 정렬할 때는 쓰지 않는다. 무작위 순서의 주문 200,000건을 삽입 정렬하면 교환이 약 n²/4 = 100억 번이다. 간단한 연산을 1초에 10⁹번 한다고 가정하면 10초가 넘게 걸린다. 같은 일을 n log₂ n 정렬은 약 350만 번 비교로 끝낸다(<a href="fastsort.html">6장</a>). 그래도 기본 정렬은 다음 자리에서 여전히 쓰인다.</p>
+    <ol class="steps-box">
+      <li><b>먼저 표준 라이브러리 정렬을 쓴다.</b> 파이썬 <code>sorted</code>, 자바 <code>Arrays.sort</code>, C++ <code>std::sort</code>는 이 장의 아이디어(작은 구간의 삽입 정렬)를 이미 품은 n log n 정렬이다.</li>
+      <li><b>안정성이 필요한지 확인한다.</b> 여러 키로 정렬하거나 같은 키의 원래 순서가 의미 있으면 안정 정렬을 고른다. C++ <code>std::sort</code>는 안정성을 보장하지 않고 <code>std::stable_sort</code>가 보장한다.</li>
+      <li><b>입력이 거의 정렬되어 있고 작다면</b> 삽입 정렬이 가장 단순하고 빠르다. 원소가 몇십 개 이하이거나 역순쌍이 적다는 확신이 있을 때다.</li>
+      <li><b>쓰기가 매우 비싸다면</b> 교환이 n − 1번 이하인 선택 정렬을 고려한다. 플래시 메모리처럼 쓸 때마다 닳는 저장 장치나 아주 큰 레코드를 옮겨야 할 때다.</li>
+      <li><b>메모리가 아주 적은 환경이라면</b> 추가 메모리 없이 짧은 코드로 꽤 빠른 셸 정렬이 쓸 만하다.</li>
+      <li><b>버블 정렬은</b> 가르칠 때 말고는 쓸 이유가 거의 없다. 교환은 삽입 정렬과 같고 비교는 더 많다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>정렬은 원소를 빼거나 복사하지 않고 a[0] ≤ … ≤ a[n − 1]로 다시 늘어놓는 일이다. 비교 정렬은 원소에 대해 크기 비교만 하며, 비용은 비교와 교환을 따로 센다.</li>
+    <li>선택 정렬은 언제나 n(n − 1)/2번 비교하고 교환은 n − 1번 이하다. 불변식은 “앞 i칸은 가장 작은 i개가 최종 자리에 있다”이다.</li>
+    <li>삽입 정렬은 정렬된 앞부분에 원소를 하나씩 끼워 넣는다. 정렬된 입력에서 n − 1번, 역순에서 n(n − 1)/2번 비교한다.</li>
+    <li>이웃 교환 한 번은 역순쌍을 정확히 하나 없앤다. 그래서 삽입 정렬(과 버블 정렬)의 교환 수는 역순쌍 수와 같고, 무작위 입력의 평균은 n(n − 1)/4다.</li>
+    <li>거의 정렬된 입력에서 삽입 정렬은 Θ(n + I)로 빠르다. 버블 정렬은 뒤쪽의 작은 원소가 한 패스에 한 칸씩만 오므로 크게 느려질 수 있다.</li>
+    <li>안정 정렬은 키가 같은 원소의 원래 순서를 지킨다. 삽입·버블 정렬은 안정적이고 선택·셸 정렬은 불안정하다. 덜 중요한 키부터 안정 정렬을 거듭하면 다중 키 정렬이 된다.</li>
+    <li>셸 정렬은 간격을 줄여 가며 h-정렬해 멀리 있는 역순쌍을 먼저 없앤다. n = 1,000 무작위 입력에서 비교가 약 25만 번에서 1만 5천 번 안팎으로 준다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>[4, 1, 3, 2]를 삽입 정렬할 때 이웃 교환은 몇 번 일어날까?</p><div class="opts">
+      <button class="opt">3번</button><button class="opt" data-correct>4번</button><button class="opt">5번</button><button class="opt">6번</button>
+    </div><div class="quiz-exp">역순쌍을 세면 (4, 1), (4, 3), (4, 2), (3, 2)로 4개다. 삽입 정렬의 교환 수는 역순쌍 수와 같으므로 4번이다. 6번은 4개 원소의 모든 쌍(역순일 때)이고, 3번은 4가 맨 뒤로 가는 교환만 센 값이다.</div></div>
+    <div class="quiz-q"><p>정렬된 배열 10,000개를 다시 정렬한다. 비교 횟수가 가장 많은 것은? (버블 정렬은 조기 종료를 쓴다)</p><div class="opts">
+      <button class="opt">삽입 정렬</button><button class="opt">버블 정렬</button><button class="opt" data-correct>선택 정렬</button><button class="opt">셋이 같다</button>
+    </div><div class="quiz-exp">선택 정렬은 이미 정렬되어 있어도 남은 원소를 모두 봐야 최솟값을 알 수 있으므로 n(n − 1)/2 = 49,995,000번 비교한다. 삽입 정렬은 원소마다 한 번씩 9,999번, 조기 종료 버블 정렬도 첫 패스에서 교환이 없어 9,999번으로 끝난다.</div></div>
+    <div class="quiz-q"><p>무작위 순열 n = 2,000을 삽입 정렬할 때 교환 횟수의 기댓값은?</p><div class="opts">
+      <button class="opt" data-correct>약 100만(1,999,000 ÷ 2)</button><button class="opt">약 200만</button><button class="opt">약 2만 2천(n log₂ n)</button><button class="opt">약 4백만(n²)</button>
+    </div><div class="quiz-exp">기댓값은 n(n − 1)/4 = 2,000 × 1,999 ÷ 4 = 999,500이다. 어느 쌍이든 거꾸로일 확률이 1/2이기 때문이다. 약 200만은 모든 쌍의 수 n(n − 1)/2로, 역순 입력의 값이다.</div></div>
+    <div class="quiz-q"><p>학생 명단을 ‘반’ 순서로, 같은 반 안에서는 ‘이름’ 순서로 정렬하려 한다. 안정 정렬 두 번으로 하려면 순서는?</p><div class="opts">
+      <button class="opt">반으로 정렬한 다음 이름으로 정렬한다</button><button class="opt" data-correct>이름으로 정렬한 다음 반으로 정렬한다</button><button class="opt">순서는 상관없다</button><button class="opt">안정 정렬로는 할 수 없고 비교 함수를 바꿔야 한다</button>
+    </div><div class="quiz-exp">마지막에 정렬한 키가 가장 중요한 키가 된다. 이름으로 먼저 정렬해 두면, 반으로 안정 정렬할 때 같은 반 학생들 사이에서는 이름 순서가 남는다. 반으로 먼저 정렬하면 마지막 이름 정렬이 반을 섞어 버린다.</div></div>
+    <div class="quiz-q"><p>다음 중 안정 정렬이 <b>아닌</b> 것은?</p><div class="opts">
+      <button class="opt">왼쪽 이웃이 더 클 때만 바꾸는 삽입 정렬</button><button class="opt">a[j] &gt; a[j + 1]일 때만 바꾸는 버블 정렬</button><button class="opt">a[j − 1] &gt; a[j]일 때만 바꾸는 간격 1의 셸 정렬 단계만 쓴 정렬</button><button class="opt" data-correct>최솟값을 찾아 맨 앞 원소와 맞바꾸는 선택 정렬</button>
+    </div><div class="quiz-exp">선택 정렬의 교환은 앞에 있던 원소를 멀리 뒤로 보내면서 같은 키의 원소를 앞지르게 할 수 있다. 예를 들어 [B₁, B₂, A]에서 A와 B₁을 바꾸면 [A, B₂, B₁]이 된다. 간격 1 단계만 쓴 셸 정렬은 삽입 정렬 그 자체라 안정적이다. 셸 정렬이 불안정해지는 것은 큰 간격 단계 때문이다.</div></div>
+    <div class="quiz-q"><p>버블 정렬의 교환 수가 삽입 정렬의 교환 수와 항상 같은 이유는?</p><div class="opts">
+      <button class="opt">둘 다 비교 횟수가 n(n − 1)/2이기 때문이다</button><button class="opt">둘 다 안정 정렬이기 때문이다</button><button class="opt" data-correct>둘 다 거꾸로 된 이웃만 바꾸고, 그런 교환은 역순쌍을 정확히 하나씩 없애기 때문이다</button><button class="opt">버블 정렬이 삽입 정렬을 거꾸로 한 것이기 때문이다</button>
+    </div><div class="quiz-exp">거꾸로 된 이웃을 바꾸면 그 두 원소 사이의 역순쌍 하나만 없어진다. 두 정렬 모두 역순쌍이 0이 될 때까지 이런 교환만 하므로 교환 수는 처음 역순쌍 수와 같다. 비교 수는 서로 다르고(버블이 더 많다), 안정성은 교환 수와 관계가 없다.</div></div>
+    <div class="quiz-q"><p>셸 정렬의 마지막 간격이 반드시 1이어야 하는 이유는?</p><div class="opts">
+      <button class="opt">간격이 1이어야 비교 횟수가 가장 적기 때문이다</button><button class="opt" data-correct>간격 1 단계는 보통의 삽입 정렬이라 그 뒤에는 배열이 반드시 정렬되기 때문이다</button><button class="opt">간격이 1이 아니면 무한 루프에 빠지기 때문이다</button><button class="opt">간격 수열이 홀수로 끝나야 하기 때문이다</button>
+    </div><div class="quiz-exp">h-정렬은 h칸씩 떨어진 원소들끼리만 정렬하므로 h &gt; 1이면 이웃끼리 거꾸로인 채로 끝날 수 있다. 마지막 1-정렬이 삽입 정렬이므로 결과의 정확성을 보장한다. 앞의 큰 간격들은 정확성이 아니라 속도를 위한 것이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const NAMES = { selection: "선택", insertion: "삽입", bubble: "버블", shell: "셸", merge: "병합" };
+
+  /* 세 정렬을 나란히 */
+  {
+    const ALGOS = ["selection", "insertion", "bubble"];
+    const CODE = {
+      selection: ["for i ← 0 … n − 2:", "  m ← i", "  for j ← i + 1 … n − 1:", "    if a[j] < a[m]: m ← j", "  swap(a[i], a[m])   ▷ a[0..i] 확정"],
+      insertion: ["for i ← 1 … n − 1:", "  j ← i", "  while j > 0 and a[j − 1] > a[j]:", "    swap(a[j − 1], a[j]); j ← j − 1"],
+      bubble: ["for end ← n − 1 … 1:", "  for j ← 0 … end − 1:", "    if a[j] > a[j + 1]: swap(a[j], a[j + 1])", "  if 교환이 없었다: 멈춤   ▷ a[end] 확정"],
+    };
+    const LINE = { selection: { c: 3, s: 4, d: 4 }, insertion: { c: 2, s: 3 }, bubble: { c: 2, s: 2, d: 3 } };
+    let seed = 1, arr = [], tr = {}, view = null, sp = null;
+    const make = () => { const k = inp(); arr = k === "book" ? [5, 2, 4, 6, 1, 3, 8, 7] : AL.makeArray(8, k === "random" ? "perm" : k, seed); if (k === "nearly") { arr = AL.range(8, (i) => i + 1); arr[2] = 4; arr[3] = 3; arr[6] = 8; arr[7] = 7; } ALGOS.forEach((al) => { tr[al] = AL.sortTrace(arr, al); }); if (sp) sp.reset(); };
+    const inp = ST.seg("th-in", make), show = ST.seg("th-show", () => sp && sp.refresh());
+    make();
+    const counts = (al, k) => { let c = 0, s = 0; tr[al].ops.slice(0, k).forEach((o) => { if (o[0] === "c") c++; else if (o[0] === "s") s++; }); return [c, s]; };
+    view = ST.canvas("#cv-th", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, n = arr.length, lab = w < 480 ? 46 : 56, rowH = (h - 6) / 3, mx = Math.max(...arr);
+      ALGOS.forEach((al, r) => {
+        const t = tr[al], st = AL.replay(arr, t.ops, k), last = k > 0 && k <= t.ops.length ? t.ops[k - 1] : null, done = k >= t.ops.length;
+        const y0 = 4 + r * rowH, bw = (w - lab - 8) / n, base = y0 + rowH - 26;
+        ST.text(ctx, NAMES[al], 6, y0 + 16, { size: 13, bold: true }); if (done) ST.text(ctx, "끝", 6, y0 + 34, { size: 11.5, color: P.ok, bold: true });
+        st.a.forEach((v, i) => {
+          const hot = last && (last[0] === "c" || last[0] === "s") && (last[1] === i || last[2] === i);
+          const fixed = done || st.sorted.has(i), bh = ((v / mx) * (rowH - 44));
+          ctx.fillStyle = hot ? P.accent : fixed ? P.ok : P.faint; ctx.globalAlpha = hot || fixed ? 0.9 : 0.55;
+          ctx.fillRect(lab + i * bw + 3, base - bh, bw - 6, bh); ctx.globalAlpha = 1;
+          ST.text(ctx, String(v), lab + i * bw + bw / 2, base - bh - 8, { align: "center", size: 11, color: P.dim, mono: true });
+        });
+        const [c, s] = counts(al, k);
+        ST.text(ctx, `비교 ${c} · 교환 ${s}${last && last[0] === "s" && !done ? "  ← 교환" : last && last[0] === "c" && !done ? "  ← 비교" : ""}`, lab, base + 14, { size: 11.5, color: P.dim, mono: true });
+      });
+    }, { height: 330 });
+    const total = () => Math.max(...ALGOS.map((al) => tr[al].ops.length));
+    sp = ST.stepper("th-step", { total, speed: 3, onStep: (k) => {
+      const al = show(), t = tr[al], last = k > 0 && k <= t.ops.length ? t.ops[k - 1] : null, ln = last ? (LINE[al][last[0]] == null ? -1 : LINE[al][last[0]]) : -1;
+      $("th-code").innerHTML = CODE[al].map((l, i) => `<span class="ln${i === ln ? " on" : ""}">${esc(l)}</span>`).join("");
+      $("th-vars").innerHTML = ALGOS.map((a) => { const [c, s] = counts(a, k); return `<span>${NAMES[a]}: <b>${c}</b> 비교 · <b>${s}</b> 교환${k >= tr[a].ops.length ? " (끝)" : ""}</span>`; }).join("");
+      view.redraw();
+    } });
+    $("th-go").onclick = () => { seed++; inp.set("random"); };
+  }
+
+  /* 직접 해보기: 삽입 정렬 */
+  {
+    let seed = 1, g = null, right = 0, tries = 0, hint = null;
+    const msg = (cls, t) => { const el = $("in-msg"); el.className = "practice-msg" + (cls ? " " + cls : ""); el.textContent = t; };
+    const render = () => {
+      const nx = g.moves[g.ptr], done = !nx;
+      $("in-cells").innerHTML = g.a.map((v, i) => `<button class="cell${done ? " ok" : ""}${hint && (i === hint.j || i === hint.j - 1) ? " hot2" : ""}${g.last === i ? " hot" : ""}" data-i="${i}"${done ? " disabled" : ""}>${v}</button>`).join("");
+      ST.stat("in-o1", `${right} / ${tries}`); ST.stat("in-o2", (g.moves.length - g.ptr) + "<small>번</small>"); ST.stat("in-o3", g.inv + "<small>개</small>");
+    };
+    const fresh = () => { seed++; const r = AL.rng(seed * 31); const a = r.shuffle(AL.range(9, (i) => i + 1)).slice(0, 8); g = { a, moves: insertionMoves(a), ptr: 0, inv: AL.inversions(a), last: -1 }; hint = null; msg("", "i = 1부터 시작한다. 왼쪽 이웃보다 작은 원소를 차례대로 왼쪽으로 옮겨 보자."); render(); };
+    $("in-cells").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]"); if (!b) return;
+      const j = +b.dataset.i, v = judgeInsertion(g.a, g.moves, g.ptr, j); tries++; hint = null;
+      if (v.ok) { right++; const t = g.a[j - 1]; g.a[j - 1] = g.a[j]; g.a[j] = t; g.ptr++; g.last = j - 1;
+        msg("ok", g.ptr >= g.moves.length ? `맞다. 정렬이 끝났다! 교환 ${g.moves.length}번 = 역순쌍 ${g.inv}개.` : `맞다. ${g.a[j - 1]}이(가) 왼쪽 이웃 ${g.a[j]}보다 작아 한 칸 왼쪽으로 갔다(i = ${v.i}번째 원소를 끼워 넣는 중).`); }
+      else msg("bad", v.why);
+      render();
+    });
+    $("in-hint").onclick = () => { const nx = g.moves[g.ptr]; if (!nx) return; hint = nx; msg("", `다음은 ${g.a[nx.j]}과(와) 왼쪽 이웃 ${g.a[nx.j - 1]}의 교환이다(i = ${nx.i}).`); render(); };
+    $("in-new").onclick = fresh;
+    fresh();
+  }
+  function insertionMoves(a) {
+    // 삽입 정렬이 하는 이웃 교환을 순서대로: [{i(끼워 넣는 원소의 처음 위치), j(오른쪽 칸, a[j−1]과 a[j]를 바꾼다)}]
+    const b = a.slice(), out = [];
+    for (let i = 1; i < b.length; i++) for (let j = i; j > 0 && b[j - 1] > b[j]; j--) { out.push({ i, j }); const t = b[j - 1]; b[j - 1] = b[j]; b[j] = t; }
+    return out;
+  }
+  function judgeInsertion(a, moves, ptr, j) {
+    // 독자가 j를 골랐을 때(a[j−1]과 a[j]를 바꾸자는 뜻) 맞는지와 틀린 이유
+    const nx = moves[ptr];
+    if (!nx) return { ok: false, why: "이미 정렬이 끝났다." };
+    if (j === nx.j) return { ok: true, i: nx.i };
+    if (j === 0) return { ok: false, why: "맨 앞 칸은 왼쪽 이웃이 없다." };
+    if (a[j - 1] <= a[j]) return { ok: false, why: `왼쪽 이웃 ${a[j - 1]}이(가) ${a[j]}보다 크지 않다. 바꿀 이유가 없다.` };
+    return { ok: false, why: `${a[j - 1]} > ${a[j]}로 거꾸로이긴 하지만, 삽입 정렬은 왼쪽부터 차례로 끼워 넣는다. 지금은 i = ${nx.i}번째로 들어온 원소(지금 값 ${a[nx.j]})를 넣는 중이다.` };
+  }
+
+  /* 비교·교환 곡선 */
+  {
+    const NS = [10, 20, 50, 100, 200, 500, 1000, 2000];
+    const cache = {}; let cur = null, view = null;
+    const calc = () => { const s = shape(); cur = cache[s] || (cache[s] = costCurve(NS, s, 1)); if (view) view.redraw(); };
+    const shape = ST.seg("co-shape", calc), met = ST.seg("co-met", () => view && view.redraw()), ni = ST.range("co-n", (i) => ST.num(NS[i]), () => view && view.redraw());
+    calc();
+    view = ST.canvas("#cv-co", (ctx, w, h) => {
+      const P = ST.palette(), m = met(), i = ni(), col = [P.c1, P.c2, P.c3], al = ["selection", "insertion", "bubble"];
+      const yv = (v) => Math.max(1, v);
+      ST.chart(ctx, null, { x: [10, 2000], y: [1, 1e7], logX: true, logY: true, xTicks: w < 480 ? [10, 100, 1000] : [10, 20, 50, 100, 200, 500, 1000, 2000], yTicks: [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7], yFmt: (v) => ST.kn(v), xLabel: "n(로그)", yLabel: (m === "cmp" ? "비교" : "교환") + " 횟수(로그)",
+        series: [{ data: NS.map((n) => [n, (n * n) / 2]), color: P.faint, dash: [6, 4], width: 1.4 }, { data: NS.map((n) => [n, (n * n) / 4]), color: P.faint, dash: [2, 3], width: 1.4 }, { data: NS.map((n) => [n, n]), color: P.faint, dash: [8, 3, 2, 3], width: 1.4 }].concat(al.map((a, k) => ({ data: cur.map((c) => [c.n, yv(c[a][m])]), color: col[k], width: 2.4 }))),
+        vlines: [{ x: NS[i], color: P.dim }], points: al.map((a, k) => ({ x: NS[i], y: yv(cur[i][a][m]), color: col[k], r: 4.5 })) });
+      const ids = ["co-o1", "co-o2", "co-o3"]; al.forEach((a, k) => ST.stat(ids[k], ST.num(cur[i][a][m]) + "<small>번</small>"));
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 420 });
+  }
+  function costCurve(ns, shape, seed) {
+    return ns.map((n) => {
+      const a = AL.makeArray(n, shape === "random" ? "perm" : shape, seed + n), o = { n };
+      ["selection", "insertion", "bubble"].forEach((al) => { const t = AL.sortTrace(a, al, { record: false }); o[al] = { cmp: t.cmp, swaps: t.swaps }; });
+      return o;
+    });
+  }
+
+  /* 역순쌍 산점도 */
+  {
+    let a = [3, 7, 1, 9, 4, 12, 6, 15, 10, 18], view = null, seed = 1;
+    const cloud = AL.range(300, (s) => { const r = AL.rng(1000 + s), b = AL.range(10, () => 1 + r.int(20)), t = AL.sortTrace(b, "insertion", { record: false }); return [AL.inversions(b), t.swaps, t.cmp]; });
+    const draw = () => view && view.redraw();
+    view = ST.canvas("#cv-iv", (ctx, w, h) => {
+      const P = ST.palette(), n = a.length, bx0 = 30, bw = (w - 46) / n, top = 18, bh = 100, Y = (v) => top + bh - (v / 20) * bh;
+      a.forEach((v, i) => { ctx.fillStyle = P.accent; ctx.globalAlpha = 0.8; ctx.fillRect(bx0 + i * bw + 3, Y(v), bw - 6, top + bh - Y(v)); ctx.globalAlpha = 1; ST.text(ctx, String(v), bx0 + i * bw + bw / 2, Y(v) - 7, { align: "center", size: 10.5, color: P.dim, mono: true }); });
+      ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(bx0, top + bh); ctx.lineTo(w - 16, top + bh); ctx.stroke();
+      const t = AL.sortTrace(a, "insertion", { record: false }), inv = AL.inversions(a);
+      ST.chart(ctx, { x: 58, y: top + bh + 26, w: w - 76, h: h - (top + bh + 26) - 46 }, { x: [0, 45], y: [0, 55], xLabel: "역순쌍 수", yLabel: "횟수", xTicks: [0, 9, 18, 27, 36, 45], yTicks: [0, 9, 18, 27, 36, 45, 54],
+        series: [{ data: [[0, 0], [45, 45]], color: P.faint, dash: [4, 4], width: 1.2 }, { data: [[0, 9], [45, 54]], color: P.faint, dash: [2, 4], width: 1.2 }],
+        points: cloud.map((c) => ({ x: c[0], y: c[2], color: "color-mix(in srgb, " + P.c1 + " 35%, transparent)", r: 2.6 })).concat(cloud.map((c) => ({ x: c[0], y: c[1], color: "color-mix(in srgb, " + P.c2 + " 35%, transparent)", r: 2.6 })), [{ x: inv, y: t.cmp, color: P.c1, r: 6 }, { x: inv, y: t.swaps, color: P.accent, r: 6, label: "내 배열" }]) });
+      ST.stat("iv-o1", inv + "<small>개</small>"); ST.stat("iv-o2", t.swaps + "<small>번</small>"); ST.stat("iv-o3", t.cmp + "<small>번</small>");
+    }, { aspect: 0.75, minHeight: 360, maxHeight: 460 });
+    ST.drag("#cv-iv", {
+      hit: (x, y) => { const bw = (view.w - 46) / a.length, i = Math.floor((x - 30) / bw); return y > 8 && y < 124 && i >= 0 && i < a.length ? i : null; },
+      move: (i, x, y) => { const v = Math.round(ST.clamp(((118 - y) / 100) * 20, 1, 20)); if (v !== a[i]) { a[i] = v; draw(); } },
+    });
+    $("iv-sorted").onclick = () => { a = AL.range(10, (i) => 2 * i + 1); draw(); };
+    $("iv-rev").onclick = () => { a = AL.range(10, (i) => 20 - 2 * i); draw(); };
+    $("iv-one").onclick = () => { a = AL.range(10, (i) => 2 * i + 3); a[9] = 1; draw(); };
+    $("iv-rand").onclick = () => { seed++; const r = AL.rng(seed); a = AL.range(10, () => 1 + r.int(20)); draw(); };
+  }
+
+  /* 거의 정렬된 주문 */
+  {
+    const AL5 = ["selection", "insertion", "bubble", "shell", "merge"];
+    let seed = 1, res = null, view = null;
+    const calc = () => { res = nearlyRun(2000, m(), mode() === "far", seed); if (view) view.redraw(); };
+    const mode = ST.seg("nr-mode", calc), m = ST.range("nr-m", (v) => v + "건", calc);
+    calc();
+    view = ST.canvas("#cv-nr", (ctx, w, h) => {
+      const P = ST.palette(), col = [P.c1, P.c2, P.c3, P.c4, P.c5], lab = w < 480 ? 54 : 70, x0 = lab + 8, x1 = w - (w < 480 ? 20 : 90), rowH = (h - 40) / 5;
+      const X = (v) => x0 + ((Math.log10(Math.max(1000, v)) - 3) / (Math.log10(2.1e6) - 3)) * (x1 - x0);
+      [1e3, 1e4, 1e5, 1e6].forEach((v) => { ctx.strokeStyle = P.grid; ctx.beginPath(); ctx.moveTo(X(v), 8); ctx.lineTo(X(v), h - 30); ctx.stroke(); ST.text(ctx, ST.kn(v), X(v), h - 18, { align: "center", size: 10.5, color: P.dim, mono: true }); });
+      ST.text(ctx, "비교 횟수(로그)", x0, h - 2, { size: 11, color: P.dim, base: "bottom" });
+      AL5.forEach((al, k) => { const v = res[al], y = 10 + k * rowH; ST.text(ctx, NAMES[al] + (al === "merge" ? "(6장)" : ""), 6, y + rowH / 2 - 4, { size: 12, bold: true });
+        ctx.fillStyle = col[k]; ctx.fillRect(x0, y + 4, Math.max(2, X(v) - x0), rowH - 16); const lbl = ST.num(v), inside = X(v) + 8 + lbl.length * 7 > w; ST.text(ctx, lbl, inside ? X(v) - 6 : X(v) + 6, y + rowH / 2 - 4, { size: 11.5, mono: true, align: inside ? "right" : "left", color: inside ? P.onAccent : P.text }); });
+      ST.stat("nr-o1", ST.num(res.inv) + "<small>개</small>"); ST.stat("nr-o2", ST.num(res.insertion) + "<small>번</small>"); ST.stat("nr-o3", ST.num(res.bubble) + "<small>번</small>");
+    }, { height: 250 });
+    $("nr-go").onclick = () => { seed++; calc(); };
+  }
+  function nearlyOrders(n, m, far, seed) {
+    // 시각순 1..n에서 m건을 빼서 다시 끼운다. far면 아무 위치로, 아니면 원래 자리에서 1~10칸 뒤로
+    const r = AL.rng(seed), a = AL.range(n, (i) => i + 1);
+    for (let k = 0; k < m; k++) { const i = r.int(n), v = a.splice(i, 1)[0]; const to = far ? r.int(n) : Math.min(n - 1, i + 1 + r.int(10)); a.splice(to, 0, v); }
+    return a;
+  }
+  function nearlyRun(n, m, far, seed) {
+    const a = nearlyOrders(n, m, far, seed), o = { inv: AL.inversions(a) };
+    ["selection", "insertion", "bubble", "shell", "merge"].forEach((al) => { o[al] = AL.sortTrace(a, al, { record: false }).cmp; });
+    return o;
+  }
+
+  /* 안정성 */
+  {
+    let seed = 1;
+    const run = () => {
+      const ord = stableOrders(12, seed), res = stableRun(ord, alg(), key());
+      const P = ST.palette(), col = { A: P.c1, B: P.c2, C: P.c3 };
+      const cell = (o, bad) => `<td${bad ? ' class="bad"' : ""}><span class="st-dot" style="background:${col[o.store]}"></span>가게 ${o.store} · ${o.time}${bad ? " ✗" : ""}</td>`;
+      $("st-tab").innerHTML = `<thead><tr><th>#</th><th>처음(시각순)</th><th>${NAMES[alg()]} 정렬 결과</th></tr></thead><tbody>` + ord.map((o, i) => `<tr><td class="num">${i + 1}</td>${cell(o, false)}${cell(res.out[i], res.bad[i])}</tr>`).join("") + "</tbody>";
+      ST.stat("st-o1", res.bad.filter(Boolean).length + "<small>곳</small>"); ST.stat("st-o2", `${res.cmp} · ${res.swaps}`);
+    };
+    const alg = ST.seg("st-alg", run), key = ST.seg("st-key", run);
+    run(); ST.onTheme(run);
+    $("st-go").onclick = () => { seed++; run(); };
+  }
+  function stableOrders(n, seed) {
+    const r = AL.rng(seed); let t = 11 * 60;
+    return AL.range(n, () => { t += 1 + r.int(9); return { store: "ABC"[r.int(3)], time: `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`, min: t }; });
+  }
+  function stableRun(orders, algo, key) {
+    // key "store"면 가게만, "both"면 (가게, 시각)을 한 수로 비교. bad[i]: 같은 가게의 바로 앞 주문보다 시각이 이르면 true
+    const objs = orders.map((o) => Object.assign({}, o, { v: (o.store.charCodeAt(0) - 64) * (key === "both" ? 10000 : 1) + (key === "both" ? o.min : 0) }));
+    const t = AL.sortTrace(objs, algo, { record: false, gaps: "knuth" }), out = t.out;
+    const bad = out.map((o, i) => { for (let j = i - 1; j >= 0; j--) if (out[j].store === o.store) return out[j].min > o.min; return false; });
+    return { out, bad, cmp: t.cmp, swaps: t.swaps };
+  }
+
+  /* 셸 정렬 */
+  {
+    let seed = 1, arr = [], tr = null, view = null, sp = null;
+    const make = () => { arr = AL.makeArray(20, "perm", seed); tr = AL.sortTrace(arr, "shell", { gaps: gap() }); if (sp) sp.reset(); };
+    const gap = ST.seg("sh-gap", make);
+    make();
+    const big = AL.makeArray(1000, "perm", 1), bigC = { ins: AL.sortTrace(big, "insertion", { record: false }).cmp };
+    ["shell", "knuth", "ciura"].forEach((g) => { bigC[g] = AL.sortTrace(big, "shell", { gaps: g, record: false }).cmp; });
+    ST.stat("sh-o1", ST.num(bigC.ins)); ST.stat("sh-o2", ST.num(bigC.shell)); ST.stat("sh-o3", ST.num(bigC.knuth)); ST.stat("sh-o4", ST.num(bigC.ciura));
+    view = ST.canvas("#cv-sh", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, st = AL.replay(arr, tr.ops, k), last = k > 0 ? tr.ops[k - 1] : null, n = arr.length, bw = (w - 20) / n, base = h - 30, done = k >= tr.ops.length;
+      const g = st.gap, focus = last && (last[0] === "c" || last[0] === "s") ? last[2] % g : null;
+      st.a.forEach((v, i) => {
+        const hot = last && (last[0] === "c" || last[0] === "s") && (last[1] === i || last[2] === i), grp = focus != null && i % g === focus, bh = (v / n) * (h - 70);
+        ctx.fillStyle = done ? P.ok : hot ? P.accent : grp ? P.c2 : P.faint; ctx.globalAlpha = hot || grp || done ? 0.9 : 0.45;
+        ctx.fillRect(10 + i * bw + 2, base - bh, bw - 4, bh); ctx.globalAlpha = 1;
+        if (bw > 16) ST.text(ctx, String(i), 10 + i * bw + bw / 2, base + 12, { align: "center", size: 9.5, color: P.faint, mono: true });
+      });
+      ST.text(ctx, done ? "정렬 끝" : g ? `지금 간격 h = ${g}` : "", 10, 14, { size: 13, bold: true, color: done ? P.ok : P.text });
+      let c = 0, s = 0; tr.ops.slice(0, k).forEach((o) => { if (o[0] === "c") c++; else if (o[0] === "s") s++; });
+      $("sh-vars").innerHTML = `<span>간격 수열 <b>${AL.shellGaps(n, gap()).join(", ")}</b></span><span>h = <b>${g || "—"}</b></span><span>비교 <b>${c}</b></span><span>교환 <b>${s}</b></span><span>남은 역순쌍 <b>${AL.inversions(st.a)}</b></span>`;
+      const ln = !last ? -1 : last[0] === "g" ? 0 : last[0] === "c" ? 3 : last[0] === "s" ? 4 : -1;
+      $("sh-code").querySelectorAll(".ln").forEach((el, i) => el.classList.toggle("on", i === ln));
+    }, { height: 230 });
+    sp = ST.stepper("sh-step", { total: () => tr.ops.length, onStep: () => view.redraw(), speed: 4 });
+    $("sh-go").onclick = () => { seed++; make(); };
+  }
+})();
+</script>
+</body>
+</html>

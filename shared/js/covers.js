@@ -1086,6 +1086,27 @@
       s += edge(115, 71, 115, 101, true) + `<path d="M111.5 98l3.5 4 3.5-4" fill="none" stroke="${A}" stroke-width="1.6"/>`;
       return svg(s);
     },
+    // 알고리즘: 왼쪽은 정렬 중인 막대 열(정렬이 끝난 오른쪽 끝, 지금 비교하며 맞바꾸는 두 막대와 그 위의 교환 화살표),
+    // 오른쪽은 작은 도로망에서 출발점부터 도착점까지 최단 경로가 밝게 이어진다. 간선의 숫자는 가중치이고 경로의 합 7이 가장 짧다.
+    algo() {
+      const A = "#ffd08a", h = [34, 18, 46, 26, 12, 40, 52, 60, 68], base = 112;
+      let s = `<path d="M8 ${base + 2}H102" stroke="${W}" stroke-opacity=".5"/>`;
+      h.forEach((v, i) => {
+        const x = 10 + i * 10, hot = i === 2 || i === 3, done = i >= 6;
+        s += `<rect${hot ? ' class="cv-pulse"' : ""} x="${x}" y="${base - v}" width="7.5" height="${v}" rx="1.5" fill="${hot ? A : W}" fill-opacity="${hot ? 0.95 : done ? 0.85 : 0.35}"/>`;
+      });
+      s += `<path d="M33.75 ${base - 52}C33.75 ${base - 62} 43.75 ${base - 62} 43.75 ${base - 52}" fill="none" stroke="${A}" stroke-width="1.5"/><path d="M41.2 ${base - 55}l2.55 3 2.55-3" fill="none" stroke="${A}" stroke-width="1.5"/>`;
+      const P = [[118, 30], [150, 18], [184, 34], [128, 70], [160, 60], [186, 92], [140, 104]];
+      const E = [[0, 1, 4, 0], [1, 2, 3, 0], [0, 3, 2, 1], [3, 4, 2, 1], [1, 4, 5, 0], [4, 2, 6, 0], [4, 5, 3, 1], [3, 6, 4, 0], [6, 5, 5, 0]];
+      E.forEach(([a, b, w, hot]) => {
+        const [x1, y1] = P[a], [x2, y2] = P[b];
+        s += hot ? `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${A}" stroke-width="2.4"/><path class="cv-flow" d="M${x1} ${y1}L${x2} ${y2}" stroke="#fff" stroke-width="2" stroke-dasharray="4 6"/>`
+          : `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${W}" stroke-opacity=".4" stroke-width="1.2"/>`;
+        s += `<text x="${(x1 + x2) / 2 + 3}" y="${(y1 + y2) / 2 - 2}" font-size="7" font-family="ui-monospace,monospace" fill="${hot ? A : W}" fill-opacity="${hot ? 1 : 0.6}">${w}</text>`;
+      });
+      P.forEach(([x, y], i) => { const end = i === 0 || i === 5, on = [0, 3, 4, 5].includes(i); s += `<circle cx="${x}" cy="${y}" r="${end ? 5 : 3.6}" fill="${on ? A : W}" fill-opacity="${on ? 1 : 0.55}" stroke="${end ? "#fff" : "none"}" stroke-width="1.4"/>`; });
+      return svg(s);
+    },
     // 통계: 표본 하나하나가 점으로 쌓여 종 모양 분포가 되고(새 표본 하나가 막 떨어져 쌓인다), 그 위로 정규 곡선과 평균선이 겹친다.
     // 오른쪽은 A/B 테스트: 두 집단의 평균과 95% 신뢰구간을 나란히 세우면 B의 구간이 A의 구간 위로 비켜 선다.
     abtest() {

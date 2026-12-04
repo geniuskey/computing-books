@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>점근 분석 · AlgoBook</title>
+<meta name="description" content="빅오·빅오메가·빅세타를 c와 n₀로 정의하고 직접 증인을 찾아 증명한다. 성장률의 서열, 루프 세기, 최악·평균·최선, 공간 복잡도, 동적 배열과 이진 카운터의 분할 상환 분석, 입력 크기 한계를 다룬다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .lp-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .lp-opts .btn { padding: 6px 12px; font-family: var(--mono); }
+  .gr-table td, .gr-table th, .lm-table td, .lm-table th, .lp-table td, .lp-table th { white-space: nowrap; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="complexity">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 02</div>
+    <h1>점근 분석</h1>
+    <p class="lead">골목지도의 두 개발자가 가게 목록을 정렬하는 함수를 하나씩 짰다(가상의 예). A의 함수는 연산을 50 n log₂ n번, B의 함수는 n²번 한다. 가게 100곳으로 시험하면 A는 약 33,219번, B는 10,000번이라 B가 세 배 넘게 빠르다. 그런데 n = 100만이면 A는 약 10억 번(1초에 10⁹번이라 가정하면 약 1초), B는 10¹²번(약 16.7분)이다. 두 함수의 순위는 n = 439에서 뒤집힌다. 입력이 커질 때 무엇이 남고 무엇이 사라지는지를 다루는 도구가 점근 분석이다. 이 장에서는 빅오 표기를 정확히 정의하고, 코드에서 복잡도를 읽어 내고, 가끔 비싼 연산이 섞인 자료구조의 비용을 공정하게 세는 법을 배운다.</p>
+    <ul class="objectives">
+      <li>빅오·빅오메가·빅세타를 상수 c와 n₀로 정의하고, 주어진 함수에 대해 증인을 찾아 증명한다.</li>
+      <li>성장률의 서열을 알고 “n이 10배가 되면 몇 배”를 어림한다.</li>
+      <li>중첩 루프, 곱하며 도는 루프, 조화급수 루프의 반복 횟수를 세어 복잡도를 고른다.</li>
+      <li>최악·평균·최선의 경우가 표기(O·Ω·Θ)와 별개의 개념임을 설명하고, 공간 복잡도를 함께 따진다.</li>
+      <li>동적 배열의 두 배 확장과 이진 카운터를 분할 상환 분석(집계·회계법)으로 분석한다.</li>
+      <li>시간 제한과 입력 크기에서 필요한 복잡도를 거꾸로 짐작한다.</li>
+    </ul>
+  </header>
+
+  <section id="growth">
+    <h2>무엇이 남는가: 성장률</h2>
+    <p><a href="intro.html">1장</a>에서는 연산 수를 정확한 식으로 셌다. n(n + 1)(n + 2)/6처럼 말이다. 그런데 n이 커지면 이 식에서 중요한 것은 n³/6 하나뿐이다. n = 1000이면 n³/6 ≈ 1.667×10⁸이고 나머지 항을 모두 더해도 약 50만으로 0.3%다. 앞의 상수 1/6도 기계와 언어에 따라 어차피 달라지는 값이다. 그래서 알고리즘을 비교할 때는 상수와 낮은 차수의 항을 버리고 <b>입력이 커질 때 비용이 늘어나는 빠르기</b>, 곧 <span class="term">성장률</span><span class="en">(growth rate)</span>만 본다. 이것이 <span class="term">점근 분석</span><span class="en">(asymptotic analysis)</span>이다.</p>
+    <p>자주 만나는 성장률을 느린 것부터 늘어놓으면 1 &lt; log n &lt; √n &lt; n &lt; n log n &lt; n² &lt; n³ &lt; 2ⁿ &lt; n!이다. 이 순서는 “n이 충분히 크면 뒤쪽이 언제나 더 크다”는 뜻이다. 서열을 몸으로 익히는 가장 좋은 방법은 n을 10배로 키웠을 때 각 함수가 몇 배가 되는지 보는 것이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>성장률</th><th>이름</th><th>n이 10배가 되면</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><span class="term">상수 시간</span><span class="en">(constant time)</span></td><td>그대로</td><td>배열의 i번째 원소 읽기</td></tr>
+        <tr><td>log n</td><td><span class="term">로그 시간</span><span class="en">(logarithmic time)</span></td><td>log₂ 10 ≈ 3.32만큼 더해짐</td><td>이분 탐색(<a href="search.html">4장</a>)</td></tr>
+        <tr><td>n</td><td><span class="term">선형 시간</span><span class="en">(linear time)</span></td><td>10배</td><td>카데인 알고리즘, 선형 탐색</td></tr>
+        <tr><td>n log n</td><td><span class="term">선형 로그 시간</span><span class="en">(linearithmic time)</span></td><td>10배보다 조금 더(n = 100만 → 1,000만이면 약 11.7배)</td><td>병합 정렬(<a href="fastsort.html">6장</a>)</td></tr>
+        <tr><td>n²</td><td><span class="term">이차 시간</span><span class="en">(quadratic time)</span></td><td>100배</td><td>모든 쌍 비교, 삽입 정렬의 최악</td></tr>
+        <tr><td>n³</td><td>삼차 시간</td><td>1,000배</td><td>구간마다 처음부터 더하기</td></tr>
+        <tr><td>2ⁿ</td><td>지수 시간</td><td>2⁹ⁿ배(제곱의 제곱…)</td><td>모든 부분집합 따지기</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">n이 100만에서 1,000만으로 10배가 되면 n log n은 몇 배가 될까?</p><p class="wi-hint">아래 시뮬레이터에서 n을 10⁶에 두고 표의 ‘10배가 되면’ 칸을 보자.</p><div class="opts">
+      <button class="opt">정확히 10배</button><button class="opt" data-correct>약 11.7배</button><button class="opt">약 20배</button>
+    </div><div class="quiz-exp">n은 10배, log₂ n은 19.93에서 23.25로 약 1.17배가 되므로 곱은 약 11.7배다. log n이 끼면 10배보다 조금 더 늘 뿐이어서 실무에서는 n log n을 “거의 선형”으로 여긴다. 20배는 n이 20배가 될 때의 이야기다.</div></div>
+
+    <div class="sim" id="sim-growth">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>성장 함수 경주</h3></div>
+      <div class="sim-view"><canvas id="cv-gr"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>n <output id="gr-n-out"></output></span><input type="range" id="gr-n" min="0" max="60" value="30"></label>
+        <div class="ctrl"><span>세로축</span><div class="seg" id="gr-y"><button data-value="log" class="on">로그 눈금</button><button data-value="lin">보통 눈금</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table class="gr-table" id="gr-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① n을 1부터 키우며 순위가 바뀌는 곳을 찾는다. n이 작을 때는 2ⁿ이 n³보다 작다(n = 9까지). n = 10부터 2ⁿ이 앞선다. ② 세로축을 보통 눈금으로 바꾸면 빠른 함수 하나가 화면을 차지하고 나머지는 바닥에 붙는다. 그래서 연산 수는 보통 로그 눈금으로 그린다. ③ 표의 마지막 열은 같은 함수에 n 대신 10n을 넣었을 때 몇 배가 되는지다. 2ⁿ과 n!은 너무 커서 10의 지수로 적는다. log n은 log₂ n이고, 1보다 작으면 1로 둔다.</div>
+    </div>
+  </section>
+
+  <section id="notation">
+    <h2>빅오, 빅오메가, 빅세타</h2>
+    <p>“상수와 낮은 차수의 항을 버린다”를 정확한 말로 바꾸면 다음 정의가 된다. 함수 f와 g는 입력 크기 n을 받아 양수를 돌려준다고 하자.</p>
+    <div class="formula">\[ f(n) = O(g(n)) \iff \exists\, c > 0,\ n_0 \ \text{such that}\ f(n) \le c\,g(n)\ \ \text{for all}\ n \ge n_0 \]<div class="where">빅오는 <b>상한</b>이다. 충분히 큰 n(n ≥ n₀)에서 f가 g의 상수배를 넘지 않는다. c와 n₀를 이 주장의 증인이라고 부르자. 하나만 찾으면 증명이 끝난다.</div></div>
+    <p><span class="term">빅오</span><span class="en">(big-O)</span>와 짝을 이루는 하한이 <span class="term">빅오메가</span><span class="en">(big-Omega)</span>다. f(n) = Ω(g(n))은 어떤 c &gt; 0과 n₀가 있어 n ≥ n₀에서 f(n) ≥ c·g(n)이라는 뜻이다. 둘 다 성립하면 <span class="term">빅세타</span><span class="en">(big-Theta)</span>, f(n) = Θ(g(n))이다. 곧 c₁·g(n) ≤ f(n) ≤ c₂·g(n)인 c₁, c₂ &gt; 0과 n₀가 있다. 이 셋을 묶어 <span class="term">점근적 표기</span><span class="en">(asymptotic notation)</span>라고 한다.</p>
+    <p>예를 들어 f(n) = 3n² + 10n + 5 = O(n²)을 보이자. c = 4로 잡으면 3n² + 10n + 5 ≤ 4n²은 n² − 10n − 5 ≥ 0과 같고, 이 부등식은 n ≥ 11에서 성립한다(n = 10이면 405 &gt; 400, n = 11이면 478 ≤ 484). 그러니 c = 4, n₀ = 11이 증인이다. c를 더 크게 잡으면 n₀가 작아진다. c = 18이면 n ≥ 1에서 3n² + 10n + 5 ≤ 3n² + 10n² + 5n² = 18n²이므로 n₀ = 1로 충분하다. 증인은 하나가 아니고, 아무것이나 하나 있으면 된다. 같은 방법으로 f(n) ≥ 3n²이므로 f(n) = Ω(n²)이고, 따라서 Θ(n²)이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:620px" role="img" aria-label="f(n) = 3n² + 10n + 5와 4n², n²의 그래프. n이 11 이상이면 f(n)이 4n² 아래에 있다"><rect x="444" y="20" width="306" height="230" class="f-ok-soft"/><path d="M70 250 H750 M70 250 V20" class="s-axis"/><text x="62" y="254" text-anchor="end" class="t-mono" style="font-size:11px">0</text><text x="62" y="195.1764705882353" text-anchor="end" class="t-mono" style="font-size:11px">500</text><text x="62" y="136.3529411764706" text-anchor="end" class="t-mono" style="font-size:11px">1,000</text><text x="62" y="77.52941176470588" text-anchor="end" class="t-mono" style="font-size:11px">1,500</text><text x="70" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">0</text><text x="240" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><text x="410" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">10</text><text x="444" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">11</text><text x="580" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">15</text><text x="750" y="268" text-anchor="middle" class="t-mono" style="font-size:11px">20</text><path d="M70.0 249.4 L78.5 249.1 L87.0 248.7 L95.5 248.3 L104.0 247.9 L112.5 247.4 L121.0 246.9 L129.5 246.3 L138.0 245.6 L146.5 245.0 L155.0 244.3 L163.5 243.5 L172.0 242.7 L180.5 241.9 L189.0 241.0 L197.5 240.0 L206.0 239.1 L214.5 238.0 L223.0 237.0 L231.5 235.9 L240.0 234.7 L248.5 233.5 L257.0 232.3 L265.5 231.0 L274.0 229.6 L282.5 228.3 L291.0 226.9 L299.5 225.4 L308.0 223.9 L316.5 222.3 L325.0 220.7 L333.5 219.1 L342.0 217.4 L350.5 215.7 L359.0 213.9 L367.5 212.1 L376.0 210.2 L384.5 208.3 L393.0 206.4 L401.5 204.4 L410.0 202.4 L418.5 200.3 L427.0 198.1 L435.5 196.0 L444.0 193.8 L452.5 191.5 L461.0 189.2 L469.5 186.9 L478.0 184.5 L486.5 182.0 L495.0 179.6 L503.5 177.0 L512.0 174.5 L520.5 171.9 L529.0 169.2 L537.5 166.5 L546.0 163.8 L554.5 161.0 L563.0 158.1 L571.5 155.3 L580.0 152.4 L588.5 149.4 L597.0 146.4 L605.5 143.3 L614.0 140.2 L622.5 137.1 L631.0 133.9 L639.5 130.7 L648.0 127.4 L656.5 124.1 L665.0 120.7 L673.5 117.3 L682.0 113.9 L690.5 110.4 L699.0 106.9 L707.5 103.3 L716.0 99.6 L724.5 96.0 L733.0 92.3 L741.5 88.5 L750.0 84.7 " fill="none" style="stroke:var(--c1);stroke-width:2.5"/><path d="M70.0 250.0 L78.5 250.0 L87.0 249.9 L95.5 249.7 L104.0 249.5 L112.5 249.3 L121.0 248.9 L129.5 248.6 L138.0 248.1 L146.5 247.6 L155.0 247.1 L163.5 246.4 L172.0 245.8 L180.5 245.0 L189.0 244.2 L197.5 243.4 L206.0 242.5 L214.5 241.5 L223.0 240.5 L231.5 239.4 L240.0 238.2 L248.5 237.0 L257.0 235.8 L265.5 234.4 L274.0 233.1 L282.5 231.6 L291.0 230.1 L299.5 228.6 L308.0 226.9 L316.5 225.3 L325.0 223.5 L333.5 221.7 L342.0 219.9 L350.5 218.0 L359.0 216.0 L367.5 214.0 L376.0 211.9 L384.5 209.7 L393.0 207.5 L401.5 205.3 L410.0 202.9 L418.5 200.6 L427.0 198.1 L435.5 195.6 L444.0 193.1 L452.5 190.4 L461.0 187.8 L469.5 185.0 L478.0 182.2 L486.5 179.4 L495.0 176.5 L503.5 173.5 L512.0 170.5 L520.5 167.4 L529.0 164.2 L537.5 161.0 L546.0 157.8 L554.5 154.4 L563.0 151.1 L571.5 147.6 L580.0 144.1 L588.5 140.6 L597.0 136.9 L605.5 133.3 L614.0 129.5 L622.5 125.7 L631.0 121.9 L639.5 118.0 L648.0 114.0 L656.5 110.0 L665.0 105.9 L673.5 101.7 L682.0 97.5 L690.5 93.3 L699.0 88.9 L707.5 84.6 L716.0 80.1 L724.5 75.6 L733.0 71.1 L741.5 66.4 L750.0 61.8 " fill="none" style="stroke:var(--c2);stroke-width:2.5" stroke-dasharray="7 4"/><path d="M70.0 250.0 L78.5 250.0 L87.0 250.0 L95.5 249.9 L104.0 249.9 L112.5 249.8 L121.0 249.7 L129.5 249.6 L138.0 249.5 L146.5 249.4 L155.0 249.3 L163.5 249.1 L172.0 248.9 L180.5 248.8 L189.0 248.6 L197.5 248.3 L206.0 248.1 L214.5 247.9 L223.0 247.6 L231.5 247.3 L240.0 247.1 L248.5 246.8 L257.0 246.4 L265.5 246.1 L274.0 245.8 L282.5 245.4 L291.0 245.0 L299.5 244.6 L308.0 244.2 L316.5 243.8 L325.0 243.4 L333.5 242.9 L342.0 242.5 L350.5 242.0 L359.0 241.5 L367.5 241.0 L376.0 240.5 L384.5 239.9 L393.0 239.4 L401.5 238.8 L410.0 238.2 L418.5 237.6 L427.0 237.0 L435.5 236.4 L444.0 235.8 L452.5 235.1 L461.0 234.4 L469.5 233.8 L478.0 233.1 L486.5 232.3 L495.0 231.6 L503.5 230.9 L512.0 230.1 L520.5 229.3 L529.0 228.6 L537.5 227.8 L546.0 226.9 L554.5 226.1 L563.0 225.3 L571.5 224.4 L580.0 223.5 L588.5 222.6 L597.0 221.7 L605.5 220.8 L614.0 219.9 L622.5 218.9 L631.0 218.0 L639.5 217.0 L648.0 216.0 L656.5 215.0 L665.0 214.0 L673.5 212.9 L682.0 211.9 L690.5 210.8 L699.0 209.7 L707.5 208.6 L716.0 207.5 L724.5 206.4 L733.0 205.3 L741.5 204.1 L750.0 202.9 " fill="none" style="stroke:var(--c3);stroke-width:2"/><path d="M444 20 V250" class="s-acc" stroke-dasharray="4 3"/><text x="450" y="36" class="t-acc" style="font-size:12px">n₀ = 11</text><text x="450" y="54" class="t-dim" style="font-size:12px">여기부터 f(n) ≤ 4n²</text><rect x="770" y="70" width="18" height="4" style="fill:var(--c1)"/><text x="794" y="76" class="t" style="font-size:13px">f(n) = 3n² + 10n + 5</text><rect x="770" y="96" width="18" height="4" style="fill:var(--c2)"/><text x="794" y="102" class="t" style="font-size:13px">4n² (c = 4)</text><rect x="770" y="122" width="18" height="4" style="fill:var(--c3)"/><text x="794" y="128" class="t" style="font-size:13px">n²</text><text x="770" y="180" class="t-dim" style="font-size:12px">n = 10: f = 405 > 400</text><text x="770" y="200" class="t-dim" style="font-size:12px">n = 11: f = 478 ≤ 484</text><text x="410" y="290" text-anchor="middle" class="t-dim" style="font-size:12px">n</text></svg></div>
+      <figcaption><b>그림 2-1.</b> 증인 c = 4, n₀ = 11. n이 작을 때는 f(n)이 4n²보다 클 수 있지만, n ≥ 11(초록 영역)에서는 늘 아래에 있다. 빅오는 n₀ 앞에서 무슨 일이 일어나든 상관하지 않는다.</figcaption>
+    </figure>
+    <p>이 정의에서 몇 가지 규칙이 바로 나온다.</p>
+    <ul>
+      <li><b>다항식은 <span class="term">최고차항</span><span class="en">(leading term)</span>만 남는다.</b> 계수가 양수인 k차 다항식은 Θ(nᵏ)다. 낮은 차수 항은 n ≥ 1에서 nᵏ의 상수배로 누를 수 있기 때문이다.</li>
+      <li><b>로그의 밑은 상관없다.</b> log₁₀ n = log₂ n ÷ log₂ 10이므로 밑이 다른 로그는 상수배 차이다. 그래서 O(log n)이라고만 쓴다.</li>
+      <li><b>빅오는 상한일 뿐이다.</b> n = O(n²)도 참이다. 다만 쓸모없이 느슨하다. “이 알고리즘은 O(n²)”이 정확히 n²에 비례한다는 뜻은 아니며, 정확한 성장률을 말하고 싶으면 Θ를 쓴다.</li>
+      <li><b>표기와 입력의 종류는 별개다.</b> 빅오가 최악의 경우, 빅오메가가 최선의 경우라는 말은 틀렸다. O·Ω·Θ는 함수의 상한·하한이고, 최악·최선·평균은 어떤 입력을 보느냐다. “삽입 정렬의 최악은 Θ(n²)이고 최선은 Θ(n)이다”처럼 둘을 조합해 말한다.</li>
+    </ul>
+
+    <div class="sim" id="sim-witness">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>증인 찾기: c와 n₀로 증명하기</h3></div>
+      <div class="sim-view"><canvas id="cv-wt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>f(n)</span><span><i style="background:var(--c2)"></i>c · g(n)</span><span><i style="background:var(--c3)"></i>c₁ · g(n) (빅세타의 아래쪽)</span></div>
+      <div class="practice-msg" id="wt-msg"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>문제</span><div class="seg" id="wt-p"><button data-value="A" class="on">3n² + 10n + 5 대 n²</button><button data-value="B">n²/2 − 3n 대 n²</button><button data-value="C">100n + 500 대 n²</button><button data-value="D">n log n 대 n</button></div></div>
+        <div class="ctrl"><span>주장</span><div class="seg" id="wt-m"><button data-value="O" class="on">f = O(g)</button><button data-value="W">f = Ω(g)</button><button data-value="T">f = Θ(g)</button></div></div>
+        <label class="ctrl"><span>c (빅세타에서는 위쪽 c₂) <output id="wt-c-out"></output></span><input type="range" id="wt-c" min="0" max="10" value="7"></label>
+        <label class="ctrl"><span>c₁ (빅세타의 아래쪽) <output id="wt-c1-out"></output></span><input type="range" id="wt-c1" min="0" max="10" value="2"></label>
+        <label class="ctrl"><span>n₀ <output id="wt-n-out"></output></span><input type="range" id="wt-n" min="1" max="200" value="5"></label>
+        <div class="btn-row"><button class="btn primary" id="wt-go">이 증인으로 증명</button><button class="btn" id="wt-no">증인이 없다(거짓)</button><button class="btn" id="wt-hint">힌트</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 판정 / 시도</span><span class="v" id="wt-o1">—</span></div>
+        <div class="stat"><span class="k">n₀에서 f(n) ÷ g(n)</span><span class="v" id="wt-o2">—</span></div>
+        <div class="stat"><span class="k">처음 어긋나는 n</span><span class="v" id="wt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 문제와 주장을 고르고 c와 n₀를 움직여 n ≥ n₀(옅은 영역)에서 부등식이 늘 성립하게 만든 뒤 ‘이 증인으로 증명’을 누른다. 판정기는 n₀부터 10⁵까지의 모든 정수와 그 뒤 10¹²까지의 수십 개 점에서 부등식을 확인한다. 주장이 거짓이라고 생각하면 ‘증인이 없다’를 누른다. 예를 들어 n log n = O(n)은 어떤 c를 골라도 n이 2^c를 넘으면 깨진다. 그래프의 가로축은 0부터 max(3n₀, 40)까지다. c는 0.05~20 사이의 정해진 값에서 고른다.</div>
+    </div>
+  </section>
+
+  <section id="loops">
+    <h2>루프 세기</h2>
+    <p>코드에서 복잡도를 읽는 일은 대부분 루프가 몇 번 도는지 세는 일이다. 규칙 몇 개면 흔한 경우를 다 다룬다.</p>
+    <ul>
+      <li><b>차례로 붙은 코드는 더하고, 큰 쪽이 남는다.</b> O(n) 다음에 O(n²)이면 O(n²)이다.</li>
+      <li><b>중첩 루프는 곱한다.</b> 바깥 n번 × 안쪽 n번 = n². 안쪽이 바깥 변수에 따라 달라지면 합으로 센다. j가 0부터 i − 1까지 도는 삼각형 루프는 0 + 1 + … + (n − 1) = n(n − 1)/2로, 여전히 Θ(n²)이다.</li>
+      <li><b>곱하거나 나누며 도는 루프는 로그다.</b> i = 1에서 시작해 i ← 2i로 n 미만까지 돌면 ⌈log₂ n⌉번이다. n = 1000이면 10번, n = 10⁵이면 17번이다.</li>
+      <li><b>i·i ≤ n까지 도는 루프는 √n번이다.</b> 소수 판별에서 약수를 √n까지만 확인하는 것이 이것이다.</li>
+    </ul>
+    <p>조금 까다로운 것이 <span class="term">조화급수</span><span class="en">(harmonic series)</span> 루프다. 바깥 루프의 i마다 안쪽 루프가 0, i, 2i, …로 n까지 건너뛰며 돈다. 에라토스테네스의 체나 배수마다 무언가를 하는 코드가 이런 모양이다. 안쪽은 ⌈n/i⌉번이므로 전체는 n(1 + 1/2 + 1/3 + … + 1/n)에 가깝다. 괄호 안의 합 Hₙ은 ln n + 0.577… 정도로 자라므로 전체는 Θ(n log n)이다. 언뜻 이중 루프라 n²처럼 보이지만 훨씬 적다. n = 10⁵이면 실제 횟수는 1,266,714번으로 n²의 0.013%다.</p>
+<pre class="codebox"><span class="k">for</span> i <span class="k">in</span> range(<span class="n">1</span>, n + <span class="n">1</span>):
+    <span class="k">for</span> j <span class="k">in</span> range(<span class="n">0</span>, n, i):     <span class="c"># ⌈n/i⌉번</span>
+        count += <span class="n">1</span>                   <span class="c"># 합은 약 n ln n</span></pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 262" style="min-width:600px" role="img" aria-label="바깥 루프 i마다 안쪽 루프가 12/i번 도는 조화급수 루프의 막대그래프, 합 41"><path d="M70 230 H704" class="s-axis"/><rect x="88" y="50" width="36" height="180" rx="3" class="f-acc2-soft s-acc2"/><text x="106" y="44" text-anchor="middle" class="t-mono" style="font-size:12px">12</text><text x="106" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=1</text><rect x="140" y="140" width="36" height="90" rx="3" class="f-acc2-soft s-acc2"/><text x="158" y="134" text-anchor="middle" class="t-mono" style="font-size:12px">6</text><text x="158" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=2</text><rect x="192" y="170" width="36" height="60" rx="3" class="f-acc2-soft s-acc2"/><text x="210" y="164" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><text x="210" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=3</text><rect x="244" y="185" width="36" height="45" rx="3" class="f-acc2-soft s-acc2"/><text x="262" y="179" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><text x="262" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=4</text><rect x="296" y="185" width="36" height="45" rx="3" class="f-acc2-soft s-acc2"/><text x="314" y="179" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><text x="314" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=5</text><rect x="348" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="366" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="366" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=6</text><rect x="400" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="418" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="418" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=7</text><rect x="452" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="470" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="470" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=8</text><rect x="504" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="522" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="522" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=9</text><rect x="556" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="574" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="574" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=10</text><rect x="608" y="200" width="36" height="30" rx="3" class="f-acc2-soft s-acc2"/><text x="626" y="194" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="626" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=11</text><rect x="660" y="215" width="36" height="15" rx="3" class="f-acc2-soft s-acc2"/><text x="678" y="209" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="678" y="248" text-anchor="middle" class="t-dim" style="font-size:12px">i=12</text><text x="16" y="30" class="t-dim" style="font-size:12px">안쪽 루프 횟수 ⌈12/i⌉</text><text x="700" y="70" text-anchor="end" class="t" style="font-weight:700">합 = 41</text><text x="700" y="92" text-anchor="end" class="t-dim" style="font-size:12px">12 + 6 + 4 + 3 + … ≈ n ln n + O(n)</text></svg></div>
+      <figcaption><b>그림 2-2.</b> n = 12일 때 조화급수 루프의 안쪽 반복 횟수. 막대가 빠르게 낮아져 합은 41로, 12² = 144의 3분의 1에도 못 미친다. n이 커질수록 n²과의 차이는 더 벌어진다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-loops">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>코드 조각의 복잡도 맞히기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-lp"></canvas></div>
+        <pre class="codebox" id="lp-code"></pre>
+      </div>
+      <div class="practice-msg" id="lp-msg"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>코드 조각</span><div class="seg" id="lp-s"><button data-value="0" class="on">①</button><button data-value="1">②</button><button data-value="2">③</button><button data-value="3">④</button><button data-value="4">⑤</button><button data-value="5">⑥</button><button data-value="6">⑦</button></div></div>
+        <div class="ctrl"><span>count는 몇 번 늘까?</span><div class="lp-opts" id="lp-o"><button class="btn" data-k="log n">Θ(log n)</button><button class="btn" data-k="√n">Θ(√n)</button><button class="btn" data-k="n">Θ(n)</button><button class="btn" data-k="n log n">Θ(n log n)</button><button class="btn" data-k="n²">Θ(n²)</button><button class="btn" data-k="n³">Θ(n³)</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table class="lp-table" id="lp-tab"></table></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 조각 / 시도</span><span class="v" id="lp-o1">—</span></div>
+        <div class="stat"><span class="k">n = 10⁵에서 센 횟수</span><span class="v" id="lp-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 조각을 고르고 count가 몇 번 느는지 Θ로 고른다. 고르면 n = 10, 100, …, 10⁵에서 실제로 센 횟수와 ‘횟수 ÷ 고른 함수’가 표에 나온다. 맞는 함수라면 이 비율이 n이 커질수록 일정한 값으로 수렴하고, 틀린 함수라면 0으로 줄거나 끝없이 커진다. 그래프는 센 횟수(점)와, 고른 함수를 n = 10⁵에서 맞춘 곡선(점선)을 로그-로그 눈금으로 겹친 것이다. 횟수는 루프를 그대로 돌려 세되, 1,000만 번이 넘으면 가장 안쪽 루프의 횟수를 계산해 더한다(값은 같다).</div>
+    </div>
+  </section>
+
+  <section id="cases">
+    <h2>최악·평균·최선, 그리고 공간</h2>
+    <p><a href="intro.html">1장</a>에서 선형 탐색의 비교 횟수가 같은 n에서도 1번부터 n번까지 달라지는 것을 보았다. 그래서 비용을 말할 때는 어떤 입력을 볼지 정해야 한다. 크기가 n인 모든 입력 중 비용이 가장 큰 입력의 비용이 <span class="term">최악의 경우</span><span class="en">(worst case)</span>, 가장 작은 입력의 비용이 <span class="term">최선의 경우</span><span class="en">(best case)</span>, 입력이 어떤 확률 분포를 따른다고 가정한 기대 비용이 <span class="term">평균적인 경우</span><span class="en">(average case)</span>다.</p>
+    <p>세 가지는 쓰임이 다르다. 최악은 <b>보장</b>이다. 서버의 응답 시간 한도나 코딩 테스트의 시간 제한처럼 어떤 입력이 와도 지켜야 하는 약속에는 최악을 본다. 평균은 입력이 정말 그 분포를 따를 때만 의미가 있다. 무작위 순열에서는 평균이 좋아도, 실제 데이터가 거의 정렬된 채 들어온다면 이야기가 달라진다. 최선은 그 자체로는 쓸모가 적지만, “이미 정렬된 입력에서는 빠르다” 같은 성질을 말할 때 쓴다.</p>
+    <p>삽입 정렬(<a href="sort.html">5장</a>)의 이웃 교환 횟수는 입력의 역순쌍 수와 같다. 이미 정렬되어 있으면 0번(최선), 거꾸로 정렬되어 있으면 n(n − 1)/2번(최악), 무작위 순열이면 기대값이 n(n − 1)/4번(평균)이다. 쌍 n(n − 1)/2개가 각각 확률 1/2로 뒤집혀 있기 때문이다. n = 100이면 최악 4,950번, 평균 2,475번이다. 평균이 최악의 딱 절반이니 둘 다 Θ(n²)이다. 반면 최선은 Θ(n)(비교 n − 1번)으로 성장률부터 다르다.</p>
+
+    <div class="sim" id="sim-cases">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>무작위 입력 2,000개의 연산 수 분포</h3></div>
+      <div class="sim-view"><canvas id="cv-cs"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>입력 2,000개의 히스토그램</span><span><i style="background:var(--ok)"></i>최선</span><span><i style="background:var(--accent)"></i>평균(이론)</span><span><i style="background:var(--bad)"></i>최악</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>알고리즘</span><div class="seg" id="cs-a"><button data-value="lin" class="on">선형 탐색(비교)</button><button data-value="ins">삽입 정렬(교환)</button></div></div>
+        <div class="ctrl"><span>입력</span><div class="seg" id="cs-k"><button data-value="rand" class="on">무작위</button><button data-value="skew">치우친 입력</button></div></div>
+        <label class="ctrl"><span>n <output id="cs-n-out"></output></span><input type="range" id="cs-n" min="5" max="60" value="30"></label>
+        <div class="btn-row"><button class="btn primary" id="cs-go">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">관측 최소</span><span class="v" id="cs-o1">—</span></div>
+        <div class="stat"><span class="k">관측 평균</span><span class="v" id="cs-o2">—</span></div>
+        <div class="stat"><span class="k">관측 최대</span><span class="v" id="cs-o3">—</span></div>
+        <div class="stat"><span class="k">이론 평균</span><span class="v" id="cs-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 선형 탐색은 찾는 값이 n개 위치에 고르게 있으므로 히스토그램이 평평하고 평균이 (n + 1)/2 근처다. ② 삽입 정렬은 무작위 순열 2,000개에서 교환 수가 n(n − 1)/4 주위로 종 모양을 이룬다. 최악(역순)과 최선(정렬됨)은 무작위로는 거의 나오지 않는다. 평균이 보장이 아닌 이유다. ③ ‘치우친 입력’을 고르면 선형 탐색은 찾는 값이 대부분 뒤쪽 절반에 있고, 삽입 정렬은 거의 역순인 배열(역순 뒤 몇 쌍만 바꿈)을 받는다. 같은 알고리즘인데 평균이 크게 달라진다. 평균은 입력 분포를 가정한 값이다.</div>
+    </div>
+
+    <h3>공간 복잡도</h3>
+    <p>시간만큼 메모리도 자원이다. 알고리즘이 쓰는 메모리를 입력 크기의 함수로 나타낸 것이 <span class="term">공간 복잡도</span><span class="en">(space complexity)</span>이고, 시간에 대해서는 <span class="term">시간 복잡도</span><span class="en">(time complexity)</span>라고 한다. 보통 입력을 담는 공간은 빼고 알고리즘이 따로 쓰는 <span class="term">보조 공간</span><span class="en">(auxiliary space)</span>을 센다. 카데인 알고리즘은 변수 두 개만 쓰므로 O(1)이고, 앞의 합을 모두 배열에 저장해 두는 풀이는 O(n)이다. 재귀는 호출 스택이 깊이만큼 공간을 쓴다는 점을 잊기 쉽다. 1부터 n까지 더하는 재귀는 덧셈 외에도 O(n)의 스택을 쓴다(<a href="recursion.html">3장</a>). 시간과 공간은 자주 맞바꾼다. 계산해 둔 값을 저장하면 시간을 아끼고(<a href="dp.html">18장</a>), 저장하지 않으면 다시 계산하는 시간을 낸다.</p>
+  </section>
+
+  <section id="amortized">
+    <h2>분할 상환 분석</h2>
+    <p>파이썬의 <code>list.append</code>처럼 끝에 원소를 붙이는 동적 배열은 보통 상수 시간에 끝난다. 그런데 용량이 꽉 차면 더 큰 배열을 새로 잡고 원소를 모두 옮긴다. 이 한 번은 원소 수만큼 걸린다. 그렇다면 append는 O(n)일까? 한 번 한 번을 최악으로 보면 그렇다. 하지만 n번을 연달아 하면 비싼 한 번은 드물다. 연산 하나하나가 아니라 <b>연산들의 열 전체</b>의 비용을 연산 수로 나눠 보는 방법이 <span class="term">분할 상환 분석</span><span class="en">(amortized analysis)</span>이다. 확률이 끼지 않는 최악의 보장이라는 점에서 평균적인 경우와 다르다. 동적 배열의 실제 구현과 줄일 때의 함정은 <a href="linear.html">8장</a>에서 다룬다. 여기서는 비용만 센다.</p>
+    <p>용량 1에서 시작해 꽉 찰 때마다 용량을 두 배로 늘린다고 하자. 원소를 쓰는 데 1, 옮기는 데 원소당 1이 든다. 첫 번째 방법은 전체를 그냥 더하는 <span class="term">집계 방법</span><span class="en">(aggregate method)</span>이다. n번 추가하는 동안 옮기기는 용량이 1, 2, 4, …로 찰 때 일어나고, 그 합은 n보다 작은 2의 거듭제곱들의 합이라 2n보다 작다. 따라서 총비용은 n + (옮긴 수) &lt; 3n이고, 한 번에 평균 3 미만이다. n = 16이면 옮기기 15번에 총비용 31, n = 1000이면 옮기기 1,023번에 총비용 2,023이다.</p>
+    <p>두 번째 방법인 <span class="term">회계법</span><span class="en">(accounting method)</span>은 연산마다 정해진 요금을 받아 실제 비용을 내고, 남는 것을 저축해 두었다가 비싼 연산에 쓴다. append마다 3코인을 받자. 1코인은 지금 원소를 쓰는 데 쓰고, 2코인은 저축한다. 용량이 k에서 2k로 늘어날 때, 지난번 확장 뒤에 들어온 k/2개의 원소가 저축한 2코인씩, 모두 k코인이 원소 k개를 옮기는 비용을 정확히 낸다. 잔고가 한 번도 음수가 되지 않으므로 n번의 총비용은 3n 이하다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 256" style="min-width:600px" role="img" aria-label="용량을 두 배씩 늘리는 동적 배열에 원소 16개를 추가할 때 추가마다의 비용 막대와 3코인 선"><path d="M60 210 H742" class="s-axis"/><path d="M60 162 H742" class="s-acc" stroke-dasharray="6 4"/><text x="742" y="156" text-anchor="end" class="t-acc" style="font-size:12px">한 번에 3코인씩 낸다</text><rect x="76" y="194" width="30" height="16" class="f-acc"/><text x="91" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="91" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">1</text><rect x="118" y="194" width="30" height="16" class="f-acc"/><rect x="118" y="178" width="30" height="16" class="f-warn-soft s-line"/><text x="133" y="172" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="133" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">2</text><rect x="160" y="194" width="30" height="16" class="f-acc"/><rect x="160" y="162" width="30" height="32" class="f-warn-soft s-line"/><text x="175" y="156" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><text x="175" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">3</text><rect x="202" y="194" width="30" height="16" class="f-acc"/><text x="217" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="217" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">4</text><rect x="244" y="194" width="30" height="16" class="f-acc"/><rect x="244" y="130" width="30" height="64" class="f-warn-soft s-line"/><text x="259" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><text x="259" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">5</text><rect x="286" y="194" width="30" height="16" class="f-acc"/><text x="301" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="301" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">6</text><rect x="328" y="194" width="30" height="16" class="f-acc"/><text x="343" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="343" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">7</text><rect x="370" y="194" width="30" height="16" class="f-acc"/><text x="385" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="385" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">8</text><rect x="412" y="194" width="30" height="16" class="f-acc"/><rect x="412" y="66" width="30" height="128" class="f-warn-soft s-line"/><text x="427" y="60" text-anchor="middle" class="t-mono" style="font-size:12px">9</text><text x="427" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">9</text><rect x="454" y="194" width="30" height="16" class="f-acc"/><text x="469" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="469" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">10</text><rect x="496" y="194" width="30" height="16" class="f-acc"/><text x="511" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="511" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">11</text><rect x="538" y="194" width="30" height="16" class="f-acc"/><text x="553" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="553" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">12</text><rect x="580" y="194" width="30" height="16" class="f-acc"/><text x="595" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="595" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">13</text><rect x="622" y="194" width="30" height="16" class="f-acc"/><text x="637" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="637" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">14</text><rect x="664" y="194" width="30" height="16" class="f-acc"/><text x="679" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="679" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">15</text><rect x="706" y="194" width="30" height="16" class="f-acc"/><text x="721" y="188" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><text x="721" y="226" text-anchor="middle" class="t-dim" style="font-size:11px">16</text><text x="16" y="24" class="t-dim" style="font-size:12px">추가 한 번의 비용(쓰기 1 + 복사)</text><text x="406" y="246" text-anchor="middle" class="t-dim" style="font-size:12px">몇 번째 추가인가 · 16번의 총비용 31 ≤ 3 × 16 = 48</text></svg></div>
+      <figcaption><b>그림 2-3.</b> 두 배로 확장하는 동적 배열에 16번 추가할 때의 비용. 빨간 칸은 원소를 쓰는 비용 1, 옅은 칸은 옮기는 비용이다. 비싼 추가(2, 3, 5, 9번째)는 점점 드물어지고, 점선(한 번에 3코인)으로 걷은 요금이 늘 총비용 이상이다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">두 배 대신 용량을 10칸씩 늘리면(용량 1, 11, 21, …) 원소 1,000개를 추가하는 총비용은 두 배 확장(2,023)과 비교해 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 확장 규칙을 ‘+10칸’으로 바꿔 보자.</p><div class="opts">
+      <button class="opt">비슷하다(약 2,000)</button><button class="opt">약 두 배(약 4,000)</button><button class="opt" data-correct>약 25배(약 50,000)</button>
+    </div><div class="quiz-exp">10칸씩 늘리면 10번에 한 번씩 확장하고, 그때마다 지금까지의 원소를 모두 옮긴다. 옮긴 수는 1 + 11 + 21 + … + 991 = 49,600이고 총비용은 50,600이다. 옮기기가 n²/20에 비례하므로 한 번에 평균 Θ(n)이 된다. 일정한 비율로 늘려야 분할 상환 O(1)이 된다.</div></div>
+
+    <div class="sim" id="sim-dynarr">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>동적 배열: 확장 규칙과 코인 저금통</h3></div>
+      <div class="sim-view"><canvas id="cv-da"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>쓰기 1</span><span><i style="background:var(--warn)"></i>옮기기</span><span><i style="background:var(--c2)"></i>연산당 평균(누적)</span><span><i style="background:var(--ok)"></i>저금통 잔고(3코인씩 걷을 때)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>확장 규칙</span><div class="seg" id="da-p"><button data-value="x2" class="on">두 배</button><button data-value="x15">1.5배</button><button data-value="k">+10칸</button></div></div>
+        <label class="ctrl"><span>추가 횟수 n <output id="da-n-out"></output></span><input type="range" id="da-n" min="1" max="200" value="40"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">총비용</span><span class="v" id="da-o1">—</span></div>
+        <div class="stat"><span class="k">연산당 평균</span><span class="v" id="da-o2">—</span></div>
+        <div class="stat"><span class="k">가장 비싼 한 번</span><span class="v" id="da-o3">—</span></div>
+        <div class="stat"><span class="k">저금통 최저 잔고</span><span class="v" id="da-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘두 배’에서 n을 키우면 막대 하나하나는 점점 높아지지만 연산당 평균(파란 선)은 3 아래에 머문다. 저금통 잔고도 한 번도 0 아래로 내려가지 않는다. ② ‘1.5배’는 확장이 더 잦아 평균이 조금 높다(n이 크면 약 3.8). 3코인으로는 잔고가 모자라고, 5코인을 걷으면 충분하다. 대신 남는 빈칸이 적다. ③ ‘+10칸’은 평균이 n에 비례해 계속 오르고 잔고가 끝없이 떨어진다. 모든 규칙은 용량 1에서 시작하고, 1.5배는 ⌊1.5 × 용량⌋으로 늘린다(적어도 1칸).</div>
+    </div>
+
+    <h3>이진 카운터</h3>
+    <p>또 하나의 고전적인 예는 비트 배열로 된 카운터를 1씩 늘리는 일이다. 맨 아래 비트부터 1을 0으로 바꾸며 올라가다 처음 만나는 0을 1로 바꾼다. 0111을 늘리면 비트 네 개를 뒤집는다. 비트가 k개면 한 번에 최악 k번이지만, n번 늘리는 동안 맨 아래 비트는 매번, 그 위는 2번에 한 번, 그 위는 4번에 한 번 뒤집히므로 총 n(1 + 1/2 + 1/4 + …) &lt; 2n이다. 정확히는 0에서 n까지 늘릴 때 2n − (n의 이진 표현에 든 1의 개수)번이다. n = 16이면 31번이다. 회계법으로는 “0을 1로 바꿀 때 2코인을 내고, 1코인은 그 비트에 올려 두었다가 나중에 다시 0으로 바꿀 때 쓴다”고 보면 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="이진 카운터를 0부터 8까지 증가시킬 때 바뀐 비트와 증가마다 뒤집은 비트 수"><text x="40" y="40" text-anchor="end" class="t-mono" style="font-size:12px">0</text><rect x="60" y="26" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="40" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="26" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="40" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="120" y="26" width="26" height="20" rx="4" class="f-surface s-line"/><text x="133" y="40" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="150" y="26" width="26" height="20" rx="4" class="f-surface s-line"/><text x="163" y="40" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><text x="40" y="64" text-anchor="end" class="t-mono" style="font-size:12px">1</text><rect x="60" y="50" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="64" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="50" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="64" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="120" y="50" width="26" height="20" rx="4" class="f-surface s-line"/><text x="133" y="64" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="150" y="50" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="64" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="200" y="52" width="40" height="16" class="f-acc2-soft s-acc2"/><text x="246" y="64" class="t-mono" style="font-size:12px">1</text><text x="40" y="88" text-anchor="end" class="t-mono" style="font-size:12px">2</text><rect x="60" y="74" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="88" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="74" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="88" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="120" y="74" width="26" height="20" rx="4" class="f-acc"/><text x="133" y="88" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="150" y="74" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="88" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="200" y="76" width="80" height="16" class="f-acc2-soft s-acc2"/><text x="286" y="88" class="t-mono" style="font-size:12px">2</text><text x="40" y="112" text-anchor="end" class="t-mono" style="font-size:12px">3</text><rect x="60" y="98" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="112" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="98" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="112" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="120" y="98" width="26" height="20" rx="4" class="f-surface s-line"/><text x="133" y="112" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="150" y="98" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="112" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="200" y="100" width="40" height="16" class="f-acc2-soft s-acc2"/><text x="246" y="112" class="t-mono" style="font-size:12px">1</text><text x="40" y="136" text-anchor="end" class="t-mono" style="font-size:12px">4</text><rect x="60" y="122" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="136" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="122" width="26" height="20" rx="4" class="f-acc"/><text x="103" y="136" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="120" y="122" width="26" height="20" rx="4" class="f-acc"/><text x="133" y="136" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="150" y="122" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="136" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="200" y="124" width="120" height="16" class="f-acc2-soft s-acc2"/><text x="326" y="136" class="t-mono" style="font-size:12px">3</text><text x="40" y="160" text-anchor="end" class="t-mono" style="font-size:12px">5</text><rect x="60" y="146" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="160" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="146" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="160" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="120" y="146" width="26" height="20" rx="4" class="f-surface s-line"/><text x="133" y="160" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="150" y="146" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="160" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="200" y="148" width="40" height="16" class="f-acc2-soft s-acc2"/><text x="246" y="160" class="t-mono" style="font-size:12px">1</text><text x="40" y="184" text-anchor="end" class="t-mono" style="font-size:12px">6</text><rect x="60" y="170" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="184" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="170" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="184" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="120" y="170" width="26" height="20" rx="4" class="f-acc"/><text x="133" y="184" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="150" y="170" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="184" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="200" y="172" width="80" height="16" class="f-acc2-soft s-acc2"/><text x="286" y="184" class="t-mono" style="font-size:12px">2</text><text x="40" y="208" text-anchor="end" class="t-mono" style="font-size:12px">7</text><rect x="60" y="194" width="26" height="20" rx="4" class="f-surface s-line"/><text x="73" y="208" text-anchor="middle" class="t-mono" style="font-size:12px">0</text><rect x="90" y="194" width="26" height="20" rx="4" class="f-surface s-line"/><text x="103" y="208" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="120" y="194" width="26" height="20" rx="4" class="f-surface s-line"/><text x="133" y="208" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><rect x="150" y="194" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="208" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="200" y="196" width="40" height="16" class="f-acc2-soft s-acc2"/><text x="246" y="208" class="t-mono" style="font-size:12px">1</text><text x="40" y="232" text-anchor="end" class="t-mono" style="font-size:12px">8</text><rect x="60" y="218" width="26" height="20" rx="4" class="f-acc"/><text x="73" y="232" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">1</text><rect x="90" y="218" width="26" height="20" rx="4" class="f-acc"/><text x="103" y="232" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="120" y="218" width="26" height="20" rx="4" class="f-acc"/><text x="133" y="232" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="150" y="218" width="26" height="20" rx="4" class="f-acc"/><text x="163" y="232" text-anchor="middle" class="t-mono" style="font-size:12px;fill:var(--on-accent)">0</text><rect x="200" y="220" width="160" height="16" class="f-acc2-soft s-acc2"/><text x="366" y="232" class="t-mono" style="font-size:12px">4</text><text x="60" y="16" class="t-dim" style="font-size:12px">값과 비트(바뀐 비트는 빨강)</text><text x="200" y="16" class="t-dim" style="font-size:12px">뒤집은 비트 수</text><text x="460" y="80" class="t" style="font-weight:700">8번 증가에 뒤집기 15번</text><text x="460" y="104" class="t-dim">맨 아래 비트는 매번, 그 위는 2번에 1번,</text><text x="460" y="126" class="t-dim">그 위는 4번에 1번 뒤집힌다.</text><text x="460" y="156" class="t-dim">합 ≤ n(1 + 1/2 + 1/4 + …) &lt; 2n</text></svg></div>
+      <figcaption><b>그림 2-4.</b> 4비트 카운터를 0에서 8까지 늘릴 때. 증가마다 뒤집는 비트 수는 1, 2, 1, 3, 1, 2, 1, 4로 들쭉날쭉하지만 합은 15로 2 × 8보다 작다.</figcaption>
+    </figure>
+    <div class="callout deep"><strong>퍼텐셜 방법</strong><p>회계법의 저축을 자료구조 전체의 “퍼텐셜” Φ로 보는 방법도 있다. 연산 i의 분할 상환 비용을 실제 비용 + Φ(뒤) − Φ(앞)으로 정의하면, 더해서 Φ가 망원경처럼 지워지므로 Φ가 처음보다 작아지지 않는 한 분할 상환 비용의 합이 실제 비용의 합 이상이다. 이진 카운터에서 Φ = (1인 비트 수)로 잡으면, t개의 1을 0으로 바꾸고 0 하나를 1로 바꾸는 증가의 분할 상환 비용은 (t + 1) + (1 − t) = 2다.</p></div>
+
+    <div class="sim" id="sim-counter">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이진 카운터를 한 번씩 늘리기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bc"></canvas></div>
+        <pre class="codebox trace" id="bc-code"><span class="ln">i ← 0</span><span class="ln">while bit[i] = 1:</span><span class="ln">    bit[i] ← 0;  i ← i + 1</span><span class="ln">bit[i] ← 1</span></pre>
+      </div>
+      <div class="vars" id="bc-vars"></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>늘릴 횟수 <output id="bc-n-out"></output></span><input type="range" id="bc-n" min="4" max="64" value="32"></label>
+        <div class="stepper" id="bc-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 값</span><span class="v" id="bc-o1">—</span></div>
+        <div class="stat"><span class="k">이번에 뒤집은 비트</span><span class="v" id="bc-o2">—</span></div>
+        <div class="stat"><span class="k">누적 뒤집기</span><span class="v" id="bc-o3">—</span></div>
+        <div class="stat"><span class="k">증가당 평균</span><span class="v" id="bc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 단계가 한 번의 증가다. 위쪽은 8비트 카운터로 이번에 뒤집힌 비트가 빨갛다. 아래 막대는 증가마다 뒤집은 수, 파란 선은 누적 평균, 점선은 2다. 2의 거듭제곱 직전(7 → 8, 15 → 16, 31 → 32)마다 막대가 크게 튀지만 평균은 2를 넘지 않는다. 의사 코드에서는 이번 증가의 마지막 줄이 강조된다.</div>
+    </div>
+  </section>
+
+  <section id="limits">
+    <h2>입력 크기에서 복잡도 거꾸로 읽기</h2>
+    <p>코딩 테스트의 문제는 보통 시간 제한과 입력 크기의 상한을 함께 준다. 이 둘로 필요한 복잡도를 거꾸로 짐작할 수 있다. 여기서는 <a href="intro.html">1장</a>의 10⁹번보다 보수적으로 <b>1초에 간단한 연산 10⁸번</b>을 가정한다. 파이썬 같은 인터프리터 언어, 상수가 큰 연산(나눗셈, 해시, 메모리를 띄엄띄엄 읽기), 입출력 시간을 감안해 한 자릿수를 깎은 값이다. 실제 측정값이 아니라 어림의 약속이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>연산 수</th><th>1초(10⁸번) 안에 처리할 수 있는 최대 n</th><th>흔한 알고리즘</th></tr></thead>
+      <tbody>
+        <tr><td>n!</td><td class="num">11</td><td>순열 전부</td></tr>
+        <tr><td>2ⁿ</td><td class="num">26</td><td>부분집합 전부</td></tr>
+        <tr><td>n³</td><td class="num">464</td><td>삼중 루프, 플로이드-워셜</td></tr>
+        <tr><td>n²</td><td class="num">10,000</td><td>이중 루프, 단순 DP</td></tr>
+        <tr><td>n√n</td><td class="num">215,443</td><td>제곱근 분할</td></tr>
+        <tr><td>n log n</td><td class="num">4,523,071</td><td>정렬, 힙, 이분 탐색 n번</td></tr>
+        <tr><td>n</td><td class="num">100,000,000</td><td>한 번 훑기, 투 포인터</td></tr>
+      </tbody>
+    </table></div>
+    <p>예를 들어 n ≤ 200,000이고 제한이 1초면 n²(4×10¹⁰번)은 어림없고 n log n(약 352만 번)은 넉넉하다. n ≤ 20이라는 작은 상한은 “2ⁿ이나 n·2ⁿ을 써도 된다”는 출제자의 신호인 경우가 많다. 이 표를 외우기보다 매번 연산 수를 10⁸으로 나눠 보는 습관을 들이자.</p>
+
+    <div class="sim" id="sim-limits">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>시간 제한 안에서 다룰 수 있는 n</h3></div>
+      <div class="sim-view"><canvas id="cv-lm"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>시간 제한 <output id="lm-t-out"></output></span><input type="range" id="lm-t" min="0" max="6" value="2"></label>
+        <div class="ctrl"><span>가정한 속도</span><div class="seg" id="lm-s"><button data-value="1e8" class="on">10⁸번/초</button><button data-value="1e9">10⁹번/초</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table class="lm-table" id="lm-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> 시간 제한을 1초에서 10초로 늘려 보자. n은 10배, n²은 √10 ≈ 3.16배, n³은 약 2.15배 커지지만 2ⁿ은 겨우 3쯤 는다. 지수 시간 알고리즘에는 더 빠른 기계도 더 긴 시간도 거의 도움이 되지 않는다. 막대의 길이는 최대 n의 자릿수(log₁₀)이고, 각 값은 연산 수가 예산 이하인 가장 큰 n을 이분 탐색으로 찾은 것이다. log n은 log₂ n이다.</div>
+    </div>
+    <ol class="steps-box">
+      <li><b>입력 상한과 시간 제한을 읽는다.</b> 가장 큰 n과 제한 시간을 곱해 대략의 예산(10⁸ × 초)을 잡는다.</li>
+      <li><b>표에서 넘지 말아야 할 복잡도를 고른다.</b> n = 10⁵이면 n²은 안 되고 n log n은 된다. n ≤ 500이면 n³까지 된다.</li>
+      <li><b>그 복잡도의 알고리즘을 떠올린다.</b> n log n이면 정렬이나 힙, 이분 탐색, n이면 한 번 훑기나 해시를 먼저 생각한다.</li>
+      <li><b>상수와 공간을 확인한다.</b> 예산에 아슬아슬하면 상수가 큰 연산을 줄이고, 메모리 제한도 공간 복잡도로 확인한다.</li>
+      <li><b>최악의 입력을 만들어 시험한다.</b> 평균이 아니라 최악이 시간 제한을 넘는지 본다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>점근 분석은 상수와 낮은 차수 항을 버리고 성장률만 본다. 50 n log n과 n²의 순위는 n = 439에서 뒤집히고, 그 뒤로는 성장률이 이긴다.</li>
+    <li>f = O(g)는 n ≥ n₀에서 f(n) ≤ c·g(n)인 c와 n₀가 있다는 뜻이다(상한). Ω는 하한, Θ는 둘 다다. 증인 하나로 증명하고, 반례가 되는 n 하나로 거짓을 보인다.</li>
+    <li>다항식은 최고차항만 남고, 로그의 밑은 상수배라 상관없다. O(n²)은 상한일 뿐 “정확히 n²”이 아니다.</li>
+    <li>중첩 루프는 곱하고, 곱하며 도는 루프는 log n, i·i ≤ n 루프는 √n, 조화급수 루프는 n log n이다.</li>
+    <li>최악·평균·최선은 어떤 입력을 보는지이고 O·Ω·Θ와 별개다. 삽입 정렬의 교환은 최선 0, 평균 n(n − 1)/4, 최악 n(n − 1)/2번이다. 평균은 입력 분포를 가정한다.</li>
+    <li>공간 복잡도는 보조 공간을 센다. 재귀는 깊이만큼 스택을 쓴다.</li>
+    <li>분할 상환 분석은 연산 열 전체의 최악 비용을 연산 수로 나눈다. 두 배 확장 동적 배열의 append는 분할 상환 O(1)(n번에 3n 미만), 일정한 칸씩 늘리면 Θ(n)이다. 이진 카운터의 증가는 분할 상환 2번 미만이다.</li>
+    <li>1초에 10⁸번을 가정하면 n ≤ 10⁸은 n, 약 450만은 n log n, 10⁴은 n², 464는 n³, 26은 2ⁿ까지다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>f(n) = 2n² + 7n이 O(n²)임을 보이는 증인으로 알맞은 것은?</p><div class="opts">
+      <button class="opt">c = 2, n₀ = 1</button><button class="opt" data-correct>c = 3, n₀ = 7</button><button class="opt">c = 3, n₀ = 1</button><button class="opt">c = 1, n₀ = 100</button>
+    </div><div class="quiz-exp">2n² + 7n ≤ 3n²은 n² ≥ 7n, 곧 n ≥ 7과 같다. c = 2이면 7n ≤ 0이어야 해서 어떤 n에서도 안 되고, c = 3, n₀ = 1은 n = 1에서 9 ≤ 3이 거짓이다. c = 1은 f가 2n²보다 크므로 n₀를 아무리 키워도 안 된다.</div></div>
+    <div class="quiz-q"><p>다음 중 <b>틀린</b> 문장은?</p><div class="opts">
+      <button class="opt">n = O(n²)이다</button><button class="opt">log₁₀ n = Θ(log₂ n)이다</button><button class="opt" data-correct>빅오메가는 최선의 경우를 나타내므로, 최악의 경우에는 쓸 수 없다</button><button class="opt">5n³ + n² = Θ(n³)이다</button>
+    </div><div class="quiz-exp">Ω는 함수의 하한일 뿐이고 어느 경우의 비용에든 붙일 수 있다. “삽입 정렬의 최악은 Ω(n²)”처럼 쓴다. n = O(n²)은 느슨하지만 참이고, 로그는 밑이 달라도 상수배, 다항식은 최고차항이 남는다.</div></div>
+    <div class="quiz-q"><p>다음 코드에서 count가 늘어나는 횟수의 성장률은? <code>i = n; while i &gt; 0: (for j in range(i): count += 1); i //= 2</code></p><div class="opts">
+      <button class="opt">Θ(log n)</button><button class="opt" data-correct>Θ(n)</button><button class="opt">Θ(n log n)</button><button class="opt">Θ(n²)</button>
+    </div><div class="quiz-exp">안쪽 루프가 n, n/2, n/4, …번 돌므로 합은 2n보다 작다. 바깥 루프가 log n번이라고 n log n으로 착각하기 쉽지만, 안쪽 횟수가 매번 반으로 줄어 등비급수가 된다. 이진 카운터의 분석과 같은 모양이다.</div></div>
+    <div class="quiz-q"><p>삽입 정렬에 원소 40개짜리 무작위 순열을 넣는다. 이웃 교환 횟수의 기대값은?</p><div class="opts">
+      <button class="opt">195</button><button class="opt">400</button><button class="opt">780</button><button class="opt" data-correct>390</button>
+    </div><div class="quiz-exp">교환 수는 역순쌍 수와 같고, 쌍 40 × 39 / 2 = 780개가 각각 확률 1/2로 뒤집혀 있으므로 기대값은 390이다. 780은 역순(최악)일 때, 400은 n²/4의 어림이다.</div></div>
+    <div class="quiz-q"><p>동적 배열을 꽉 찰 때마다 용량을 두 배로 늘린다. 다음 설명 중 옳은 것은?</p><div class="opts">
+      <button class="opt" data-correct>append 한 번은 최악 O(n)일 수 있지만, n번 연달아 하면 총 O(n)이라 분할 상환 O(1)이다</button><button class="opt">append는 언제나 O(1)이다</button><button class="opt">두 배 대신 1.5배로 늘리면 분할 상환 O(n)이 된다</button><button class="opt">무작위 입력을 가정해야 평균 O(1)이 된다</button>
+    </div><div class="quiz-exp">확장하는 순간에는 원소를 모두 옮기므로 한 번은 O(n)이다. 그러나 확장이 기하급수적으로 드물어 n번의 총비용이 3n 미만이다. 1.5배도 일정한 비율이므로 분할 상환 O(1)이고(상수만 커짐), 분할 상환은 확률 가정 없는 최악의 보장이다.</div></div>
+    <div class="quiz-q"><p>n ≤ 300,000, 시간 제한 1초인 문제다. 1초에 10⁸번을 가정할 때 가장 알맞은 목표 복잡도는?</p><div class="opts">
+      <button class="opt">O(n²)</button><button class="opt">O(n² / log n)</button><button class="opt" data-correct>O(n log n)</button><button class="opt">O(2ⁿ)</button>
+    </div><div class="quiz-exp">n log n ≈ 300,000 × 18.2 ≈ 5.5×10⁶번이라 넉넉하다. n² = 9×10¹⁰번은 약 900초로 어림없고, n²/log n도 5×10⁹번이라 여전히 50배 넘게 초과한다.</div></div>
+    <div class="quiz-q"><p>8비트 이진 카운터를 0에서 시작해 64번 늘렸다. 뒤집은 비트는 모두 몇 번일까?</p><div class="opts">
+      <button class="opt">64번</button><button class="opt" data-correct>127번</button><button class="opt">128번</button><button class="opt">512번</button>
+    </div><div class="quiz-exp">0에서 n까지 늘릴 때 뒤집기는 2n − (n의 1비트 수)번이다. 64 = 1000000₂는 1비트가 하나이므로 128 − 1 = 127번이다. 512번은 매번 8비트를 모두 뒤집는다고 본 최악의 곱셈이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const GK = ["log n", "√n", "n", "n log n", "n²", "n³", "2ⁿ", "n!"];
+  const supE = (L) => { const e = Math.floor(L), m = Math.pow(10, L - e); return m.toFixed(1) + "×10" + AL.sup(e); };
+  const bigTxt = (L) => (L < 9 ? ST.num(Math.round(Math.pow(10, L))) : L < 300 ? supE(L) : "10" + AL.sup(Math.round(L)));
+
+  /* 성장 함수 경주 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const ni = ST.range("gr-n", (i) => ST.num(Math.round(Math.pow(10, i / 10))), draw), ym = ST.seg("gr-y", draw);
+    view = ST.canvas("#cv-gr", (ctx, w, h) => {
+      const P = ST.palette(), n = Math.round(Math.pow(10, ni() / 10)), cols = [P.c1, P.c2, P.c3, P.c4, P.c5, P.dim, P.accent, P.accent2];
+      const xs = AL.range(121, (i) => Math.pow(10, i / 20)), log = ym() === "log";
+      const yTop = log ? 1e30 : Math.max(10, Math.pow(10, Math.min(30, glog10("n³", n))));
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 140, h: h - 60 }, { x: [1, 1e6], logX: true, y: log ? [1, 1e30] : [0, yTop], logY: log, xLabel: "n (로그 눈금)", yLabel: log ? "f(n) (로그)" : "f(n)",
+        xFmt: (v) => "10" + AL.sup(Math.round(Math.log10(v))), yFmt: log ? (v) => "10" + AL.sup(Math.round(Math.log10(v))) : (v) => ST.fmt(v, 2), yTicks: log ? [1, 1e6, 1e12, 1e18, 1e24, 1e30] : undefined,
+        series: GK.map((k, i) => ({ data: xs.map((x) => [x, Math.pow(10, Math.min(40, k === "n!" && x < 1000 ? glog10(k, Math.floor(x)) + (x - Math.floor(x)) * (glog10(k, Math.floor(x) + 1) - glog10(k, Math.floor(x))) : glog10(k, x)))]), color: cols[i], width: 2 })), vlines: [{ x: Math.max(1, n), color: P.dim }] });
+      GK.forEach((k, i) => {
+        const v = Math.pow(10, glog10(k, n)); let y = log ? ch.Y(Math.min(1e30, Math.max(1, v))) : ch.Y(Math.min(yTop, v));
+        y = ST.clamp(y, ch.box.y, ch.box.y + ch.box.h);
+        ctx.fillStyle = cols[i]; ctx.beginPath(); ctx.arc(ch.X(Math.max(1, n)), y, 4, 0, 7); ctx.fill();
+      });
+      const order = GK.map((k, i) => [k, i, glog10(k, 1e6)]).sort((p, q) => q[2] - p[2]);
+      order.forEach(([k, i], r) => ST.text(ctx, k, w - 76, 24 + r * ((h - 70) / 7), { size: 12, bold: true, color: cols[i], mono: true }));
+      $("gr-tab").innerHTML = "<thead><tr><th>f</th><th>f(n)</th><th>n이 10배가 되면</th></tr></thead><tbody>" + GK.map((k) => {
+        const a = glog10(k, n), b = glog10(k, 10 * n), r = b - a;
+        return `<tr><td>${k}</td><td class="num">${bigTxt(a)}</td><td class="num">${r < 6 ? ST.fmt(Math.pow(10, r), 3) + "배" : bigTxt(r) + "배"}</td></tr>`;
+      }).join("") + "</tbody>";
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 420 });
+  }
+  function glog10(kind, n) {
+    const lg = Math.max(1, Math.log2(n));
+    if (kind === "1") return 0;
+    if (kind === "log n") return Math.log10(lg);
+    if (kind === "√n") return 0.5 * Math.log10(n);
+    if (kind === "n") return Math.log10(n);
+    if (kind === "n log n") return Math.log10(n * lg);
+    if (kind === "n√n") return 1.5 * Math.log10(n);
+    if (kind === "n²") return 2 * Math.log10(n);
+    if (kind === "n³") return 3 * Math.log10(n);
+    if (kind === "2ⁿ") return n * Math.log10(2);
+    if (n <= 1000) { let s = 0; for (let i = 2; i <= Math.floor(n); i++) s += Math.log10(i); return s; }
+    return n * Math.log10(n) - n * Math.log10(Math.E) + 0.5 * Math.log10(2 * Math.PI * n);
+  }
+
+  /* 증인 찾기 */
+  {
+    const C = [0.05, 0.1, 0.25, 0.5, 1, 2, 3, 4, 5, 10, 20];
+    const NAME = { A: ["3n² + 10n + 5", "n²"], B: ["n²/2 − 3n", "n²"], C: ["100n + 500", "n²"], D: ["n log₂ n", "n"] };
+    let ok = 0, tries = 0, view = null, last = null;
+    const msg = (t, cls) => { const el = $("wt-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const refresh = () => {
+      last = witnessCheck(p(), m(), C[c()], C[c1()], n0());
+      ST.stat("wt-o1", `${ok}<small> / ${tries}</small>`);
+      ST.stat("wt-o2", ST.fmt(wtF(p(), n0()) / wtG(p(), n0()), 3));
+      ST.stat("wt-o3", last.ok ? "없음" : ST.num(last.fail));
+      if (view) view.redraw();
+    };
+    const intro = () => { const [f, g] = NAME[p()]; msg(`f(n) = ${f}, g(n) = ${g}. 주장 f = ${{ O: "O", W: "Ω", T: "Θ" }[m()]}(g)의 증인을 찾거나, 증인이 없다고 판정하자.`); refresh(); };
+    const p = ST.seg("wt-p", intro), m = ST.seg("wt-m", intro);
+    const c = ST.range("wt-c", (i) => String(C[i]), refresh), c1 = ST.range("wt-c1", (i) => String(C[i]), refresh), n0 = ST.range("wt-n", (v) => String(v), refresh);
+    intro();
+    view = ST.canvas("#cv-wt", (ctx, w, h) => {
+      const P = ST.palette(), N = Math.max(40, 3 * n0()), xs = AL.range(201, (i) => 1 + ((N - 1) * i) / 200), mode = m();
+      const fv = xs.map((x) => wtF(p(), x)), uv = xs.map((x) => C[c()] * wtG(p(), x)), lv = xs.map((x) => C[c1()] * wtG(p(), x));
+      const top = Math.max(1, AL.max(fv) * 1.15, mode !== "W" ? Math.min(AL.max(uv), AL.max(fv) * 3) : 0);
+      const series = [{ data: xs.map((x, i) => [x, fv[i]]), color: P.c1, width: 2.5 }, { data: xs.map((x, i) => [x, uv[i]]), color: P.c2, width: 2, dash: [7, 4] }];
+      if (mode === "T") series.push({ data: xs.map((x, i) => [x, lv[i]]), color: P.c3, width: 2, dash: [3, 3] });
+      const ch = ST.chart(ctx, null, { x: [1, N], y: [Math.min(0, AL.min(fv)), top], xLabel: "n", yLabel: "값", series, bands: [{ x0: Math.min(N, n0()), x1: N, color: P.ok + "22" }], vlines: [{ x: n0(), color: P.ok, label: "n₀" }],
+        points: last && !last.ok && last.fail <= N ? [{ x: last.fail, y: wtF(p(), last.fail), color: P.bad, r: 6, label: "어긋남" }] : [] });
+    }, { aspect: 0.48, minHeight: 260, maxHeight: 360 });
+    $("wt-go").onclick = () => {
+      tries++;
+      if (last.ok) { ok++; msg(`증명 끝! n ≥ ${n0()}에서 부등식이 늘 성립한다. 증인 c = ${C[c()]}${m() === "T" ? `, c₁ = ${C[c1()]}` : ""}, n₀ = ${n0()}.`, "ok"); }
+      else msg(`n = ${ST.num(last.fail)}에서 부등식이 깨진다. ${wtTruth(p(), m()) ? "c나 n₀를 바꿔 보자." : "이 주장은 사실 거짓일지도 모른다."}`, "bad");
+      refresh();
+    };
+    $("wt-no").onclick = () => {
+      tries++;
+      if (!wtTruth(p(), m())) { ok++; msg("맞다. 이 주장에는 증인이 없다. f(n) ÷ g(n)이 끝없이 커지거나 0으로 줄어 어떤 상수로도 누를 수 없다.", "ok"); }
+      else msg("아니다. 이 주장은 참이다. 힌트를 눌러 보자.", "bad");
+      refresh();
+    };
+    $("wt-hint").onclick = () => {
+      if (!wtTruth(p(), m())) { msg("n이 커질 때 f(n) ÷ g(n)이 어떻게 되는지 보자. 끝없이 커지면 O가, 0으로 가면 Ω가 거짓이다."); return; }
+      const h = witnessHint(p(), m(), C);
+      msg(`예를 들어 c = ${h.c}${m() === "T" ? `, c₁ = ${h.c1}` : ""}이면 n₀ = ${h.n0}부터 성립한다.`);
+    };
+  }
+  function wtF(p, n) {
+    return p === "A" ? 3 * n * n + 10 * n + 5 : p === "B" ? (n * n) / 2 - 3 * n : p === "C" ? 100 * n + 500 : n * Math.log2(n);
+  }
+  function wtG(p, n) {
+    return p === "D" ? n : n * n;
+  }
+  function wtTruth(p, mode) {
+    const T = { A: { O: true, W: true, T: true }, B: { O: true, W: true, T: true }, C: { O: true, W: false, T: false }, D: { O: false, W: true, T: false } };
+    return T[p][mode];
+  }
+  function witnessCheck(p, mode, c, c1, n0) {
+    const test = (n) => { const f = wtF(p, n), g = wtG(p, n); if (mode === "O") return f <= c * g; if (mode === "W") return f >= c * g; return f <= c * g && f >= c1 * g; };
+    for (let n = n0; n <= 1e5; n++) if (!test(n)) return { ok: false, fail: n };
+    for (let e = 5; e <= 12; e += 0.25) { const n = Math.round(Math.pow(10, e)); if (n >= n0 && !test(n)) return { ok: false, fail: n }; }
+    return { ok: true, fail: null };
+  }
+  function witnessHint(p, mode, C) {
+    for (const c of C.slice().reverse()) for (const c1 of mode === "T" ? C : [C[0]]) {
+      for (let n0 = 1; n0 <= 200; n0++) if (witnessCheck(p, mode, c, c1, n0).ok) return { c, c1, n0 };
+    }
+    return null;
+  }
+
+  /* 루프 세기 */
+  {
+    const SNIP = [
+      ["n²", `<span class="k">for</span> i <span class="k">in</span> range(n):\n    <span class="k">for</span> j <span class="k">in</span> range(n):\n        count += <span class="n">1</span>`],
+      ["n²", `<span class="k">for</span> i <span class="k">in</span> range(n):\n    <span class="k">for</span> j <span class="k">in</span> range(i):\n        count += <span class="n">1</span>`],
+      ["log n", `i = <span class="n">1</span>\n<span class="k">while</span> i &lt; n:\n    count += <span class="n">1</span>\n    i *= <span class="n">2</span>`],
+      ["n log n", `<span class="k">for</span> i <span class="k">in</span> range(<span class="n">1</span>, n + <span class="n">1</span>):\n    <span class="k">for</span> j <span class="k">in</span> range(<span class="n">0</span>, n, i):\n        count += <span class="n">1</span>`],
+      ["√n", `i = <span class="n">1</span>\n<span class="k">while</span> i * i &lt;= n:\n    count += <span class="n">1</span>\n    i += <span class="n">1</span>`],
+      ["n log n", `<span class="k">for</span> i <span class="k">in</span> range(n):\n    j = <span class="n">1</span>\n    <span class="k">while</span> j &lt; n:\n        count += <span class="n">1</span>\n        j *= <span class="n">2</span>`],
+      ["n", `i = n\n<span class="k">while</span> i > <span class="n">0</span>:\n    <span class="k">for</span> j <span class="k">in</span> range(i % <span class="n">7</span> + <span class="n">1</span>):\n        count += <span class="n">1</span>\n    i -= <span class="n">1</span>`],
+    ];
+    const NS = [10, 100, 1000, 1e4, 1e5];
+    let ok = 0, tries = 0, picked = null, solved = new Set(), view = null, counts = [];
+    const msg = (t, cls) => { const el = $("lp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const show = () => {
+      const i = +s(); $("lp-code").innerHTML = SNIP[i][1]; picked = null; counts = NS.map((n) => loopCount(i, n));
+      [...$("lp-o").querySelectorAll("button")].forEach((b) => b.classList.remove("primary"));
+      msg("count가 늘어나는 횟수의 성장률을 골라 보자."); table();
+    };
+    const table = () => {
+      const i = +s(), ans = SNIP[i][0];
+      $("lp-tab").innerHTML = "<thead><tr><th>n</th><th>센 횟수</th>" + (picked ? `<th>횟수 ÷ ${picked}</th>` : "") + (picked && picked !== ans && solved.has(i) ? `<th>횟수 ÷ ${ans}</th>` : "") + "</tr></thead><tbody>" +
+        NS.map((n, k) => `<tr><td class="num">${ST.num(n)}</td><td class="num">${ST.num(counts[k])}</td>` + (picked ? `<td class="num">${ST.fmt(counts[k] / Math.pow(10, glog10(picked, n)), 3)}</td>` : "") + (picked && picked !== ans && solved.has(i) ? `<td class="num">${ST.fmt(counts[k] / Math.pow(10, glog10(ans, n)), 3)}</td>` : "") + "</tr>").join("") + "</tbody>";
+      ST.stat("lp-o1", `${solved.size}<small> / ${tries}</small>`); ST.stat("lp-o2", AL.big(counts[4], 3));
+      if (view) view.redraw();
+    };
+    const s = ST.seg("lp-s", show);
+    [...$("lp-o").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => {
+      const i = +s(), ans = SNIP[i][0]; picked = b.dataset.k; tries++;
+      [...$("lp-o").querySelectorAll("button")].forEach((x) => x.classList.toggle("primary", x === b));
+      if (picked === ans) { solved.add(i); msg(`맞다. Θ(${ans}): 표의 ‘횟수 ÷ ${ans}’가 n이 커질수록 일정한 값에 가까워진다.`, "ok"); }
+      else { const r = counts[4] / Math.pow(10, glog10(picked, 1e5)), r0 = counts[3] / Math.pow(10, glog10(picked, 1e4)); msg(`아니다. ‘횟수 ÷ ${picked}’가 ${r > r0 ? "계속 커진다. 고른 함수가 너무 느리게 자란다" : "0을 향해 준다. 고른 함수가 너무 빨리 자란다"}. 다시 골라 보자.`, "bad"); }
+      table();
+    }));
+    show();
+    view = ST.canvas("#cv-lp", (ctx, w, h) => {
+      const P = ST.palette(), yTop = Math.pow(10, Math.ceil(Math.log10(Math.max(10, AL.max(counts)))));
+      const ser = [];
+      if (picked) { const k = counts[4] / Math.pow(10, glog10(picked, 1e5)); ser.push({ data: AL.range(41, (i) => { const n = Math.pow(10, 1 + i / 10); return [n, Math.max(0.5, k * Math.pow(10, glog10(picked, n)))]; }), color: P.c2, width: 2, dash: [6, 4] }); }
+      ST.chart(ctx, null, { x: [10, 1e5], y: [0.5, yTop], logX: true, logY: true, xLabel: "n (로그)", yLabel: "횟수(로그)", xFmt: (v) => "10" + AL.sup(Math.round(Math.log10(v))), yFmt: (v) => (v < 1 ? "" : "10" + AL.sup(Math.round(Math.log10(v)))), series: ser,
+        points: NS.map((n, k) => ({ x: n, y: Math.max(0.5, counts[k]), color: P.c1, r: 5 })) });
+    }, { aspect: 0.6, minHeight: 240, maxHeight: 320 });
+  }
+  function loopCount(id, n) {
+    let count = 0;
+    if (id === 0) { if (n * n <= 1e7) { for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) count++; } else for (let i = 0; i < n; i++) count += n; }
+    else if (id === 1) { if (n * n <= 2e7) { for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) count++; } else for (let i = 0; i < n; i++) count += i; }
+    else if (id === 2) { for (let i = 1; i < n; i *= 2) count++; }
+    else if (id === 3) { for (let i = 1; i <= n; i++) for (let j = 0; j < n; j += i) count++; }
+    else if (id === 4) { for (let i = 1; i * i <= n; i++) count++; }
+    else if (id === 5) { for (let i = 0; i < n; i++) for (let j = 1; j < n; j *= 2) count++; }
+    else { for (let i = n; i > 0; i--) for (let j = 0; j < (i % 7) + 1; j++) count++; }
+    return count;
+  }
+
+  /* 최악·평균·최선 분포 */
+  {
+    let seed = 1, res = null, view = null;
+    const calc = () => { res = caseRun(a(), k(), n(), seed, 2000); ST.stat("cs-o1", ST.num(res.min)); ST.stat("cs-o2", ST.num(res.mean, 1)); ST.stat("cs-o3", ST.num(res.max)); ST.stat("cs-o4", ST.num(res.theory.avg, 1)); if (view) view.redraw(); };
+    const a = ST.seg("cs-a", calc), k = ST.seg("cs-k", calc), n = ST.range("cs-n", (v) => String(v), calc);
+    calc();
+    view = ST.canvas("#cv-cs", (ctx, w, h) => {
+      const P = ST.palette(), T = res.theory, lo = T.best, hi = T.worst, bins = a() === "lin" ? Math.min(30, hi - lo + 1) : 30;
+      const hs = AL.histogram(res.vals, { min: lo, max: hi + (a() === "lin" ? 1 : 0), bins }), top = Math.max(1, AL.max(hs.map((b) => b.n)));
+      const ch = ST.chart(ctx, null, { x: [lo, hi + (a() === "lin" ? 1 : 0)], y: [0, top * 1.15], xLabel: a() === "lin" ? "비교 횟수" : "교환 횟수", yLabel: "입력 수",
+        vlines: [{ x: T.best, color: P.ok, label: "최선", dash: [] }, { x: T.avg, color: P.accent, label: "평균", dash: [] }, { x: hi, color: P.bad, label: "최악", dash: [] }] });
+      ST.bars(ctx, ch, hs.map((b) => [b.x0, b.x1, b.n]), { color: P.c2, alpha: 0.7 });
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+    $("cs-go").onclick = () => { seed++; calc(); };
+  }
+  function caseRun(alg, kind, n, seed, trials) {
+    const r = AL.rng(seed), vals = [];
+    for (let t = 0; t < trials; t++) {
+      if (alg === "lin") {
+        const pos = kind === "rand" ? r.int(n) : r() < 0.8 ? Math.floor(n / 2) + r.int(n - Math.floor(n / 2)) : r.int(n);
+        vals.push(pos + 1);
+      } else {
+        let arr;
+        if (kind === "rand") arr = r.shuffle(AL.range(n, (i) => i + 1));
+        else { arr = AL.range(n, (i) => n - i); for (let s = 0; s < 3; s++) { const i = r.int(n), j = r.int(n), x = arr[i]; arr[i] = arr[j]; arr[j] = x; } }
+        vals.push(AL.sortTrace(arr, "insertion", { record: false }).swaps);
+      }
+    }
+    const theory = alg === "lin" ? { best: 1, avg: (n + 1) / 2, worst: n } : { best: 0, avg: (n * (n - 1)) / 4, worst: (n * (n - 1)) / 2 };
+    return { vals, min: AL.min(vals), max: AL.max(vals), mean: AL.mean(vals), theory };
+  }
+
+  /* 동적 배열 */
+  {
+    let view = null, g = null;
+    const calc = () => { g = growCosts(n(), p()); ST.stat("da-o1", ST.num(g.total)); ST.stat("da-o2", ST.num(g.total / n(), 2)); ST.stat("da-o3", ST.num(g.max)); ST.stat("da-o4", (g.minBank < 0 ? "−" + ST.num(-g.minBank) : ST.num(g.minBank)) + "<small>코인</small>"); if (view) view.redraw(); };
+    const p = ST.seg("da-p", calc), n = ST.range("da-n", (v) => String(v), calc);
+    calc();
+    view = ST.canvas("#cv-da", (ctx, w, h) => {
+      const P = ST.palette(), N = n(), top = Math.max(4, AL.max(g.costs)) * 1.1, H1 = (h - 50) * 0.62;
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 76, h: H1 }, { x: [0, N], y: [0, top], yLabel: "비용", xFmt: () => "", series: [{ data: g.costs.map((_, i) => [i + 0.5, g.cum[i] / (i + 1)]), color: P.c2, width: 2.5 }], hlines: [{ y: 3, color: P.dim, label: "3" }] });
+      ST.bars(ctx, ch, g.costs.map((c, i) => [i, i + 1, c]), { color: P.warn, alpha: 0.6, gap: N > 80 ? 0 : 1 });
+      ST.bars(ctx, ch, g.costs.map((c, i) => [i, i + 1, 1]), { color: P.accent, alpha: 0.9, gap: N > 80 ? 0 : 1 });
+      const bk = g.bank, bl = Math.min(0, AL.min(bk)), bh = Math.max(3, AL.max(bk));
+      ST.chart(ctx, { x: 58, y: 14 + H1 + 14, w: w - 76, h: h - H1 - 74 }, { x: [0, N], y: [bl, bh], yTicks: (bh - bl > 12 && bh > (bh - bl) * 0.15 ? [bl, 0, bh] : [bl, 0]).filter((v, i, s) => s.indexOf(v) === i), xLabel: "몇 번째 추가인가", yLabel: "잔고", series: [{ data: bk.map((v, i) => [i + 1, v]), color: P.ok, width: 2 }], hlines: [{ y: 0, color: P.bad }] });
+    }, { aspect: 0.62, minHeight: 340, maxHeight: 440 });
+  }
+  function growCosts(n, policy) {
+    let cap = 1, size = 0, copies = 0, total = 0;
+    const costs = [], cum = [], bank = [], caps = [];
+    for (let i = 0; i < n; i++) {
+      let c = 1;
+      if (size === cap) { c += size; copies += size; cap = policy === "x2" ? cap * 2 : policy === "x15" ? Math.max(cap + 1, Math.floor(cap * 1.5)) : cap + 10; }
+      size++; total += c; costs.push(c); cum.push(total); bank.push(3 * (i + 1) - total); caps.push(cap);
+    }
+    return { costs, cum, bank, caps, total, copies, cap, max: costs.length ? AL.max(costs) : 0, minBank: bank.length ? AL.min(bank) : 0 };
+  }
+
+  /* 이진 카운터 */
+  {
+    let view = null, fl = [], kk = 0;
+    const show = (k) => {
+      kk = k; const v = k, f = k ? fl[k - 1] : 0, tot = AL.sum(fl.slice(0, k));
+      [...$("bc-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", k > 0 && i === 3));
+      $("bc-vars").innerHTML = `값 = <b>${v}</b><span></span>이진 = <b>${v.toString(2).padStart(8, "0")}</b><span></span>1을 0으로 바꾼 수 t = <b>${k ? f - 1 : 0}</b>`;
+      ST.stat("bc-o1", String(v)); ST.stat("bc-o2", f + "<small>개</small>"); ST.stat("bc-o3", tot + "<small>번</small>"); ST.stat("bc-o4", k ? ST.num(tot / k, 2) : "—");
+      if (view) view.redraw();
+    };
+    const n = ST.range("bc-n", (v) => String(v), () => { fl = counterFlips(n()); sp.reset(); });
+    fl = counterFlips(n());
+    view = ST.canvas("#cv-bc", (ctx, w, h) => {
+      const P = ST.palette(), k = kk, cur = k.toString(2).padStart(8, "0"), prev = k ? (k - 1).toString(2).padStart(8, "0") : cur, bw = Math.min(40, (w - 40) / 8);
+      for (let j = 0; j < 8; j++) { const fx = cur[j] !== prev[j]; ST.box(ctx, 20 + j * bw, 14, bw - 4, 36, { fill: fx ? P.accent : cur[j] === "1" ? P.c2 : P.surface, text: cur[j], mono: true, bold: true, size: 16, color: fx || cur[j] === "1" ? P.onAccent : P.text }); }
+      const N = n(), top = 9;
+      const ch = ST.chart(ctx, { x: 58, y: 70, w: w - 76, h: h - 70 - 46 }, { x: [0, N], y: [0, top], yTicks: [0, 2, 4, 6, 8], xLabel: "몇 번째 증가인가", yLabel: "뒤집기",
+        hlines: [{ y: 2, color: P.dim, label: "2" }], series: [{ data: AL.range(k, (i) => [i + 0.5, AL.sum(fl.slice(0, i + 1)) / (i + 1)]), color: P.c2, width: 2.5 }] });
+      ST.bars(ctx, ch, fl.slice(0, k).map((f, i) => [i, i + 1, f]), { color: (i) => (i === k - 1 ? P.accent : P.faint), alpha: 0.8 });
+    }, { height: 300 });
+    const sp = ST.stepper("bc-step", { total: () => fl.length, onStep: show, speed: 4 });
+  }
+  function counterFlips(m) {
+    const bits = [], out = [];
+    for (let t = 0; t < m; t++) {
+      let i = 0, f = 0;
+      while (bits[i] === 1) { bits[i] = 0; i++; f++; }
+      bits[i] = 1; f++; out.push(f);
+    }
+    return out;
+  }
+
+  /* 입력 크기 한계 */
+  {
+    const TS = [0.1, 0.5, 1, 2, 3, 5, 10], KS = ["n!", "2ⁿ", "n³", "n²", "n√n", "n log n", "n"];
+    let view = null;
+    const draw = () => view && view.redraw();
+    const t = ST.range("lm-t", (i) => TS[i] + "초", draw), s = ST.seg("lm-s", draw);
+    view = ST.canvas("#cv-lm", (ctx, w, h) => {
+      const P = ST.palette(), budget = TS[t()] * +s(), mx = KS.map((k) => maxN(k, budget));
+      const ch = ST.chart(ctx, { x: 70, y: 10, w: w - 90, h: h - 56 }, { x: [0, 11], y: [0, 7], xTicks: [0, 2, 4, 6, 8, 10], xFmt: (v) => "10" + AL.sup(v), yTicks: [], xLabel: "최대 n (로그 눈금)" });
+      KS.forEach((k, i) => {
+        const y = ch.Y(6.5 - i), x1 = ch.X(Math.log10(mx[i]));
+        ctx.fillStyle = [P.c1, P.c2, P.c3, P.c4, P.c5, P.accent2, P.accent][i]; ctx.globalAlpha = 0.8; ctx.fillRect(ch.box.x, y - 9, Math.max(2, x1 - ch.box.x), 18); ctx.globalAlpha = 1;
+        ST.text(ctx, k, ch.box.x - 8, y, { align: "right", size: 12, mono: true, bold: true });
+        ST.text(ctx, ST.num(mx[i]), Math.min(x1 + 6, ch.box.x + ch.box.w - 70), y, { size: 11.5, mono: true });
+      });
+      $("lm-tab").innerHTML = `<thead><tr><th>연산 수</th><th>최대 n (예산 ${AL.big(budget)}번)</th></tr></thead><tbody>` + KS.map((k, i) => `<tr><td>${k}</td><td class="num">${ST.num(mx[i])}</td></tr>`).join("") + "</tbody>";
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 330 });
+  }
+  function maxN(kind, budget) {
+    const L = Math.log10(budget);
+    let lo = 1, hi = 1e13;
+    while (lo < hi) { const m = Math.floor((lo + hi + 1) / 2); if (glog10(kind, m) <= L + 1e-12) lo = m; else hi = m - 1; }
+    return lo;
+  }
+})();
+</script>
+</body>
+</html>

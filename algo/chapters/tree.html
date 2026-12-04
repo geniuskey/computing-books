@@ -1,0 +1,1084 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>탐색 트리와 균형 · AlgoBook</title>
+<meta name="description" content="이진 탐색 트리의 탐색·삽입·삭제와 네 가지 순회를 한 단계씩 돌려 보고, 삽입 순서가 높이를 어떻게 바꾸는지, AVL 회전과 레드-블랙 트리가 균형을 지키는 방법, 디스크를 위한 B-트리를 직접 실험한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .tr-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="tree">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 11</div>
+    <h1>탐색 트리와 균형</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)의 운영 화면에서 “배달 거리가 2.0 km에서 3.5 km 사이인 주문을 거리 순으로 보여 줘”라는 요청이 왔다. 9장의 해시 테이블은 키 하나를 찾는 데는 빠르지만 순서를 모른다. 정렬된 배열은 순서를 알지만 새 주문이 올 때마다 끼워 넣느라 원소를 밀어야 한다. 찾기·넣기·지우기가 모두 빠르면서 순서도 지키는 자료구조가 필요하다. 이 장에서는 그 답인 이진 탐색 트리를 만들고, 넣는 순서가 나쁘면 트리가 연결 리스트로 무너지는 모습과 그것을 막는 AVL·레드-블랙 트리, 그리고 디스크를 위한 B-트리를 돌려 본다.</p>
+    <ul class="objectives">
+      <li>루트·잎·깊이·높이 같은 트리 용어를 정확히 쓴다.</li>
+      <li>이진 탐색 트리에서 탐색·삽입·삭제(자식 0·1·2개, 후속자로 바꾸기)를 손으로 수행한다.</li>
+      <li>전위·중위·후위·레벨 순회의 출력 순서를 예측하고 쓰임을 안다.</li>
+      <li>삽입 순서가 높이를 바꾸는 이유와 무작위 삽입의 기대 깊이를 설명한다.</li>
+      <li>AVL 트리의 균형 인수와 네 가지 회전, 레드-블랙 트리의 규칙과 높이 보장을 안다.</li>
+      <li>B-트리가 디스크 읽기 수를 줄이는 원리와 노드 분할을 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="terms">
+    <h2>트리의 말: 루트, 잎, 깊이, 높이</h2>
+    <p>회사 조직도, 컴퓨터의 폴더, 토너먼트 대진표는 모두 같은 모양이다. 맨 위에 하나가 있고, 각각이 아래로 여럿을 거느리며, 아래에서 위로 가는 길은 하나뿐이다. 이런 구조를 <span class="term">트리</span><span class="en">(tree)</span>라고 한다. 정확히는 노드들과 그 사이의 간선으로 이루어지고, 사이클이 없으며, 모든 노드가 연결된 그래프다(그래프는 <a href="graph.html">12장</a>에서 본다).</p>
+    <ul>
+      <li>맨 위의 노드가 <span class="term">루트</span><span class="en">(root)</span>다. 간선으로 바로 아래에 이어진 노드는 <b>자식</b>, 바로 위는 <b>부모</b>다. 루트만 부모가 없다.</li>
+      <li>자식이 없는 노드가 <span class="term">잎</span><span class="en">(leaf)</span>이다.</li>
+      <li>노드의 <span class="term">깊이</span><span class="en">(depth)</span>는 루트에서 그 노드까지 간선 수다. 루트의 깊이는 0이다.</li>
+      <li>노드의 <span class="term">높이</span><span class="en">(height)</span>는 그 노드에서 아래의 잎까지 가장 긴 경로의 간선 수다. 트리의 높이는 루트의 높이이고, 노드 하나짜리 트리의 높이는 0이다(빈 트리는 −1로 둔다).</li>
+      <li>어떤 노드와 그 아래 모두를 묶은 것이 그 노드를 루트로 하는 <span class="term">서브트리</span><span class="en">(subtree)</span>다.</li>
+    </ul>
+    <p>자식이 많아야 둘이고 왼쪽·오른쪽을 구분하는 트리가 <span class="term">이진 트리</span><span class="en">(binary tree)</span>다. 10장의 <a href="heap.html">힙</a>도 이진 트리였지만, 힙은 모양(완전 이진 트리)과 “부모 ≤ 자식”만 약속했다. 이 장의 트리는 다른 약속을 한다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 300" role="img" aria-label="키 9개짜리 이진 탐색 트리에 루트, 잎, 깊이, 높이, 서브트리를 표시한 그림">
+<text x="16" y="50" class="t-dim">깊이 0</text><text x="16" y="114" class="t-dim">깊이 1</text><text x="16" y="178" class="t-dim">깊이 2</text><text x="16" y="242" class="t-dim">깊이 3</text><rect x="98.4" y="84" width="258.7" height="196" rx="12" class="s-line" style="stroke-dasharray:5 4"/>
+<g class="s-line"><path d="M383.8 51L209.5 105"/><path d="M180.8 121.6L136.9 162.4"/><path d="M208.7 117.2L315.7 166.8"/><path d="M318.6 185.6L274.7 226.4"/><path d="M416.2 51L590.5 105"/><path d="M591.3 117.2L484.3 166.8"/><path d="M481.4 185.6L525.3 226.4"/><path d="M619.2 121.6L663.1 162.4"/></g><circle cx="400" cy="46" r="17" class="f-acc-soft"/><text x="400" y="51" class="t" text-anchor="middle">50</text><circle cx="193.3" cy="110" r="17" class="f-surface"/><text x="193.3" y="115" class="t" text-anchor="middle">30</text><circle cx="124.4" cy="174" r="17" class="f-ok-soft"/><text x="124.4" y="179" class="t" text-anchor="middle">20</text><text x="124.4" y="208" class="t-dim" text-anchor="middle">잎</text><circle cx="331.1" cy="174" r="17" class="f-surface"/><text x="331.1" y="179" class="t" text-anchor="middle">40</text><circle cx="262.2" cy="238" r="17" class="f-ok-soft"/><text x="262.2" y="243" class="t" text-anchor="middle">35</text><text x="262.2" y="272" class="t-dim" text-anchor="middle">잎</text><circle cx="606.7" cy="110" r="17" class="f-surface"/><text x="606.7" y="115" class="t" text-anchor="middle">70</text><circle cx="468.9" cy="174" r="17" class="f-surface"/><text x="468.9" y="179" class="t" text-anchor="middle">60</text><circle cx="537.8" cy="238" r="17" class="f-ok-soft"/><text x="537.8" y="243" class="t" text-anchor="middle">65</text><text x="537.8" y="272" class="t-dim" text-anchor="middle">잎</text><circle cx="675.6" cy="174" r="17" class="f-ok-soft"/><text x="675.6" y="179" class="t" text-anchor="middle">80</text><text x="675.6" y="208" class="t-dim" text-anchor="middle">잎</text>
+<text x="426" y="40" class="t-acc">루트</text><text x="104.4" y="78" class="t-dim">30을 루트로 하는 서브트리</text><text x="790" y="150" class="t" text-anchor="end">트리의 높이 = 3</text>
+      </svg>
+      <figcaption><b>그림 11-1.</b> 키 50, 30, 70, 20, 40, 60, 80, 35, 65를 차례로 넣은 이진 탐색 트리. 트리의 높이는 3이고, 잎은 20, 35, 65, 80의 네 개다. 30을 루트로 하는 서브트리(점선)에는 50보다 작은 키만 있다. 이 트리를 장 전체의 예로 쓴다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="bst">
+    <h2>이진 탐색 트리: 찾기, 넣기, 지우기</h2>
+    <p><span class="term">이진 탐색 트리</span><span class="en">(binary search tree, BST)</span>는 모든 노드 v에서 “v의 왼쪽 서브트리의 키는 모두 v보다 작고, 오른쪽 서브트리의 키는 모두 v보다 크다”를 지키는 이진 트리다(이 장에서는 키가 서로 다르다고 둔다). 자식만이 아니라 <b>서브트리 전체</b>에 대한 약속이라는 점이 중요하다. 그림 11-1에서 35는 40의 왼쪽 자식이면서 50의 왼쪽 서브트리에 있으므로 30보다 크고 50보다 작아야 하고, 실제로 그렇다.</p>
+    <p><b>탐색</b>은 <a href="search.html">4장</a>의 이분 탐색을 트리 위에서 하는 것이다. 루트에서 시작해 찾는 키가 작으면 왼쪽, 크면 오른쪽으로 내려간다. 같으면 찾은 것이고, 빈 자리에 닿으면 없는 것이다. 그림 11-1에서 65를 찾으면 50 → 70 → 60 → 65로 비교 4번이다. 비용은 내려간 깊이만큼, 즉 O(h)다(h는 트리의 높이).</p>
+    <p><b>삽입</b>은 탐색을 그대로 하다가 빈 자리에 닿으면 거기에 새 노드를 단다. 새 노드는 항상 잎이 된다. 다른 노드는 움직이지 않으므로 이 역시 O(h)다.</p>
+    <p><b>삭제</b>는 지울 노드의 자식 수에 따라 세 경우로 나뉜다.</p>
+    <ol>
+      <li>자식이 없으면(잎) 그냥 떼어 낸다.</li>
+      <li>자식이 하나면 그 자식(과 그 아래 전부)을 지울 노드의 자리로 끌어올린다. 그 서브트리 전체가 원래 자리의 범위 안에 있으므로 약속이 지켜진다.</li>
+      <li>자식이 둘이면 바로 떼어 낼 수 없다. 대신 지울 노드보다 큰 키 중 가장 작은 키, 즉 <span class="term">후속자</span><span class="en">(successor)</span>를 찾는다. 후속자는 오른쪽 서브트리에서 왼쪽으로 끝까지 내려간 노드다. 후속자의 키를 지울 노드 자리에 복사하고, 원래 후속자 노드를 지운다. 후속자에게는 왼쪽 자식이 없으므로(있었다면 그쪽이 더 작다) 이 두 번째 삭제는 경우 1이나 2로 끝난다.</li>
+    </ol>
+    <p>왜 후속자인가? 지울 노드 자리에 들어갈 키는 왼쪽 서브트리의 모든 키보다 크고 오른쪽 서브트리의 모든 키보다 작아야 한다. 오른쪽에서 가장 작은 키가 바로 그 조건을 만족한다. 왼쪽 서브트리의 가장 큰 키(선행자)를 써도 똑같이 맞다.</p>
+    <pre class="codebox"><span class="k">class</span> Node:
+    <span class="k">def</span> __init__(self, key):
+        self.key, self.left, self.right = key, <span class="k">None</span>, <span class="k">None</span>
+
+<span class="k">def</span> insert(root, key):                 <span class="c"># 새 루트를 돌려준다</span>
+    <span class="k">if</span> root <span class="k">is</span> <span class="k">None</span>:
+        <span class="k">return</span> Node(key)
+    <span class="k">if</span> key &lt; root.key:
+        root.left = insert(root.left, key)
+    <span class="k">elif</span> key &gt; root.key:
+        root.right = insert(root.right, key)
+    <span class="k">return</span> root
+
+<span class="k">def</span> delete(root, key):
+    <span class="k">if</span> root <span class="k">is</span> <span class="k">None</span>:
+        <span class="k">return</span> <span class="k">None</span>
+    <span class="k">if</span> key &lt; root.key:
+        root.left = delete(root.left, key)
+    <span class="k">elif</span> key &gt; root.key:
+        root.right = delete(root.right, key)
+    <span class="k">elif</span> root.left <span class="k">is</span> <span class="k">None</span>:             <span class="c"># 자식 0개 또는 오른쪽만</span>
+        <span class="k">return</span> root.right
+    <span class="k">elif</span> root.right <span class="k">is</span> <span class="k">None</span>:            <span class="c"># 왼쪽만</span>
+        <span class="k">return</span> root.left
+    <span class="k">else</span>:                                <span class="c"># 자식 둘: 후속자로 바꾼다</span>
+        s = root.right
+        <span class="k">while</span> s.left:
+            s = s.left
+        root.key = s.key
+        root.right = delete(root.right, s.key)
+    <span class="k">return</span> root</pre>
+
+    <div class="sim" id="sim-bst">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이진 탐색 트리 놀이터: 탐색·삽입·삭제를 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bst"></canvas></div>
+        <pre class="codebox trace" id="bst-code"></pre>
+      </div>
+      <div class="vars" id="bst-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 보는 노드</span><span><i class="dot" style="background:var(--c2)"></i>지나온 길·후속자</span><span><i class="dot" style="background:var(--ok)"></i>새로 단 노드</span><span><i class="dot" style="background:var(--bad)"></i>지울 노드</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>키(1~99)</span><input type="number" id="bst-x" min="1" max="99" value="65"></label>
+        <div class="btn-row"><button class="btn" id="bst-find">탐색</button><button class="btn primary" id="bst-ins">삽입</button><button class="btn" id="bst-del">삭제</button><button class="btn" id="bst-reset">예제 트리로</button></div>
+        <div class="stepper" id="bst-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">노드 수 · 높이</span><span class="v" id="bst-o1">—</span></div>
+        <div class="stat"><span class="k">비교 횟수</span><span class="v" id="bst-o2">—</span></div>
+        <div class="stat"><span class="k">방금 일어난 일</span><span class="v" id="bst-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 첫 장면은 65를 찾는 과정이다. ② 35(잎), 60(자식 하나), 50(자식 둘)을 차례로 지워 세 경우를 비교한다. 50을 지우면 후속자 60이 올라오고, 60의 오른쪽 자식 65가 60의 원래 자리를 채운다. ③ 같은 키를 넣으면 아무것도 바뀌지 않는다. 연산 하나를 기록해 두고 재생하므로, 다음 연산은 지금 연산이 끝난 트리에서 시작한다. 노드는 31개까지 담는다.</div>
+    </div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">그림 11-1의 트리에서 루트 50을 지운다. 50의 자리에 들어가는 키는?</p><p class="wi-hint">아래 직접 해보기의 ‘삭제 뒤 올라올 노드’에서 확인하자.</p><div class="opts">
+      <button class="opt">70</button><button class="opt" data-correct>60</button><button class="opt">40</button><button class="opt">65</button>
+    </div><div class="quiz-exp">50은 자식이 둘이므로 후속자, 즉 오른쪽 서브트리(70 아래)에서 가장 작은 키를 쓴다. 70에서 왼쪽으로 끝까지 가면 60이다. 70을 그대로 올리면 70의 왼쪽 자리에 30 서브트리와 60 서브트리를 함께 둘 수 없어 트리를 다시 엮어야 한다. 40은 왼쪽 서브트리의 최댓값(선행자)이라 이것으로 바꿔도 이진 탐색 트리는 맞지만, 이 책의 규칙은 후속자다. 65는 60의 자식일 뿐이다.</div></div>
+
+    <div class="sim" id="sim-slot">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>새 키가 들어갈 자리, 지운 뒤 올라올 노드를 고르기</h3></div>
+      <div class="sim-view"><canvas id="cv-slot"></canvas></div>
+      <div class="practice-msg" id="slot-msg">—</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>문제 종류</span><div class="seg" id="slot-mode"><button data-value="ins" class="on">삽입할 자리</button><button data-value="del">삭제 뒤 올라올 노드</button></div></div>
+        <div class="btn-row"><button class="btn" id="slot-hint">힌트</button><button class="btn primary" id="slot-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="slot-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">이번 문제</span><span class="v" id="slot-o2" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ‘삽입할 자리’에서는 점선 동그라미(빈 자리) 중 새 키가 붙을 곳을 누른다. 루트부터 “작으면 왼쪽, 크면 오른쪽”을 따라가면 된다. ‘삭제 뒤 올라올 노드’에서는 빨간 노드(자식 둘)를 지울 때 그 자리에 키를 내줄 노드를 누른다. 틀리면 어디서 어긋났는지 알려 준다. 문제는 무작위 키 9~13개로 만든다.</div>
+    </div>
+  </section>
+
+  <section id="traversal">
+    <h2>모든 노드를 한 번씩: 네 가지 순회</h2>
+    <p>트리의 모든 키를 한 번씩 출력하려면 어떤 순서로 돌아야 할까? 재귀로 “왼쪽 서브트리, 오른쪽 서브트리, 그리고 나”를 처리할 때 <b>나를 언제 출력하느냐</b>에 따라 세 가지 깊이 우선 순회가 생긴다.</p>
+    <ul>
+      <li><span class="term">전위 순회</span><span class="en">(preorder)</span>: 나 → 왼쪽 → 오른쪽. 트리를 그대로 다시 만들 수 있는 순서라 복사나 저장에 쓴다.</li>
+      <li><span class="term">중위 순회</span><span class="en">(inorder)</span>: 왼쪽 → 나 → 오른쪽. 이진 탐색 트리에서는 키가 <b>오름차순</b>으로 나온다.</li>
+      <li><span class="term">후위 순회</span><span class="en">(postorder)</span>: 왼쪽 → 오른쪽 → 나. 자식을 다 처리한 뒤 나를 처리하므로 서브트리 크기 계산, 폴더 용량 합계, 트리 지우기에 쓴다.</li>
+    </ul>
+    <p>네 번째인 <span class="term">레벨 순회</span><span class="en">(level-order)</span>는 큐를 써서 깊이 0, 1, 2, … 순으로 왼쪽부터 방문한다. 12장의 너비 우선 탐색을 트리에 적용한 것이다. 그림 11-1의 트리에서 네 순회의 출력은 다음과 같다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>순회</th><th>출력</th></tr></thead>
+      <tbody>
+        <tr><td>전위</td><td>50 30 20 40 35 70 60 65 80</td></tr>
+        <tr><td>중위</td><td>20 30 35 40 50 60 65 70 80</td></tr>
+        <tr><td>후위</td><td>20 35 40 30 65 60 80 70 50</td></tr>
+        <tr><td>레벨</td><td>50 30 70 20 40 60 80 35 65</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>왜 중위 순회는 정렬된 순서인가.</b> 노드 수에 대한 귀납으로 보인다. 빈 트리는 자명하다. 루트 v에 대해 왼쪽 서브트리를 중위 순회한 결과는 (귀납 가정에 따라) 오름차순이고 모두 v보다 작다. 그다음 v, 그다음 오른쪽 서브트리의 오름차순 결과가 오는데 모두 v보다 크다. 이어 붙이면 오름차순이다. 모든 순회는 노드마다 일정한 일을 하므로 Θ(n)이다. 즉 이진 탐색 트리에 n개를 넣고 중위 순회하면 정렬이 된다. 다만 넣는 데 드는 비용이 높이에 달려 있다는 것이 다음 절의 이야기다.</p>
+
+    <div class="sim" id="sim-trav">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>순회 재생기: 언제 출력하느냐</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-trav"></canvas></div>
+        <pre class="codebox trace" id="trav-code"></pre>
+      </div>
+      <div class="vars" id="trav-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 노드</span><span><i class="dot" style="background:var(--c2)"></i>호출 스택(레벨 순회는 큐)에 든 노드</span><span><i class="dot" style="background:var(--ok)"></i>출력한 노드</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>순회</span><div class="seg" id="trav-kind"><button data-value="pre">전위</button><button data-value="in" class="on">중위</button><button data-value="post">후위</button><button data-value="level">레벨</button></div></div>
+        <label class="ctrl"><span>넣을 키 순서(최대 20개)</span><input type="text" id="trav-in" value="50 30 70 20 40 60 80 35 65" spellcheck="false"></label>
+        <div class="stepper" id="trav-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">출력</span><span class="v" id="trav-o1" style="font-size:15px">—</span></div>
+        <div class="stat"><span class="k">출력한 수</span><span class="v" id="trav-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 같은 트리에서 순회만 바꿔 출력 순서를 비교한다. 세 깊이 우선 순회는 노드를 방문하는 경로가 똑같고 출력하는 시점만 다르다. ② 중위 순회의 출력이 항상 오름차순인지, 키 순서를 바꿔 가며 확인한다. ③ 레벨 순회에서는 스택 대신 큐(아래 변수)가 쓰인다.</div>
+    </div>
+  </section>
+
+  <section id="height">
+    <h2>넣는 순서가 높이를 정한다</h2>
+    <p>탐색·삽입·삭제가 모두 O(h)이므로 성능은 높이 h에 달렸다. 노드 n개짜리 이진 트리의 높이는 적어도 ⌈log₂(n + 1)⌉ − 1이고(층마다 꽉 찬 경우), 많아야 n − 1이다(한 줄로 늘어선 경우). 어느 쪽이 될지는 키를 <b>넣는 순서</b>가 정한다.</p>
+    <p>골목지도에서 주문 번호처럼 계속 커지는 키를 차례로 넣는다고 하자. 1을 넣고, 2는 1의 오른쪽, 3은 2의 오른쪽…. 모든 노드가 오른쪽 자식 하나만 가진 사슬이 되어 사실상 연결 리스트다. 1,000개를 넣으면 높이가 999이고, 마지막 키를 찾는 데 비교가 1,000번 든다. 넣는 데 드는 비교도 0 + 1 + … + 999 = 499,500번이다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 280" role="img" aria-label="키 1부터 7을 정렬된 순서로 넣어 생긴 사슬과 가운데부터 넣어 생긴 균형 트리를 나란히 비교한 그림">
+<text x="170" y="22" class="t" text-anchor="middle" style="font-weight:700">정렬된 순서 1, 2, …, 7: 높이 6</text><text x="600" y="22" class="t" text-anchor="middle" style="font-weight:700">4, 2, 6, 1, 3, 5, 7: 높이 2</text>
+<g class="s-line"><path d="M61.6 54.1L84.1 71.9"/><path d="M104.5 88.1L126.9 105.9"/><path d="M147.3 122.1L169.8 139.9"/><path d="M190.2 156.1L212.7 173.9"/><path d="M233.1 190.1L255.5 207.9"/><path d="M275.9 224.1L298.4 241.9"/></g><circle cx="51.4" cy="46" r="13" class="f-surface"/><text x="51.4" y="51" class="t" text-anchor="middle">1</text><circle cx="94.3" cy="80" r="13" class="f-surface"/><text x="94.3" y="85" class="t" text-anchor="middle">2</text><circle cx="137.1" cy="114" r="13" class="f-surface"/><text x="137.1" y="119" class="t" text-anchor="middle">3</text><circle cx="180" cy="148" r="13" class="f-surface"/><text x="180" y="153" class="t" text-anchor="middle">4</text><circle cx="222.9" cy="182" r="13" class="f-surface"/><text x="222.9" y="187" class="t" text-anchor="middle">5</text><circle cx="265.7" cy="216" r="13" class="f-surface"/><text x="265.7" y="221" class="t" text-anchor="middle">6</text><circle cx="308.6" cy="250" r="13" class="f-surface"/><text x="308.6" y="255" class="t" text-anchor="middle">7</text>
+<g class="s-line"><path d="M586.6 80.4L510.5 139.6"/><path d="M487.9 164.3L454.9 215.7"/><path d="M506.3 164.3L539.4 215.7"/><path d="M613.4 80.4L689.5 139.6"/><path d="M693.7 164.3L660.6 215.7"/><path d="M712.1 164.3L745.1 215.7"/></g><circle cx="600" cy="70" r="17" class="f-surface"/><text x="600" y="75" class="t" text-anchor="middle">4</text><circle cx="497.1" cy="150" r="17" class="f-surface"/><text x="497.1" y="155" class="t" text-anchor="middle">2</text><circle cx="445.7" cy="230" r="17" class="f-surface"/><text x="445.7" y="235" class="t" text-anchor="middle">1</text><circle cx="548.6" cy="230" r="17" class="f-surface"/><text x="548.6" y="235" class="t" text-anchor="middle">3</text><circle cx="702.9" cy="150" r="17" class="f-surface"/><text x="702.9" y="155" class="t" text-anchor="middle">6</text><circle cx="651.4" cy="230" r="17" class="f-surface"/><text x="651.4" y="235" class="t" text-anchor="middle">5</text><circle cx="754.3" cy="230" r="17" class="f-surface"/><text x="754.3" y="235" class="t" text-anchor="middle">7</text>
+      </svg>
+      <figcaption><b>그림 11-2.</b> 같은 키 1~7도 넣는 순서에 따라 트리가 달라진다. 정렬된 순서로 넣으면 높이 6의 사슬이, 4, 2, 6, 1, 3, 5, 7 순서로 넣으면 높이 2의 꽉 찬 트리가 된다.</figcaption>
+    </figure>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">키 1~1,023을 무작위 순서로 넣은 이진 탐색 트리의 높이는 대략 얼마일까? 꽉 찬 트리라면 9다.</p><p class="wi-hint">아래 시뮬레이터에서 n = 1,023, 무작위로 맞추고 높이 분포를 보자.</p><div class="opts">
+      <button class="opt">9 그대로</button><button class="opt" data-correct>20 남짓(대략 2배)</button><button class="opt">약 100</button><button class="opt">1,022</button>
+    </div><div class="quiz-exp">무작위 순서로 1,000번 넣어 보면(시드 1~1,000) 높이는 17~27, 평균 21.2다. 꽉 찬 트리의 9보다 두 배쯤 높지만 log n 규모를 벗어나지 않는다. 사슬(1,022)이 되려면 넣는 순서가 정렬에 가까워야 하는데, 무작위 순서에서 그럴 확률은 매우 작다.</div></div>
+    <p>무작위 순서라면 사정이 훨씬 낫다. 무작위 순서로 넣은 트리의 루트는 키 n개 중 하나가 고르게 뽑힌 것이고, 이것은 <a href="fastsort.html">6장</a>의 무작위 피벗 퀵 정렬과 같은 구조다. 노드의 깊이는 그 노드가 퀵 정렬에서 피벗과 비교되는 횟수와 같다. 그래서 노드의 평균 깊이의 기대값은 퀵 정렬의 기대 비교 횟수를 n으로 나눈 것과 같은 식이 된다.</p>
+    <div class="formula">\[ \mathbb{E}[\text{평균 깊이}] \;=\; 2\left(1+\frac{1}{n}\right)H_n - 4 \;\approx\; 2\ln n \;\approx\; 1.39\log_2 n \]<div class="where">H<sub>n</sub> = 1 + 1/2 + … + 1/n. n = 1,023이면 약 11.03이고, 무작위 순서로 1,000번(시드 1~1,000) 넣어 잰 평균 깊이도 11.04다.</div></div>
+    <p>평균 깊이는 꽉 찬 트리보다 39%쯤 깊을 뿐이다. 트리 전체의 높이(가장 깊은 노드)는 평균보다 크지만 역시 O(log n)이다. 문제는 “무작위”라는 가정이다. 실제 데이터는 시각, 일련번호, 이미 정렬된 파일처럼 순서가 있는 경우가 흔하다. 그래서 실무에서는 입력 순서와 상관없이 높이를 O(log n)으로 지키는 균형 트리를 쓴다.</p>
+
+    <div class="sim" id="sim-height">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>삽입 순서와 높이: 수백 번 넣어 본 분포</h3></div>
+      <div class="sim-view"><canvas id="cv-ht"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>높이의 분포(시도 수)</span><span>점선: 꽉 찬 트리의 높이 ⌈log₂(n + 1)⌉ − 1, 실선: 평균 깊이의 기대값</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>넣는 순서</span><div class="seg" id="ht-kind"><button data-value="random" class="on">무작위</button><button data-value="nearly">거의 정렬됨</button><button data-value="sorted">정렬됨</button></div></div>
+        <label class="ctrl"><span>키 개수 n <output id="ht-n-out"></output></span><input type="range" id="ht-n" min="0" max="3" value="2"></label>
+        <div class="btn-row"><button class="btn" id="ht-seed">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">높이(최소 / 평균 / 최대)</span><span class="v" id="ht-o1">—</span></div>
+        <div class="stat"><span class="k">평균 깊이(실측 / 기대)</span><span class="v" id="ht-o2">—</span></div>
+        <div class="stat"><span class="k">꽉 찬 트리의 높이</span><span class="v" id="ht-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 무작위에서 n을 4배씩 늘려도 높이는 몇씩만 는다(로그). ② ‘거의 정렬됨’(정렬 뒤 n/20쌍만 바꿈)으로 바꾸면 높이가 n에 가깝게 치솟는다. 조금만 섞인 입력도 위험하다. ③ ‘정렬됨’은 매번 높이가 n − 1이다. 시도마다 시드를 하나씩 바꿔 무작위는 300번(n = 4,095는 100번), 거의 정렬됨은 20번, 정렬됨은 한 번 넣고, 실제 트리를 만들어 높이를 잰다.</div>
+    </div>
+  </section>
+
+  <section id="avl">
+    <h2>AVL 트리: 기울면 회전한다</h2>
+    <p>높이를 지키는 가장 오래된 방법은 아델슨-벨스키<span class="en">(G. M. Adelson-Velsky)</span>와 란디스<span class="en">(E. M. Landis)</span>가 1962년에 발표한 <span class="term">AVL 트리</span><span class="en">(AVL tree)</span>다. 규칙은 하나다. 모든 노드에서 왼쪽 서브트리와 오른쪽 서브트리의 높이 차가 1 이하여야 한다. 노드의 <span class="term">균형 인수</span><span class="en">(balance factor)</span>를 “왼쪽 높이 − 오른쪽 높이”로 정의하면, 모든 노드의 균형 인수가 −1, 0, +1 중 하나여야 한다.</p>
+    <p>이 규칙이 왜 높이를 지킬까? 높이 h인 AVL 트리의 최소 노드 수를 N(h)라 하면, 루트의 한쪽은 높이 h − 1, 다른 쪽은 적어도 h − 2이므로 N(h) = N(h − 1) + N(h − 2) + 1이다. 피보나치 수처럼 지수적으로(약 1.618배씩) 늘어나므로, 거꾸로 노드 n개의 높이는 약 1.44 log₂ n을 넘지 못한다. 꽉 찬 트리보다 44%까지만 높아질 수 있다는 <b>최악의 경우</b> 보장이다.</p>
+    <p>삽입은 보통의 이진 탐색 트리처럼 잎에 넣은 뒤, 넣은 자리에서 루트 쪽으로 올라가며 높이와 균형 인수를 고친다. 균형 인수가 +2나 −2인 첫 노드 z를 만나면 <span class="term">회전</span><span class="en">(rotation)</span>으로 고친다. 회전은 부모와 자식의 위아래를 바꾸되 중위 순서(키의 크기 순서)는 그대로 두는 연산이다. 새 키가 z의 어느 쪽 손자 아래에 들어갔는지에 따라 네 경우가 있다.</p>
+    <ul>
+      <li><b>LL</b>(왼쪽 자식의 왼쪽): z에서 오른쪽 회전 한 번.</li>
+      <li><b>RR</b>(오른쪽 자식의 오른쪽): z에서 왼쪽 회전 한 번.</li>
+      <li><b>LR</b>(왼쪽 자식의 오른쪽): 왼쪽 자식에서 왼쪽 회전으로 LL 모양을 만든 뒤 z에서 오른쪽 회전.</li>
+      <li><b>RL</b>(오른쪽 자식의 왼쪽): 오른쪽 자식에서 오른쪽 회전 뒤 z에서 왼쪽 회전.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:560px" role="img" aria-label="LL 경우의 오른쪽 회전: 노드 y와 x, 서브트리 A, B, C가 회전 전후에 어떻게 다시 연결되는지 보인 그림">
+<text x="190" y="24" class="t-dim" text-anchor="middle">회전 전: y가 위</text><text x="610" y="24" class="t-dim" text-anchor="middle">회전 후: x가 위</text><path d="M206 68L236 128" class="s-line"/><path d="M174 68L136 108" class="s-line"/><path d="M124 140L96 178" class="s-line"/><path d="M148 140L176 178" class="s-line"/><circle cx="190" cy="54" r="20" class="f-acc-soft"/><text x="190" y="59" class="t" text-anchor="middle" style="font-weight:700">y</text><circle cx="136" cy="124" r="20" class="f-acc2-soft"/><text x="136" y="129" class="t" text-anchor="middle" style="font-weight:700">x</text><path d="M96 178L70 230H122Z" class="f-surface"/><text x="96" y="216" class="t" text-anchor="middle">A</text><path d="M176 178L150 230H202Z" class="f-surface"/><text x="176" y="216" class="t" text-anchor="middle">B</text><path d="M236 128L210 180H262Z" class="f-surface"/><text x="236" y="166" class="t" text-anchor="middle">C</text><path d="M330 120H450" class="s-line"/><path d="M450 120l-10 -6v12z" class="s-line" style="fill:var(--text-dim)"/><text x="390" y="108" class="t" text-anchor="middle">오른쪽 회전</text><text x="390" y="142" class="t-dim" text-anchor="middle">← 왼쪽 회전</text><path d="M594 68L556 108" class="s-line"/><path d="M626 68L664 108" class="s-line"/><path d="M652 140L624 178" class="s-line"/><path d="M676 140L704 178" class="s-line"/><circle cx="610" cy="54" r="20" class="f-acc2-soft"/><text x="610" y="59" class="t" text-anchor="middle" style="font-weight:700">x</text><path d="M556 108L530 160H582Z" class="f-surface"/><text x="556" y="146" class="t" text-anchor="middle">A</text><circle cx="664" cy="124" r="20" class="f-acc-soft"/><text x="664" y="129" class="t" text-anchor="middle" style="font-weight:700">y</text><path d="M624 178L598 230H650Z" class="f-surface"/><text x="624" y="216" class="t" text-anchor="middle">B</text><path d="M704 178L678 230H730Z" class="f-surface"/><text x="704" y="216" class="t" text-anchor="middle">C</text><text x="400" y="250" class="t-dim" text-anchor="middle">중위 순서는 양쪽 모두 A &lt; x &lt; B &lt; y &lt; C</text>
+      </svg></div>
+      <figcaption><b>그림 11-3.</b> 오른쪽 회전. y의 왼쪽 자식 x가 올라가고 y는 x의 오른쪽 자식이 된다. x와 y 사이의 키를 가진 서브트리 B는 x의 오른쪽에서 y의 왼쪽으로 옮겨 간다. 중위 순서 A, x, B, y, C는 그대로다. 포인터 세 개만 바꾸므로 O(1)이다. 왼쪽 회전은 이것을 거울에 비춘 것이다.</figcaption>
+    </figure>
+    <p>삽입 뒤 회전은 많아야 한 번(이중 회전은 한 번으로 센다)이면 충분하다. 회전한 서브트리의 높이가 삽입 전과 같아지기 때문에 그 위는 고칠 것이 없다. 아래 시뮬레이터의 첫 예제 10, 20, 30, 25, 28, 27, 5, 4, 3에는 네 경우가 모두 나온다. 같은 키를 보통의 이진 탐색 트리에 넣으면 높이가 5, AVL은 3이다. 정렬된 1~1,000을 넣으면 이진 탐색 트리는 높이 999, AVL은 9다.</p>
+
+    <div class="sim" id="sim-avl">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>AVL 삽입과 LL·LR·RR·RL 회전</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-avl"></canvas></div>
+        <pre class="codebox trace" id="avl-code"><span class="ln">BST처럼 잎 자리에 넣는다</span><span class="ln">넣은 자리에서 루트 쪽으로 올라가며:</span><span class="ln">  높이를 고친다</span><span class="ln">  bf ← 높이(왼쪽) − 높이(오른쪽)</span><span class="ln">  bf = +2, LL: 오른쪽 회전</span><span class="ln">  bf = +2, LR: 왼쪽 회전 → 오른쪽 회전</span><span class="ln">  bf = −2, RR: 왼쪽 회전</span><span class="ln">  bf = −2, RL: 오른쪽 회전 → 왼쪽 회전</span></pre>
+      </div>
+      <div class="vars" id="avl-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 보는 노드</span><span><i class="dot" style="background:var(--bad)"></i>균형 인수 ±2</span><span>노드 옆 작은 수: 균형 인수</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>넣을 키 순서(최대 25개)</span><input type="text" id="avl-in" value="10 20 30 25 28 27 5 4 3" spellcheck="false"></label>
+        <div class="btn-row"><button class="btn" id="avl-ex">네 경우 예제</button><button class="btn" id="avl-sorted">정렬된 1~15</button></div>
+        <div class="stepper" id="avl-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">AVL 높이 / 같은 순서의 BST 높이</span><span class="v" id="avl-o1">—</span></div>
+        <div class="stat"><span class="k">회전(지금까지)</span><span class="v" id="avl-o2" style="font-size:15px">—</span></div>
+        <div class="stat"><span class="k">방금 일어난 일</span><span class="v" id="avl-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 예제를 한 단계씩 넘기며 RR(30), LR(28), RL(27), LL(5), LL(3)이 나오는 순간 균형 인수가 ±2가 되는 노드를 확인한다. ② ‘정렬된 1~15’에서는 매번 RR 회전이 일어나 결국 꽉 찬 트리(높이 3)가 된다. 같은 순서의 보통 BST는 높이 14다. 키를 직접 입력해도 된다. 같은 키는 한 번만 넣는다.</div>
+    </div>
+  </section>
+
+  <section id="rb">
+    <h2>레드-블랙 트리: 덜 엄격하게, 덜 고치게</h2>
+    <p>AVL 트리는 엄격하게 균형을 잡는 만큼 삽입과 삭제 때 위로 올라가며 균형 인수를 계속 확인해야 한다. 실무 라이브러리에서 더 흔히 쓰는 것은 규칙이 조금 느슨한 <span class="term">레드-블랙 트리</span><span class="en">(red-black tree)</span>다. 바이어<span class="en">(Rudolf Bayer)</span>가 1972년에 대칭 이진 B-트리라는 이름으로 제안한 구조를 귀바스<span class="en">(Leonidas Guibas)</span>와 세지윅<span class="en">(Robert Sedgewick)</span>이 1978년에 빨강·검정으로 다시 정리했다. 자바의 <code>TreeMap</code>이 레드-블랙 트리로 구현되어 있다고 문서에 적혀 있다. 노드마다 빨강이나 검정 색을 칠하고 다음을 지킨다(빈 자리는 검정으로 본다).</p>
+    <ol>
+      <li>루트는 검정이다.</li>
+      <li>빨강 노드의 자식은 모두 검정이다(빨강이 연달아 나오지 않는다).</li>
+      <li>어떤 노드에서든 그 아래의 빈 자리까지 가는 모든 경로에 검정 노드의 수가 같다. 이 수를 그 노드의 <span class="term">검정 높이</span><span class="en">(black height)</span>라고 한다.</li>
+    </ol>
+    <p><b>높이 보장.</b> 규칙 3에 따라 루트의 검정 높이가 b이면, 검정 노드만 세었을 때 트리는 깊이 b까지 꽉 차 있으므로 노드가 적어도 2<sup>b</sup> − 1개다. 규칙 2에 따라 어떤 경로에서도 빨강은 검정보다 많을 수 없으므로 높이(경로의 노드 수)는 2b 이하다. 둘을 합치면 다음을 얻는다.</p>
+    <div class="formula">\[ n \;\ge\; 2^{b} - 1 \;\ge\; 2^{h/2} - 1 \quad\Longrightarrow\quad h \;\le\; 2\log_2(n+1) \]<div class="where">h는 루트에서 가장 먼 빈 자리까지의 노드 수, b는 루트의 검정 높이다. 간선 수로 센 높이는 이보다 1 작으므로 역시 이 상한 안에 든다.</div></div>
+    <p>삽입은 새 노드를 <b>빨강</b>으로 넣는 데서 시작한다. 빨강을 넣으면 규칙 3은 깨지지 않는다. 깨질 수 있는 것은 부모도 빨강일 때의 규칙 2뿐이다. 그때 부모의 형제(삼촌)를 본다.</p>
+    <ul>
+      <li><b>삼촌이 빨강</b>: 부모와 삼촌을 검정, 조부모를 빨강으로 바꾼다. 검정 높이는 그대로다. 대신 조부모에서 같은 문제가 생길 수 있으니 두 층 위에서 다시 확인한다.</li>
+      <li><b>삼촌이 검정이고 새 노드가 안쪽 손자</b>: 부모에서 회전해 바깥쪽 모양으로 바꾼다.</li>
+      <li><b>삼촌이 검정이고 바깥쪽 손자</b>: 조부모에서 회전하고, 올라온 부모를 검정, 내려간 조부모를 빨강으로 바꾼다. 여기서 끝난다.</li>
+    </ul>
+    <p>마지막으로 루트를 검정으로 칠한다. 색 바꾸기는 위로 여러 번 번질 수 있지만, 회전은 삽입 한 번에 많아야 두 번이다. 규칙이 느슨한 만큼 높이는 AVL보다 높을 수 있다. 정렬된 1~1,000을 넣으면 레드-블랙 트리의 높이는 16, AVL은 9다. 무작위 순서 1,000개(시드 1)에서는 둘 다 11, 보통의 이진 탐색 트리는 22다. 삭제는 경우가 더 많아 이 책에서는 다루지 않는다.</p>
+
+    <div class="sim" id="sim-rb">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>레드-블랙 트리 삽입: 색 바꾸기와 회전</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-rb"></canvas></div>
+        <pre class="codebox trace" id="rb-code"><span class="ln">BST처럼 넣고 새 노드 z를 빨강으로</span><span class="ln">while z의 부모가 빨강:</span><span class="ln">  삼촌이 빨강: 부모·삼촌 검정, 조부모 빨강; z ← 조부모</span><span class="ln">  삼촌이 검정, z가 안쪽: 부모에서 회전</span><span class="ln">  삼촌이 검정, 바깥쪽: 조부모에서 회전, 색 맞바꿈; 끝</span><span class="ln">루트를 검정으로</span></pre>
+      </div>
+      <div class="vars" id="rb-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--red)"></i>빨강 노드</span><span><i class="dot" style="background:var(--text)"></i>검정 노드</span><span><i class="dot" style="background:var(--accent)"></i>테두리: 지금 보는 노드</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>넣을 키 순서(최대 31개)</span><input type="text" id="rb-in" value="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" spellcheck="false"></label>
+        <div class="btn-row"><button class="btn" id="rb-sorted">정렬된 1~20</button><button class="btn" id="rb-rand">무작위 20개</button></div>
+        <div class="stepper" id="rb-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">높이 / 상한 2 log₂(n + 1)</span><span class="v" id="rb-o1">—</span></div>
+        <div class="stat"><span class="k">회전 · 색 바꾸기</span><span class="v" id="rb-o2">—</span></div>
+        <div class="stat"><span class="k">세 규칙 검사</span><span class="v" id="rb-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 정렬된 1~20을 넣으면 오른쪽으로만 자라려는 트리를 회전과 색 바꾸기가 계속 되돌린다. 끝까지 회전 14번, 색 바꾸기 12번이 일어나고 높이는 5로, 상한 2 log₂ 21 ≈ 8.8 안에 든다. ② 단계마다 ‘세 규칙 검사’를 보자. 삽입 도중(빨강이 연달아 있는 순간)에는 깨져 있다가 한 번의 삽입이 끝나면 다시 성립한다. 높이는 간선 수로 센다.</div>
+    </div>
+  </section>
+
+  <section id="btree">
+    <h2>B-트리: 디스크 한 번에 많이 읽기</h2>
+    <p>골목지도의 사용자 3,000,000명을 사용자 번호로 찾는 색인을 디스크에 둔다고 하자. 디스크(SSD라도)는 바이트 하나를 읽든 수 KB짜리 블록 하나를 읽든 걸리는 시간이 비슷하고, 블록 하나를 읽는 시간이 메모리에서 비교 수천 번을 하는 시간보다 길다. 그러면 비용의 단위는 비교가 아니라 <b>읽은 블록 수</b>다. 균형 이진 트리에서는 노드 하나가 블록 하나라고 보면, 3,000,000개를 담는 이진 트리는 아무리 잘 균형을 잡아도 22층(2<sup>22</sup> − 1 ≥ 3,000,000)이므로 찾기 한 번에 블록을 22번 읽는다.</p>
+    <p>바이어<span class="en">(Rudolf Bayer)</span>와 맥크레이트<span class="en">(Edward McCreight)</span>가 1972년에 발표한 <span class="term">B-트리</span><span class="en">(B-tree)</span>는 노드 하나에 키를 여러 개 담아 트리를 낮춘다. 차수가 m인 B-트리에서는</p>
+    <ul>
+      <li>노드마다 키가 많아야 m − 1개이고, 키 k개인 노드는 자식이 k + 1개다. 키는 노드 안에서 정렬되어 있고, i번째 자식 아래의 키는 i번째 키와 i + 1번째 키 사이에 있다.</li>
+      <li>루트가 아닌 노드는 키가 적어도 ⌈m/2⌉ − 1개다(반 이상 차 있다).</li>
+      <li>모든 잎이 같은 깊이에 있다.</li>
+    </ul>
+    <p>블록 하나에 키 255개와 자식 포인터 256개가 들어간다고 하면(m = 256), 3,000,000개가 <b>3층</b>에 들어간다. 노드를 꽉 채우면 255 + 256 × 255 + 256² × 255 = 256³ − 1 ≈ 1,677만 개까지 담을 수 있고, 반만 채워도 3층을 넘지 않는다. 루트는 보통 메모리에 두므로 실제 디스크 읽기는 더 적다. 노드 안에서는 이분 탐색으로 다음 자식을 고르는데, 그 비교들은 메모리 안에서 일어나 블록 읽기에 비하면 거의 공짜다. 대부분의 관계형 데이터베이스 색인과 파일 시스템이 B-트리의 변형(값은 잎에만 두고 잎끼리 잇는 B+ 트리 등)을 쓰는 이유다.</p>
+    <p><b>삽입과 분할.</b> 키는 항상 잎에 넣는다. 잎의 키가 m개가 되어 넘치면 <span class="term">노드 분할</span><span class="en">(node split)</span>을 한다. 가운데 키를 부모로 올리고, 왼쪽 키들과 오른쪽 키들로 두 노드를 만든다. 부모가 넘치면 부모도 같은 방법으로 나눈다. 루트까지 나뉘면 가운데 키로 새 루트를 만든다. B-트리가 <b>위로</b> 자라는 유일한 순간이고, 그래서 모든 잎의 깊이가 항상 같다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 220" style="min-width:600px" role="img" aria-label="키 1부터 20을 차수 4인 B-트리에 넣은 결과, 노드마다 키가 1~3개이고 잎이 모두 같은 깊이에 있는 그림">
+<g class="s-line"><path d="M210 116L188 160"/><path d="M210 116L232 160"/><path d="M298 116L276 160"/><path d="M298 116L320 160"/><path d="M386 116L364 160"/><path d="M386 116L408 160"/><path d="M525 116L452 160"/><path d="M525 116L496 160"/><path d="M525 116L540 160"/><path d="M525 116L598 160"/><path d="M367.5 46L210 90"/><path d="M367.5 46L298 90"/><path d="M367.5 46L386 90"/><path d="M367.5 46L525 90"/></g><rect x="174" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="188" y="178" class="t" text-anchor="middle">1</text><rect x="218" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="232" y="178" class="t" text-anchor="middle">3</text><rect x="196" y="90" width="28" height="26" rx="5" class="f-surface"/><text x="210" y="108" class="t" text-anchor="middle">2</text><rect x="262" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="276" y="178" class="t" text-anchor="middle">5</text><rect x="306" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="320" y="178" class="t" text-anchor="middle">7</text><rect x="284" y="90" width="28" height="26" rx="5" class="f-surface"/><text x="298" y="108" class="t" text-anchor="middle">6</text><rect x="350" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="364" y="178" class="t" text-anchor="middle">9</text><rect x="394" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="408" y="178" class="t" text-anchor="middle">11</text><rect x="372" y="90" width="28" height="26" rx="5" class="f-surface"/><text x="386" y="108" class="t" text-anchor="middle">10</text><rect x="438" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="452" y="178" class="t" text-anchor="middle">13</text><rect x="482" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="496" y="178" class="t" text-anchor="middle">15</text><rect x="526" y="160" width="28" height="26" rx="5" class="f-surface"/><text x="540" y="178" class="t" text-anchor="middle">17</text><rect x="570" y="160" width="56" height="26" rx="5" class="f-surface"/><text x="584" y="178" class="t" text-anchor="middle">19</text><text x="612" y="178" class="t" text-anchor="middle">20</text><path d="M598 160V186" class="s-line" style="stroke-width:1"/><rect x="483" y="90" width="84" height="26" rx="5" class="f-surface"/><text x="497" y="108" class="t" text-anchor="middle">14</text><text x="525" y="108" class="t" text-anchor="middle">16</text><path d="M511 90V116" class="s-line" style="stroke-width:1"/><text x="553" y="108" class="t" text-anchor="middle">18</text><path d="M539 90V116" class="s-line" style="stroke-width:1"/><rect x="325.5" y="20" width="84" height="26" rx="5" class="f-surface"/><text x="339.5" y="38" class="t" text-anchor="middle">4</text><text x="367.5" y="38" class="t" text-anchor="middle">8</text><path d="M353.5 20V46" class="s-line" style="stroke-width:1"/><text x="395.5" y="38" class="t" text-anchor="middle">12</text><path d="M381.5 20V46" class="s-line" style="stroke-width:1"/>
+      </svg></div>
+      <figcaption><b>그림 11-4.</b> 키 1~20을 차례로 차수 4(노드당 키 최대 3개)인 B-트리에 넣은 결과. 분할이 12번 일어나 3층이 됐고, 모든 잎이 깊이 2에 있다. 정렬된 순서로 넣어도 높이가 log 규모로 유지된다.</figcaption>
+    </figure>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">키 3,000,000개를 담는 B-트리(노드당 키 최대 255개)에서 키 하나를 찾으려면 노드를 몇 개 읽어야 할까? 같은 키를 가장 낮은 이진 트리에 담으면 22개다.</p><p class="wi-hint">아래 시뮬레이터의 읽기 수 비교에서 확인하자.</p><div class="opts">
+      <button class="opt">22개</button><button class="opt">11개</button><button class="opt" data-correct>3개</button><button class="opt">1개</button>
+    </div><div class="quiz-exp">노드마다 자식이 많게는 256개, 적어도 128개라서 층이 지날 때마다 담을 수 있는 키가 100배 넘게 는다. 노드를 꽉 채우면 3층에 약 1,677만 개, 반만 채워도 3층 안에 3,000,000개가 들어간다. 1개는 모든 키가 블록 하나에 들어갈 때뿐이고, 11개는 이진 트리의 절반일 뿐 근거가 없다.</div></div>
+
+    <div class="sim" id="sim-btree">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>B-트리 삽입과 노드 분할, 그리고 디스크 읽기 수</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bt"></canvas></div>
+        <pre class="codebox trace" id="bt-code"><span class="ln">키가 들어갈 자식으로 잎까지 내려간다</span><span class="ln">잎에 정렬된 자리로 넣는다</span><span class="ln">노드의 키가 m개(넘침):</span><span class="ln">  가운데 키를 부모로 올리고 둘로 나눈다</span><span class="ln">  루트가 넘쳤으면 새 루트를 만든다(높이 +1)</span></pre>
+      </div>
+      <div class="vars" id="bt-vars"></div>
+      <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>지금 보는 노드</span><span><i class="dot" style="background:var(--c2)"></i>넣은 키</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>차수 m(노드당 키 최대 m − 1개) <output id="bt-m-out"></output></span><input type="range" id="bt-m" min="3" max="7" value="4"></label>
+        <label class="ctrl"><span>넣을 키 순서(최대 40개)</span><input type="text" id="bt-in" value="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" spellcheck="false"></label>
+        <div class="btn-row"><button class="btn" id="bt-sorted">정렬된 1~20</button><button class="btn" id="bt-rand">무작위 30개</button></div>
+        <div class="stepper" id="bt-step"></div>
+      </div>
+      <div class="sim-panel"><div id="bt-cmp">—</div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">레벨 수(= 찾기의 노드 읽기)</span><span class="v" id="bt-o1">—</span></div>
+        <div class="stat"><span class="k">분할 횟수</span><span class="v" id="bt-o2">—</span></div>
+        <div class="stat"><span class="k">방금 일어난 일</span><span class="v" id="bt-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 차수 3(키 최대 2개, 2-3 트리)과 7을 비교한다. 차수가 클수록 분할이 드물고 트리가 낮다. ② 루트가 나뉘는 순간에만 레벨이 1 는다. ③ 아래 표는 사용자 수 3,000,000을 담을 때 필요한 레벨 수를 공식으로 계산한다. 키를 직접 입력해도 된다(1~999).</div>
+    </div>
+  </section>
+
+  <section id="order">
+    <h2>순서를 아는 트리로 할 수 있는 일</h2>
+    <p>탐색 트리가 해시 테이블보다 나은 점은 <b>순서</b>다. 몇 가지는 거의 공짜로 따라온다.</p>
+    <ul>
+      <li><b>최솟값·최댓값, 다음 키·이전 키</b>: 왼쪽(오른쪽) 끝까지 내려가거나 후속자를 찾으면 되므로 O(h)다.</li>
+      <li><span class="term">구간 질의</span><span class="en">(range query)</span>: “2.0 km 이상 3.5 km 이하”처럼 범위 [lo, hi]의 키를 모두 꺼낸다. 중위 순회를 하되 lo보다 작은 쪽 서브트리와 hi보다 큰 쪽 서브트리에는 들어가지 않는다. 답이 k개면 O(h + k)다.</li>
+      <li><span class="term">순서 통계</span><span class="en">(order statistic)</span>: “k번째로 작은 키”나 “이 키는 몇 번째인가”. 노드마다 서브트리의 크기를 함께 저장하면(삽입·삭제·회전 때 함께 고친다) 루트에서 왼쪽 서브트리 크기와 k를 비교하며 내려가 O(h)에 답한다.</li>
+    </ul>
+    <p>마지막으로 해시 테이블과 탐색 트리 중 무엇을 고를지 정리하자.</p>
+    <ol class="steps-box">
+      <li><b>키 하나로 찾기·넣기·지우기만 하나?</b> 해시 테이블(<a href="hash.html">9장</a>)이 평균 O(1)로 보통 더 빠르다.</li>
+      <li><b>정렬된 순서, 범위, 최솟값·최댓값, k번째가 필요한가?</b> 균형 탐색 트리(자바 <code>TreeMap</code>, C++ <code>std::map</code> 등)를 쓴다. 해시 테이블로는 매번 전체를 정렬해야 한다.</li>
+      <li><b>최악의 경우를 보장해야 하나?</b> 해시 테이블의 최악은 O(n)이고 공격 입력이 있을 수 있다. 균형 트리는 최악도 O(log n)이다.</li>
+      <li><b>데이터가 디스크에 있거나 메모리 계층을 의식해야 하나?</b> 노드에 키를 많이 담는 B-트리 계열을 쓴다.</li>
+      <li><b>최솟값만 반복해서 꺼내나?</b> 그것은 우선순위 큐의 일이다. 힙(<a href="heap.html">10장</a>)이 더 단순하고 빠르다.</li>
+      <li><b>직접 구현한 균형 없는 BST</b>는 입력이 정말 무작위일 때만 쓴다. 정렬된 입력 하나로 연결 리스트가 된다.</li>
+    </ol>
+    <p>문자열 키를 접두사 단위로 나눠 담는 트라이는 <a href="string.html">21장</a>에서 다룬다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>트리의 깊이는 루트에서 내려온 간선 수, 높이는 아래 잎까지 가장 긴 간선 수다. 탐색 트리 연산의 비용은 높이 h에 비례한다.</li>
+    <li>이진 탐색 트리는 모든 노드에서 “왼쪽 서브트리 &lt; 노드 &lt; 오른쪽 서브트리”를 지킨다. 탐색·삽입은 루트에서 비교하며 내려가고, 새 노드는 항상 잎이 된다.</li>
+    <li>자식이 둘인 노드를 지울 때는 후속자(오른쪽 서브트리의 가장 왼쪽)의 키로 바꾸고 후속자를 지운다. 후속자는 왼쪽 자식이 없어 간단히 지워진다.</li>
+    <li>전위·중위·후위 순회는 같은 경로에서 출력 시점만 다르고, 중위 순회는 BST의 키를 오름차순으로 낸다. 레벨 순회는 큐를 쓴다. 모두 Θ(n)이다.</li>
+    <li>정렬된 순서로 넣으면 BST는 높이 n − 1의 사슬이 된다. 무작위 순서면 평균 깊이가 약 2 ln n ≈ 1.39 log₂ n이지만, 실제 입력은 무작위가 아닌 경우가 많다.</li>
+    <li>AVL 트리는 모든 노드의 균형 인수를 −1~+1로 지키고, 깨지면 LL·RR·LR·RL 회전으로 고친다. 높이는 약 1.44 log₂ n 이하다.</li>
+    <li>레드-블랙 트리는 빨강이 연달아 오지 않고 모든 경로의 검정 수가 같다는 규칙으로 h ≤ 2 log₂(n + 1)을 보장하며, 삽입 때 회전이 많아야 두 번이다.</li>
+    <li>B-트리는 노드에 키를 많이 담아 높이를 log<sub>m</sub> n으로 낮추고, 넘친 노드를 나눠 위로 자란다. 디스크 읽기 수가 곧 높이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>빈 이진 탐색 트리에 8, 3, 10, 1, 6, 14, 4, 7, 13을 차례로 넣었다. 전위 순회의 출력은?</p><div class="opts">
+      <button class="opt">1 3 4 6 7 8 10 13 14</button><button class="opt" data-correct>8 3 1 6 4 7 10 14 13</button><button class="opt">1 4 7 6 3 13 14 10 8</button><button class="opt">8 3 10 1 6 14 4 7 13</button>
+    </div><div class="quiz-exp">전위 순회는 나 → 왼쪽 → 오른쪽이다. 첫 번째 보기는 중위 순회(오름차순), 세 번째는 후위 순회, 네 번째는 레벨 순회다. 이 트리에서는 레벨 순회가 우연히 넣은 순서와 같다.</div></div>
+    <div class="quiz-q"><p>같은 트리(8, 3, 10, 1, 6, 14, 4, 7, 13)에서 3을 지우면 3의 자리에 오는 키는?</p><div class="opts">
+      <button class="opt">1</button><button class="opt">6</button><button class="opt" data-correct>4</button><button class="opt">7</button>
+    </div><div class="quiz-exp">3은 자식이 둘(1과 6)이므로 후속자, 즉 오른쪽 서브트리(6 아래)에서 가장 작은 키를 쓴다. 6에서 왼쪽으로 끝까지 가면 4다. 6을 그대로 올리면 6의 왼쪽 자리에 1과 4를 함께 둘 수 없어 다시 엮어야 한다. 1은 왼쪽 서브트리의 최댓값(선행자)이라 이것으로 바꿔도 이진 탐색 트리는 맞지만, 이 책의 규칙은 후속자다. 7은 6의 오른쪽 자식일 뿐이다.</div></div>
+    <div class="quiz-q"><p>로그 수집 서버가 시각 순으로 들어오는 이벤트를 균형을 잡지 않는 이진 탐색 트리에 시각을 키로 넣는다. 하루 100만 건이 쌓이면 무슨 일이 생길까?</p><div class="opts">
+      <button class="opt">무작위 삽입과 같으므로 높이가 약 40이다</button><button class="opt">해시 충돌이 늘어 느려진다</button><button class="opt">높이가 log₂ 100만 ≈ 20으로 유지된다</button><button class="opt" data-correct>키가 계속 커지므로 오른쪽 사슬이 되어 높이가 100만 가까이 된다</button>
+    </div><div class="quiz-exp">시각은 정렬된 순서로 들어오므로 새 키는 항상 가장 오른쪽 잎의 오른쪽에 붙는다. 사슬의 높이는 n − 1이고, 한 번 넣을 때마다 그 길을 끝까지 내려가므로 전체 Θ(n²)이다. 무작위 순서라는 가정이 깨진 전형적인 예다. 해시는 상관없다.</div></div>
+    <div class="quiz-q"><p>AVL 트리에 30, 10, 20을 차례로 넣었다. 어떤 회전이 일어나고 루트는 무엇이 될까?</p><div class="opts">
+      <button class="opt" data-correct>LR: 10에서 왼쪽 회전 뒤 30에서 오른쪽 회전, 루트 20</button><button class="opt">LL: 30에서 오른쪽 회전, 루트 10</button><button class="opt">RL: 10에서 오른쪽 회전 뒤 왼쪽 회전, 루트 20</button><button class="opt">회전 없음, 루트 30</button>
+    </div><div class="quiz-exp">20은 30의 왼쪽 자식 10의 오른쪽에 들어가 30의 균형 인수가 +2가 된다. 왼쪽 자식의 오른쪽이므로 LR 경우다. 10에서 왼쪽 회전으로 30-20-10의 LL 모양을 만든 뒤 30에서 오른쪽 회전하면 20이 루트가 되고 10과 30이 양쪽 자식이 된다. LL 회전만 하면 10이 루트가 되며 20이 30의 왼쪽에 남아 여전히 기울어 있다.</div></div>
+    <div class="quiz-q"><p>레드-블랙 트리의 높이가 2 log₂(n + 1) 이하인 이유를 가장 정확히 말한 것은?</p><div class="opts">
+      <button class="opt">모든 노드의 균형 인수가 −1~+1이기 때문</button><button class="opt" data-correct>모든 경로의 검정 수가 같아 검정만 보면 꽉 찬 트리이고, 빨강은 연달아 올 수 없어 경로 길이가 검정 수의 2배를 넘지 않기 때문</button><button class="opt">삽입할 때마다 트리 전체를 다시 칠하기 때문</button><button class="opt">빨강 노드가 전체의 절반을 넘지 않기 때문</button>
+    </div><div class="quiz-exp">검정 높이 b인 트리는 노드가 적어도 2<sup>b</sup> − 1개이고, 경로마다 빨강 ≤ 검정이라 높이 ≤ 2b다. 균형 인수 규칙은 AVL의 것이고, 레드-블랙 트리는 형제 서브트리의 높이가 두 배까지 차이 날 수 있다. 다시 칠하기는 삽입 경로 위쪽에서만 일어난다. 빨강의 비율 자체에는 그런 제한이 없다.</div></div>
+    <div class="quiz-q"><p>차수 4(노드당 키 최대 3개)인 B-트리의 잎 [10 20 30]에 25를 넣는다. 이 잎이 루트라면 결과는?</p><div class="opts">
+      <button class="opt">루트 [10 20 25 30] 하나</button><button class="opt">루트 [25], 자식 [10 20]과 [30]</button><button class="opt">루트 [20 25], 자식 [10]과 [30]</button><button class="opt" data-correct>루트 [20], 자식 [10]과 [25 30]</button>
+    </div><div class="quiz-exp">25를 넣으면 [10 20 25 30]으로 키가 4개가 되어 넘친다. 가운데 키(이 책의 구현은 두 번째 키 20)를 올려 새 루트 [20]을 만들고, 왼쪽 [10]과 오른쪽 [25 30]으로 나눈다. 키 4개는 허용되지 않는다. 두 번째 보기는 가운데가 아닌 키를 올렸고, 세 번째는 키를 두 개 올렸다.</div></div>
+    <div class="quiz-q"><p>다음 중 해시 테이블보다 균형 탐색 트리가 확실히 알맞은 일은?</p><div class="opts">
+      <button class="opt">사용자 번호로 프로필을 한 건씩 찾는다</button><button class="opt">방문한 URL을 이미 봤는지 확인한다</button><button class="opt" data-correct>배달 거리가 2.0~3.5 km인 주문을 거리 순으로 모두 꺼낸다</button><button class="opt">단어마다 등장 횟수를 센다</button>
+    </div><div class="quiz-exp">범위 질의와 정렬된 출력은 키의 순서를 알아야 하므로 탐색 트리가 O(log n + k)에 해낸다. 해시 테이블은 순서를 모르므로 전체를 훑고 정렬해야 한다. 나머지 세 일은 키 하나로 찾고 갱신하는 일이라 해시 테이블이 평균 O(1)로 더 알맞다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  function treeClone(t) {
+    return t ? Object.assign({}, t, { l: treeClone(t.l), r: treeClone(t.r) }) : null;
+  }
+  function treeHeight(t) {
+    return t ? 1 + Math.max(treeHeight(t.l), treeHeight(t.r)) : -1;
+  }
+  function treeKeys(t, out = []) {
+    if (t) { treeKeys(t.l, out); out.push(t.k); treeKeys(t.r, out); }
+    return out;
+  }
+  function treeMaxId(t) {
+    return t ? Math.max(t.id, treeMaxId(t.l), treeMaxId(t.r)) : -1;
+  }
+  // keys를 차례로 넣은 이진 탐색 트리(같은 키는 무시). 노드 {id, k, l, r}
+  function bstFrom(keys) {
+    let root = null, id = 0;
+    keys.forEach((k) => {
+      const nd = { id: id, k, l: null, r: null };
+      if (!root) { root = nd; id++; return; }
+      let cur = root;
+      for (;;) {
+        if (k === cur.k) return;
+        const s = k < cur.k ? "l" : "r";
+        if (!cur[s]) { cur[s] = nd; id++; return; }
+        cur = cur[s];
+      }
+    });
+    return root;
+  }
+  // 탐색·삽입·삭제를 한 번 실행하며 단계마다 트리 사본을 남긴다. 반환 {steps:[{t, line, cur, path, msg, hi, cmp}], tree, found}
+  function bstTrace(root0, op, key) {
+    let root = treeClone(root0), cmp = 0;
+    const steps = [], path = [];
+    const snap = (line, cur, msg, hi) => steps.push({ t: treeClone(root), line, cur, path: path.slice(), msg, hi: hi || {}, cmp });
+    const link = (par, side, child) => { if (!par) root = child; else par[side] = child; };
+    let par = null, side = null, cur = root;
+    snap(0, cur ? cur.id : null, cur ? "루트에서 시작한다" : "트리가 비어 있다");
+    while (cur && cur.k !== key) {
+      cmp++;
+      const go = key < cur.k ? "l" : "r";
+      const ln = op === "delete" ? 0 : go === "l" ? 3 : 4;
+      snap(ln, cur.id, `${key} ${go === "l" ? "<" : ">"} ${cur.k} → ${go === "l" ? "왼쪽" : "오른쪽"}으로`);
+      path.push(cur.id); par = cur; side = go; cur = cur[go];
+    }
+    if (cur) cmp++;
+    if (op === "search") {
+      if (cur) snap(2, cur.id, `${key} = ${cur.k}: 찾았다(비교 ${cmp}번)`);
+      else snap(5, null, `빈 자리에 닿았다: ${key}는 없다(비교 ${cmp}번)`);
+      return { steps, tree: root, found: !!cur };
+    }
+    if (op === "insert") {
+      if (cur) { snap(2, cur.id, `${key}는 이미 있다. 넣지 않는다`); return { steps, tree: root, found: true }; }
+      const nd = { id: treeMaxId(root) + 1, k: key, l: null, r: null };
+      link(par, side, nd);
+      snap(6, nd.id, par ? `${par.k}의 ${side === "l" ? "왼쪽" : "오른쪽"} 자식으로 ${key}를 달았다` : `빈 트리라 ${key}가 루트가 된다`, { [nd.id]: "new" });
+      return { steps, tree: root, found: false };
+    }
+    if (!cur) { snap(0, null, `${key}는 트리에 없다. 지울 것이 없다`); return { steps, tree: root, found: false }; }
+    if (!cur.l && !cur.r) {
+      snap(1, cur.id, `${key}는 자식이 없다`, { [cur.id]: "del" });
+      link(par, side, null); snap(1, null, `${key}를 떼어 냈다`);
+    } else if (!cur.l || !cur.r) {
+      const ch = cur.l || cur.r;
+      snap(2, cur.id, `${key}는 자식이 하나(${ch.k})다`, { [cur.id]: "del", [ch.id]: "succ" });
+      link(par, side, ch); snap(2, ch.id, `${ch.k}가 ${key}의 자리로 올라왔다`, { [ch.id]: "succ" });
+    } else {
+      snap(3, cur.id, `${key}는 자식이 둘이다. 후속자를 찾는다`, { [cur.id]: "del" });
+      let sp = cur, s = cur.r;
+      snap(4, s.id, `오른쪽 자식 ${s.k}로 내려간다`, { [cur.id]: "del", [s.id]: "succ" });
+      while (s.l) { sp = s; s = s.l; snap(4, s.id, `왼쪽으로: ${s.k}`, { [cur.id]: "del", [s.id]: "succ" }); }
+      const old = cur.k; cur.k = s.k;
+      snap(5, cur.id, `후속자 ${s.k}를 ${old}의 자리에 복사했다`, { [cur.id]: "succ", [s.id]: "del" });
+      if (sp === cur) sp.r = s.r; else sp.l = s.r;
+      snap(6, cur.id, s.r ? `원래 ${s.k} 노드를 떼고 그 오른쪽 자식 ${s.r.k}를 올렸다` : `원래 ${s.k} 노드(잎)를 떼어 냈다`, { [cur.id]: "succ" });
+    }
+    return { steps, tree: root, found: true };
+  }
+  // 새 키가 들어갈 빈 자리: {pid, side, path:[키]} (이미 있으면 null). 빈 트리면 pid = -1
+  function insertSlot(root, key) {
+    const path = []; let cur = root, pid = -1, side = null;
+    while (cur) {
+      if (cur.k === key) return null;
+      path.push(cur.k); pid = cur.id; side = key < cur.k ? "l" : "r"; cur = cur[side];
+    }
+    return { pid, side, path };
+  }
+  // 직접 해보기 판정: 독자가 고른 빈 자리(부모 id, 방향)가 맞는가. 틀리면 처음 어긋난 노드를 들어 설명한다
+  function slotVerdict(root, key, pid, side) {
+    const ans = insertSlot(root, key);
+    if (!ans) return { ok: false, msg: `${key}는 이미 트리에 있다` };
+    if (ans.pid === pid && ans.side === side) return { ok: true, msg: `맞다. ${ans.path.join(" → ")}를 지나 ${ans.path[ans.path.length - 1]}의 ${side === "l" ? "왼쪽" : "오른쪽"}에 들어간다` };
+    // 고른 자리까지 가는 길(루트에서 부모까지)
+    const way = []; let cur = root;
+    const find = (v) => { if (!v) return false; way.push(v); if (v.id === pid) return true; if (find(v.l) || find(v.r)) return true; way.pop(); return false; };
+    find(cur);
+    for (let i = 0; i < way.length; i++) {
+      const v = way[i], want = key < v.k ? "l" : "r", went = i + 1 < way.length ? (way[i + 1] === v.l ? "l" : "r") : side;
+      if (want !== went) return { ok: false, msg: `${key} ${want === "l" ? "<" : ">"} ${v.k}이므로 ${v.k}에서 ${want === "l" ? "왼쪽" : "오른쪽"}으로 가야 한다` };
+    }
+    return { ok: false, msg: "그 자리는 키가 지나가는 길이 아니다" };
+  }
+  // 자식이 둘인 노드를 지울 때 그 자리로 올라오는 노드(후속자: 오른쪽 서브트리의 가장 왼쪽)
+  function successorOf(node) {
+    let s = node.r;
+    while (s && s.l) s = s.l;
+    return s;
+  }
+  // 순회를 한 번 실행하며 단계를 기록한다. kind: pre | in | post | level. 반환 {steps:[{line, cur, stack, out}], out}
+  function travTrace(root, kind) {
+    const steps = [], out = [], stack = [];
+    const snap = (line, cur) => steps.push({ line, cur, stack: stack.slice(), out: out.slice() });
+    if (!root) return { steps, out };
+    if (kind === "level") {
+      const q = [root];
+      snap(0, root.id);
+      while (q.length) {
+        const v = q.shift();
+        snap(2, v.id); out.push(v.k); snap(3, v.id);
+        if (v.l) q.push(v.l);
+        if (v.r) q.push(v.r);
+        stack.length = 0; q.forEach((x) => stack.push(x.k));
+        snap(4, v.id);
+      }
+      return { steps, out };
+    }
+    const L = { pre: { o: 2, l: 3, r: 4 }, in: { l: 2, o: 3, r: 4 }, post: { l: 2, r: 3, o: 4 } }[kind];
+    const go = (v) => {
+      stack.push(v.k); snap(1, v.id);
+      const order = kind === "pre" ? ["o", "l", "r"] : kind === "in" ? ["l", "o", "r"] : ["l", "r", "o"];
+      order.forEach((a) => {
+        if (a === "o") { out.push(v.k); snap(L.o, v.id); }
+        else if (v[a]) { snap(L[a], v.id); go(v[a]); }
+      });
+      stack.pop();
+    };
+    go(root);
+    return { steps, out };
+  }
+  // 키 n개를 넣는 순서. kind: random | sorted | nearly | balanced(가운데부터)
+  function insertOrder(n, kind, seed) {
+    if (kind === "sorted") return AL.range(n, (i) => i + 1);
+    if (kind === "nearly") return AL.makeArray(n, "nearly", seed);
+    if (kind === "balanced") {
+      const out = [], q = [[1, n]];
+      while (q.length) { const [a, b] = q.shift(); if (a > b) continue; const m = (a + b) >> 1; out.push(m); q.push([a, m - 1], [m + 1, b]); }
+      return out;
+    }
+    return AL.makeArray(n, "perm", seed);
+  }
+  // keys를 차례로 넣은 이진 탐색 트리의 높이(간선 수)와 노드의 평균 깊이. 배열로 빠르게 센다(서로 다른 키)
+  function insertHeight(keys) {
+    const n = keys.length, L = new Int32Array(n).fill(-1), R = new Int32Array(n).fill(-1);
+    let h = n ? 0 : -1, sum = 0;
+    for (let i = 1; i < n; i++) {
+      const k = keys[i]; let c = 0, d = 0;
+      for (;;) {
+        d++;
+        if (k < keys[c]) { if (L[c] < 0) { L[c] = i; break; } c = L[c]; }
+        else { if (R[c] < 0) { R[c] = i; break; } c = R[c]; }
+      }
+      if (d > h) h = d;
+      sum += d;
+    }
+    return { h, avg: n ? sum / n : 0 };
+  }
+  // 시드 seed0부터 trials번 무작위 순서로 넣어 본 높이 목록과 평균 깊이의 평균
+  function heightTrials(n, kind, seed0, trials) {
+    const hs = []; let avg = 0;
+    for (let s = 0; s < trials; s++) { const r = insertHeight(insertOrder(n, kind, seed0 + s)); hs.push(r.h); avg += r.avg; }
+    return { hs, avg: trials ? avg / trials : 0 };
+  }
+  // AVL 삽입을 차례로 실행하며 단계를 기록한다. 노드 {id, k, l, r, h(잎 = 1)}. 반환 {steps, root, rots:[{type, at, key}]}
+  function avlTrace(keys, record = true) {
+    let root = null, id = 0;
+    const steps = [], rots = [];
+    const H = (v) => (v ? v.h : 0), fix = (v) => { v.h = 1 + Math.max(H(v.l), H(v.r)); };
+    const rotR = (y) => { const x = y.l; y.l = x.r; x.r = y; fix(y); fix(x); return x; };
+    const rotL = (x) => { const y = x.r; x.r = y.l; y.l = x; fix(x); fix(y); return y; };
+    const snap = (line, cur, msg, key, rot) => { if (record) steps.push({ t: treeClone(root), line, cur, msg, key, rot: rot || null, nrot: rots.length }); };
+    keys.forEach((key) => {
+      const path = []; let cur = root;
+      while (cur && cur.k !== key) { path.push(cur); cur = key < cur.k ? cur.l : cur.r; }
+      if (cur) { snap(0, cur.id, `${key}는 이미 있다`, key); return; }
+      const nd = { id: id++, k: key, l: null, r: null, h: 1 };
+      if (!path.length) root = nd;
+      else { const p = path[path.length - 1]; if (key < p.k) p.l = nd; else p.r = nd; }
+      snap(0, nd.id, `${key}를 잎 자리에 넣었다`, key);
+      for (let i = path.length - 1; i >= 0; i--) {
+        const v = path[i]; fix(v);
+        const bf = H(v.l) - H(v.r);
+        snap(3, v.id, `${v.k}의 균형 인수 = ${H(v.l)} − ${H(v.r)} = ${bf > 0 ? "+" : ""}${bf}`, key);
+        if (bf >= -1 && bf <= 1) continue;
+        const type = bf > 1 ? (key < v.l.k ? "LL" : "LR") : key > v.r.k ? "RR" : "RL";
+        const line = { LL: 4, LR: 5, RR: 6, RL: 7 }[type];
+        snap(line, v.id, `${v.k}에서 균형이 깨졌다: ${type} 경우`, key);
+        if (type === "LR") v.l = rotL(v.l);
+        if (type === "RL") v.r = rotR(v.r);
+        const sub = type[0] === "L" ? rotR(v) : rotL(v);
+        const par = path[i - 1];
+        if (!par) root = sub; else if (par.l === v) par.l = sub; else par.r = sub;
+        rots.push({ type, at: v.k, key });
+        snap(line, sub.id, `${type} 회전: ${sub.k}가 이 서브트리의 새 뿌리가 됐다`, key, type);
+        break;
+      }
+    });
+    return { steps, root, rots };
+  }
+  // 레드-블랙 트리 삽입(CLRS의 세 경우)을 차례로 실행하며 단계를 기록한다. 노드 {id, k, l, r, c: "R"|"B"}
+  function rbTrace(keys, record = true) {
+    let root = null, id = 0, nrot = 0, nrec = 0;
+    const steps = [];
+    const rotL = (x) => { const y = x.r; x.r = y.l; y.l = x; nrot++; return y; };
+    const rotR = (y) => { const x = y.l; y.l = x.r; x.r = y; nrot++; return x; };
+    const snap = (line, cur, msg, key) => { if (record) steps.push({ t: treeClone(root), line, cur, msg, key, nrot, nrec }); };
+    const relink = (gg, old, nw) => { if (!gg) root = nw; else if (gg.l === old) gg.l = nw; else gg.r = nw; };
+    keys.forEach((key) => {
+      const P = []; let cur = root;
+      while (cur && cur.k !== key) { P.push(cur); cur = key < cur.k ? cur.l : cur.r; }
+      if (cur) { snap(0, cur.id, `${key}는 이미 있다`, key); return; }
+      const nd = { id: id++, k: key, l: null, r: null, c: "R" };
+      if (!P.length) root = nd;
+      else { const p = P[P.length - 1]; if (key < p.k) p.l = nd; else p.r = nd; }
+      P.push(nd);
+      snap(0, nd.id, `${key}를 빨강으로 넣었다`, key);
+      let i = P.length - 1;
+      while (i >= 2 && P[i - 1].c === "R") {
+        const z = P[i], p = P[i - 1], g = P[i - 2], pl = g.l === p, u = pl ? g.r : g.l;
+        snap(1, z.id, `${z.k}와 부모 ${p.k}가 모두 빨강이다`, key);
+        if (u && u.c === "R") {
+          p.c = "B"; u.c = "B"; g.c = "R"; nrec++;
+          snap(2, g.id, `삼촌 ${u.k}가 빨강: ${p.k}·${u.k}를 검정, ${g.k}를 빨강으로`, key);
+          i -= 2; continue;
+        }
+        let top = p;
+        if (pl && p.r === z) { g.l = rotL(p); top = z; snap(3, z.id, `${z.k}가 안쪽 손자: ${p.k}에서 왼쪽 회전`, key); }
+        else if (!pl && p.l === z) { g.r = rotR(p); top = z; snap(3, z.id, `${z.k}가 안쪽 손자: ${p.k}에서 오른쪽 회전`, key); }
+        const nt = pl ? rotR(g) : rotL(g);
+        relink(P[i - 3], g, nt);
+        nt.c = "B"; g.c = "R";
+        snap(4, top.id, `${g.k}에서 ${pl ? "오른쪽" : "왼쪽"} 회전, ${top.k}를 검정·${g.k}를 빨강으로`, key);
+        break;
+      }
+      if (root.c === "R") { root.c = "B"; snap(5, root.id, `루트 ${root.k}를 검정으로 칠했다`, key); }
+    });
+    return { steps, root, nrot, nrec };
+  }
+  // 레드-블랙 규칙 검사: 루트 검정, 빨강의 자식은 검정, 모든 경로의 검정 수가 같음. 반환 {ok, bh(검정 높이, 빈 자리 제외)}
+  function rbCheck(root) {
+    let ok = !root || root.c === "B";
+    const go = (v) => {
+      if (!v) return 0;
+      if (v.c === "R" && ((v.l && v.l.c === "R") || (v.r && v.r.c === "R"))) ok = false;
+      const a = go(v.l), b = go(v.r);
+      if (a !== b) ok = false;
+      return a + (v.c === "B" ? 1 : 0);
+    };
+    const bh = go(root);
+    return { ok, bh };
+  }
+  // B-트리(차수 m: 노드당 키 최대 m − 1개) 삽입을 차례로 실행하며 단계를 기록한다. 노드 {id, keys, kids}
+  function btTrace(keys, m, record = true) {
+    let root = { id: 0, keys: [], kids: [] }, id = 1, splits = 0;
+    const steps = [];
+    const clone = (v) => ({ id: v.id, keys: v.keys.slice(), kids: v.kids.map(clone) });
+    const snap = (line, cur, msg, key) => { if (record) steps.push({ t: clone(root), line, cur, msg, key, splits }); };
+    keys.forEach((key) => {
+      const path = []; let v = root, dup = false;
+      for (;;) {
+        if (v.keys.includes(key)) { dup = true; break; }
+        path.push(v);
+        if (!v.kids.length) break;
+        snap(0, v.id, `[${v.keys.join(" ")}]에서 ${key}가 들어갈 자식으로 내려간다`, key);
+        let i = 0; while (i < v.keys.length && key > v.keys[i]) i++;
+        v = v.kids[i];
+      }
+      if (dup) { snap(0, v.id, `${key}는 이미 있다`, key); return; }
+      const leaf = path[path.length - 1];
+      let i = 0; while (i < leaf.keys.length && key > leaf.keys[i]) i++;
+      leaf.keys.splice(i, 0, key);
+      snap(1, leaf.id, `잎에 ${key}를 넣었다: [${leaf.keys.join(" ")}]`, key);
+      for (let j = path.length - 1; j >= 0 && path[j].keys.length >= m; j--) {
+        const nd = path[j], mid = Math.floor((m - 1) / 2), up = nd.keys[mid];
+        snap(2, nd.id, `키가 ${m}개가 되어 넘쳤다. 가운데 키 ${up}를 올린다`, key);
+        const right = { id: id++, keys: nd.keys.slice(mid + 1), kids: nd.kids.slice(mid + 1) };
+        nd.keys = nd.keys.slice(0, mid); nd.kids = nd.kids.slice(0, mid + 1);
+        splits++;
+        if (j === 0) { root = { id: id++, keys: [up], kids: [nd, right] }; snap(4, root.id, `루트가 나뉘어 새 루트 [${up}]가 생겼다(레벨 +1)`, key); break; }
+        const par = path[j - 1], pos = par.kids.indexOf(nd);
+        par.keys.splice(pos, 0, up); par.kids.splice(pos + 1, 0, right);
+        snap(3, par.id, `${up}를 부모로 올리고 [${nd.keys.join(" ")}]와 [${right.keys.join(" ")}]로 나눴다`, key);
+      }
+    });
+    return { steps, root, splits };
+  }
+  function btLevels(v) {
+    return !v || !v.keys.length ? 0 : 1 + (v.kids.length ? btLevels(v.kids[0]) : 0);
+  }
+  // 키 n개를 담는 데 필요한 레벨 수(= 루트에서 잎까지 읽는 노드 수)
+  function levelsBinaryMin(n) {
+    let L = 0; while (Math.pow(2, L) - 1 < n) L++;
+    return L;
+  }
+  function levelsAvlMax(n) {
+    let a = 0, b = 1, L = 0; // a = N(L), b = N(L + 1): 레벨 L인 AVL 트리의 최소 노드 수
+    while (b <= n) { const c = a + b + 1; a = b; b = c; L++; }
+    return L;
+  }
+  function levelsBtMin(n, m) {
+    let L = 0; while (Math.pow(m, L) - 1 < n) L++;
+    return L;
+  }
+  function levelsBtMax(n, m) {
+    if (n < 1) return 0;
+    const t = Math.ceil(m / 2); let L = 1;
+    while (2 * Math.pow(t, L) - 1 <= n) L++;
+    return L;
+  }
+  // 자식이 둘인 노드 tid를 지울 때 독자가 고른 노드 pid가 그 자리에 키를 내줄 노드(후속자)인지 판정한다
+  function delPickVerdict(root, tid, pid) {
+    const find = (v, id) => (!v ? null : v.id === id ? v : find(v.l, id) || find(v.r, id));
+    const t = find(root, tid), s = successorOf(t), inSub = (v, id) => !!find(v, id);
+    if (s.id === pid) return { ok: true, msg: `맞다. ${t.k}의 오른쪽 서브트리에서 왼쪽 끝까지 내려가면 ${s.k}다. ${s.k}가 ${t.k}의 자리로 간다` };
+    if (pid === tid) return { ok: false, msg: `${t.k}는 지울 노드 자신이다. 그 자리에 들어올 다른 키를 고른다` };
+    if (inSub(t.r, pid)) return { ok: false, msg: `${find(root, pid).k}보다 작은 키 ${s.k}가 오른쪽 서브트리에 있다. 왼쪽 끝까지 내려가야 한다` };
+    if (inSub(t.l, pid)) {
+      let p = t.l; while (p.r) p = p.r;
+      return { ok: false, msg: p.id === pid ? `${p.k}는 선행자(왼쪽 서브트리의 최댓값)다. 이것도 BST를 지키지만 이 책의 규칙은 후속자다` : `왼쪽 서브트리의 키는 ${t.k}보다 작다. 후속자는 오른쪽 서브트리에 있다` };
+    }
+    return { ok: false, msg: `${find(root, pid).k}는 ${t.k}의 서브트리 밖에 있다` };
+  }
+
+  const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const findId = (v, id) => (!v || id == null ? null : v.id === id ? v : findId(v.l, id) || findId(v.r, id));
+  const countNodes = (v) => (v ? 1 + countNodes(v.l) + countNodes(v.r) : 0);
+  const parseKeys = (s, max, hi) => { const out = []; (String(s).match(/\d+/g) || []).map(Number).forEach((v) => { if (v >= 1 && v <= hi && !out.includes(v) && out.length < max) out.push(v); }); return out; };
+  // 이진 트리 배치: 중위 순서를 x, 깊이를 y로 쓴다
+  const layoutTree = (root, bx, r0) => {
+    const L = AL.layoutBinary(root, { left: "l", right: "r" });
+    if (!L.length) return { list: [], unit: bx.w, dy: 50, r: r0 };
+    const depth = Math.max(...L.map((s) => s.y)), unit = bx.w / L.length, r = Math.max(7, Math.min(r0, unit / 2 - 1));
+    const dy = depth ? Math.min(62, (bx.h - 2 * r) / depth) : 50;
+    return { list: L.map((s) => ({ node: s.node, x: bx.x + (s.x + 0.5) * unit, y: bx.y + r + s.y * dy, r, parent: s.parent })), unit, dy, r };
+  };
+  // o.style(node) → {fill, stroke, lw, text, bold}, o.badge(node) → 노드 옆에 쓸 작은 글자
+  const drawBin = (ctx, root, bx, o = {}) => {
+    const P = ST.palette(), lay = layoutTree(root, bx, o.r0 || 17);
+    if (!lay.list.length) { ST.text(ctx, o.empty || "빈 트리", bx.x + bx.w / 2, bx.y + 24, { align: "center", color: P.dim, size: 12 }); return lay; }
+    ctx.strokeStyle = P.border; ctx.lineWidth = 1.5;
+    lay.list.forEach((s) => { if (s.parent < 0) return; const p = lay.list[s.parent]; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(s.x, s.y); ctx.stroke(); });
+    lay.list.forEach((s) => {
+      const st = (o.style && o.style(s.node)) || {};
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7);
+      ctx.fillStyle = st.fill || P.surface; ctx.fill();
+      ctx.strokeStyle = st.stroke || P.border; ctx.lineWidth = st.lw || 1.2; ctx.stroke();
+      const label = String(s.node.k);
+      ST.text(ctx, label, s.x, s.y + 0.5, { align: "center", size: Math.max(9, Math.min(14, s.r * (label.length > 2 ? 0.62 : 0.8))), mono: true, bold: !!st.bold, color: st.text || P.text });
+      if (o.badge && s.r >= 10) { const b = o.badge(s.node); if (b != null) ST.text(ctx, b.t, s.x + s.r + 2, s.y - s.r + 2, { size: 11, mono: true, bold: !!b.bold, color: b.color || P.dim }); }
+    });
+    return lay;
+  };
+  const lines = (id) => $(id).querySelectorAll(".ln");
+  const mark = (lns, k) => lns.forEach((el, i) => el.classList.toggle("on", i === k));
+  const setCode = (id, arr) => { $(id).innerHTML = arr.map((t) => `<span class="ln">${t.replace(/</g, "&lt;")}</span>`).join(""); return lines(id); };
+
+  /* 1. BST 놀이터 */
+  {
+    const CODE_SI = ["cur ← 루트", "while cur ≠ 없음:", "  x = cur.키: 찾음(삽입이면 넣지 않음)", "  x < cur.키: cur ← cur.왼쪽", "  x > cur.키: cur ← cur.오른쪽", "빈 자리에 닿음: 탐색 실패", "(삽입) 그 빈 자리에 새 노드를 단다"];
+    const CODE_DEL = ["지울 노드 z를 찾아 내려간다", "z가 잎: 떼어 낸다", "z의 자식이 하나: 그 자식을 z 자리로", "z의 자식이 둘: 후속자 s를 찾는다", "  s ← z.오른쪽, 왼쪽이 있는 동안 왼쪽으로", "  z.키 ← s.키", "  s를 떼고 s.오른쪽을 그 자리에"];
+    const EX = [50, 30, 70, 20, 40, 60, 80, 35, 65], CAP = 31;
+    let op = "search", x = 65, tr = bstTrace(bstFrom(EX), "search", 65), LN = setCode("bst-code", CODE_SI), sp = null;
+    const view = ST.canvas("#cv-bst", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), s = tr.steps[sp.k()];
+      drawBin(ctx, s.t, { x: 8, y: 12, w: w - 16, h: h - 24 }, {
+        r0: 18, empty: "빈 트리",
+        style: (nd) => {
+          const hl = s.hi[nd.id];
+          if (hl === "new") return { fill: P.ok, stroke: P.ok, text: P.onAccent, bold: true };
+          if (hl === "del") return { fill: P.bad, stroke: P.bad, text: P.onAccent, bold: true };
+          if (nd.id === s.cur) return { fill: P.accent, stroke: P.accent, text: P.onAccent, bold: true };
+          if (hl === "succ") return { stroke: P.c2, lw: 3.5, bold: true };
+          if (s.path.includes(nd.id)) return { stroke: P.c2, lw: 2.5 };
+          return null;
+        },
+      });
+    }, { aspect: 0.62, minHeight: 280, maxHeight: 380 });
+    sp = ST.stepper("bst-step", {
+      total: () => tr.steps.length - 1, speed: 2,
+      onStep: (k) => {
+        const s = tr.steps[k], cur = findId(s.t, s.cur);
+        mark(LN, s.line);
+        $("bst-vars").innerHTML = `<span>연산 = <b>${{ search: "탐색", insert: "삽입", delete: "삭제" }[op]}</b></span><span>x = <b>${x}</b></span><span>cur = <b>${cur ? cur.k : "없음"}</b></span><span>지나온 길 = <b>${s.path.map((id) => (findId(s.t, id) || { k: "?" }).k).join(" → ") || "—"}</b></span>`;
+        ST.stat("bst-o1", `${countNodes(s.t)}개 · 높이 ${treeHeight(s.t)}`);
+        ST.stat("bst-o2", String(s.cmp));
+        ST.stat("bst-o3", s.msg);
+        view.redraw();
+      },
+    });
+    const run = (o) => {
+      const v = ST.clamp(Math.round(Number($("bst-x").value)) || 1, 1, 99);
+      $("bst-x").value = v;
+      if (o === "insert" && countNodes(tr.tree) >= CAP && insertSlot(tr.tree, v)) { ST.stat("bst-o3", `노드가 ${CAP}개라 더 넣지 않는다. 먼저 지워 보자`); return; }
+      const base = tr.tree;
+      op = o; x = v; tr = bstTrace(base, o, v);
+      LN = setCode("bst-code", o === "delete" ? CODE_DEL : CODE_SI);
+      sp.reset(); if (!still) sp.play();
+    };
+    $("bst-find").onclick = () => run("search");
+    $("bst-ins").onclick = () => run("insert");
+    $("bst-del").onclick = () => run("delete");
+    $("bst-reset").onclick = () => { tr = { tree: bstFrom(EX) }; $("bst-x").value = 65; run("search"); };
+  }
+
+  /* 2. 직접 해보기: 삽입할 자리, 삭제 뒤 올라올 노드 */
+  {
+    let mode = "ins", rnd = 200, root = null, key = 0, tid = -1, delKey = 0, done = false, right = 0, tries = 0, lay = null, slots = [], landed = -1;
+    const msg = (t, cls) => { const el = $("slot-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const score = () => { ST.stat("slot-o1", `${right} / ${tries}`); ST.stat("slot-o2", mode === "ins" ? `새 키 ${key}${done ? " · 완성" : ""}` : `지울 키 ${delKey}${done ? " · 완성" : ""}`); };
+    const view = ST.canvas("#cv-slot", (ctx, w, h) => {
+      const P = ST.palette();
+      lay = drawBin(ctx, root, { x: 22, y: 34, w: w - 44, h: h - 64 }, {
+        r0: 18,
+        style: (nd) => {
+          if (nd.id === landed) return { fill: P.ok, stroke: P.ok, text: P.onAccent, bold: true };
+          if (mode === "del" && nd.id === tid && !done) return { fill: P.bad, stroke: P.bad, text: P.onAccent, bold: true };
+          return null;
+        },
+      });
+      slots = [];
+      if (mode === "ins" && !done) {
+        if (!lay.list.length) slots.push({ x: w / 2, y: 60, pid: -1, side: null });
+        lay.list.forEach((s) => { ["l", "r"].forEach((sd) => { if (!s.node[sd]) slots.push({ x: s.x + (sd === "l" ? -1 : 1) * lay.unit * 0.5, y: s.y + lay.dy * 0.75, pid: s.node.id, side: sd }); }); });
+        const rr = Math.max(6, Math.min(11, lay.unit * 0.45));
+        slots.forEach((q) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = P.c2; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(q.x, q.y, rr, 0, 7); ctx.stroke(); ctx.setLineDash([]); q.r = rr; });
+        ST.text(ctx, `넣을 키: ${key}`, 10, 16, { size: 14, bold: true, color: P.accent });
+      } else if (mode === "del") ST.text(ctx, `지울 키: ${delKey} (자식 둘)`, 10, 16, { size: 14, bold: true, color: P.bad });
+    }, { aspect: 0.55, minHeight: 280, maxHeight: 360 });
+    const newProblem = () => {
+      for (;;) {
+        const r = AL.rng(++rnd), vals = r.sample(AL.range(99, (k) => k + 1), 10 + r.int(5));
+        root = bstFrom(vals.slice(1)); key = vals[0]; done = false; landed = -1;
+        if (mode === "ins") { msg(`${key}을(를) 넣는다. 점선 동그라미 중 어느 빈 자리에 붙을까?`); break; }
+        const two = []; const walk = (v) => { if (!v) return; if (v.l && v.r) two.push(v); walk(v.l); walk(v.r); }; walk(root);
+        if (!two.length) continue;
+        tid = two[r.int(two.length)].id; delKey = findId(root, tid).k;
+        msg(`${findId(root, tid).k}을(를) 지운다. 그 자리에 키를 내줄 노드를 누르자.`);
+        break;
+      }
+      score(); view.redraw();
+    };
+    $("cv-slot").addEventListener("pointerdown", (ev) => {
+      if (done || !lay) return;
+      const rc = ev.currentTarget.getBoundingClientRect(), px = ev.clientX - rc.left, py = ev.clientY - rc.top;
+      if (mode === "ins") {
+        const q = slots.find((s) => (s.x - px) ** 2 + (s.y - py) ** 2 <= (s.r + 7) ** 2);
+        if (!q) { if (lay.list.some((s) => (s.x - px) ** 2 + (s.y - py) ** 2 <= (s.r + 4) ** 2)) msg("노드가 아니라 점선 동그라미(빈 자리)를 누르자."); return; }
+        tries++;
+        const v = slotVerdict(root, key, q.pid, q.side);
+        if (v.ok) { right++; done = true; const t = bstTrace(root, "insert", key); root = t.tree; landed = treeMaxId(root); }
+        msg(v.msg, v.ok ? "ok" : "bad");
+      } else {
+        const s = lay.list.find((s) => (s.x - px) ** 2 + (s.y - py) ** 2 <= (s.r + 5) ** 2);
+        if (!s) return;
+        tries++;
+        const v = delPickVerdict(root, tid, s.node.id);
+        if (v.ok) { right++; done = true; const k = findId(root, tid).k; root = bstTrace(root, "delete", k).tree; landed = tid; }
+        msg(v.msg, v.ok ? "ok" : "bad");
+      }
+      score(); view.redraw();
+    });
+    $("slot-hint").onclick = () => {
+      if (done) { msg("이 문제는 끝났다. ‘새 문제’를 누르자."); return; }
+      if (mode === "ins") { const a = insertSlot(root, key); msg(`힌트: ${a.path.join(" → ")}를 지나 ${a.path[a.path.length - 1]}의 ${a.side === "l" ? "왼쪽" : "오른쪽"} 빈 자리다.`); }
+      else { const t = findId(root, tid); msg(`힌트: ${t.k}의 오른쪽 자식 ${t.r.k}에서 왼쪽으로 끝까지 내려가면 ${successorOf(t).k}다.`); }
+    };
+    $("slot-new").onclick = newProblem;
+    ST.seg("slot-mode", (v) => { mode = v; newProblem(); });
+    newProblem();
+  }
+
+  /* 3. 순회 재생기 */
+  {
+    const CODE = {
+      pre: ["visit(v):", "  (v에 들어왔다)", "  출력 v.키", "  v.왼쪽이 있으면 visit(v.왼쪽)", "  v.오른쪽이 있으면 visit(v.오른쪽)"],
+      in: ["visit(v):", "  (v에 들어왔다)", "  v.왼쪽이 있으면 visit(v.왼쪽)", "  출력 v.키", "  v.오른쪽이 있으면 visit(v.오른쪽)"],
+      post: ["visit(v):", "  (v에 들어왔다)", "  v.왼쪽이 있으면 visit(v.왼쪽)", "  v.오른쪽이 있으면 visit(v.오른쪽)", "  출력 v.키"],
+      level: ["큐 ← [루트]", "while 큐가 비지 않음:", "  v ← 큐에서 앞을 꺼낸다", "  출력 v.키", "  v의 자식을 왼쪽부터 큐에 넣는다"],
+    };
+    let root = null, tr = null, LN = null, sp = null;
+    const kind = ST.seg("trav-kind", () => rebuild());
+    const view = ST.canvas("#cv-trav", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = k ? tr.steps[k - 1] : { cur: null, stack: [], out: [] };
+      drawBin(ctx, root, { x: 8, y: 12, w: w - 16, h: h - 24 }, {
+        r0: 18,
+        style: (nd) => {
+          if (nd.id === s.cur) return { fill: P.accent, stroke: P.accent, text: P.onAccent, bold: true };
+          if (s.out.includes(nd.k)) return { fill: P.ok, stroke: P.ok, text: P.onAccent };
+          if (s.stack.includes(nd.k)) return { stroke: P.c2, lw: 2.5 };
+          return null;
+        },
+        badge: (nd) => { const i = s.out.indexOf(nd.k); return i >= 0 ? { t: String(i + 1), color: P.ok, bold: true } : null; },
+      });
+    }, { aspect: 0.6, minHeight: 260, maxHeight: 360 });
+    function rebuild() {
+      root = bstFrom(parseKeys($("trav-in").value, 20, 99));
+      tr = travTrace(root, kind()); LN = setCode("trav-code", CODE[kind()]);
+      if (sp) sp.reset();
+    }
+    rebuild();
+    sp = ST.stepper("trav-step", {
+      total: () => tr.steps.length, speed: 3,
+      onStep: (k) => {
+        const s = k ? tr.steps[k - 1] : { line: 0, cur: null, stack: [], out: [] }, cur = findId(root, s.cur);
+        mark(LN, s.line);
+        $("trav-vars").innerHTML = `<span>v = <b>${cur ? cur.k : "—"}</b></span><span>${kind() === "level" ? "큐" : "호출 스택"} = <b>[${s.stack.join(", ")}]</b></span>`;
+        ST.stat("trav-o1", s.out.length ? s.out.join(" ") : "—");
+        ST.stat("trav-o2", `${s.out.length} / ${tr.out.length}`);
+        view.redraw();
+      },
+    });
+    $("trav-in").addEventListener("change", () => { $("trav-in").value = parseKeys($("trav-in").value, 20, 99).join(" "); rebuild(); });
+  }
+
+  /* 4. 삽입 순서와 높이 */
+  {
+    const NS = [63, 255, 1023, 4095];
+    let seed = 1, res = null, view = null;
+    const trialsOf = (n, kind) => (kind === "random" ? (n <= 1023 ? 300 : 100) : kind === "nearly" ? 20 : 1);
+    const compute = () => {
+      const n = NS[ni()], kind = kk(), T = trialsOf(n, kind), r = heightTrials(n, kind, seed, T);
+      let H = 0; for (let t = 1; t <= n; t++) H += 1 / t;
+      res = { n, kind, T, hs: r.hs, avg: r.avg, exp: 2 * (1 + 1 / n) * H - 4, perfect: Math.ceil(AL.log2(n + 1)) - 1 };
+    };
+    const redo = () => { compute(); if (view) view.redraw(); };
+    const kk = ST.seg("ht-kind", redo), ni = ST.range("ht-n", (v) => ST.num(NS[v]), redo);
+    compute();
+    view = ST.canvas("#cv-ht", (ctx, w, h) => {
+      const P = ST.palette(), hs = res.hs, lo = Math.min(...hs), hi = Math.max(...hs);
+      const x0 = Math.max(0, Math.min(res.perfect, lo) - 2), x1 = Math.max(hi, res.exp) + 3;
+      const cnt = {}; hs.forEach((v) => { cnt[v] = (cnt[v] || 0) + 1; });
+      const ymax = Math.max(...Object.values(cnt)) * 1.2;
+      const ch = ST.chart(ctx, null, { x: [x0, x1], y: [0, ymax], xLabel: "트리의 높이(간선 수)", yLabel: "시도 수", xFmt: (v) => ST.num(v), yFmt: (v) => ST.num(v),
+        vlines: [{ x: res.perfect, color: P.dim, label: "꽉 찬 트리 " + res.perfect }, { x: res.exp, color: P.c2, dash: [], label: "기대 평균 깊이 " + res.exp.toFixed(1) }] });
+      const bw = Math.max(0.4, (x1 - x0) / 160);
+      ST.bars(ctx, ch, Object.keys(cnt).map((v) => [Number(v) - bw, Number(v) + bw, cnt[v]]), { color: P.c1, gap: 0 });
+      ST.stat("ht-o1", `${ST.num(lo)} / ${ST.num(AL.mean(hs), 1)} / ${ST.num(hi)}`);
+      ST.stat("ht-o2", `${res.avg.toFixed(2)} / ${res.kind === "random" ? res.exp.toFixed(2) : "—"}`);
+      ST.stat("ht-o3", String(res.perfect));
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+    $("ht-seed").onclick = () => { seed += 1000; redo(); };
+  }
+
+  /* 5. AVL */
+  {
+    const LN = lines("avl-code"), EX = "10 20 30 25 28 27 5 4 3";
+    let keys = [], tr = null, sp = null;
+    const H = (v) => (v ? v.h : 0);
+    const load = (s) => { keys = parseKeys(s, 25, 99); $("avl-in").value = keys.join(" "); tr = avlTrace(keys); if (sp) sp.reset(); };
+    load(EX);
+    const view = ST.canvas("#cv-avl", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = k ? tr.steps[k - 1] : { t: null, cur: null };
+      drawBin(ctx, s.t, { x: 8, y: 14, w: w - 26, h: h - 28 }, {
+        r0: 17, empty: "아직 넣은 키가 없다",
+        style: (nd) => { const bf = H(nd.l) - H(nd.r); if (Math.abs(bf) >= 2) return { fill: P.bad, stroke: P.bad, text: P.onAccent, bold: true }; if (nd.id === s.cur) return { fill: P.accent, stroke: P.accent, text: P.onAccent, bold: true }; return null; },
+        badge: (nd) => { const bf = H(nd.l) - H(nd.r); return { t: (bf > 0 ? "+" : "") + bf, color: Math.abs(bf) >= 2 ? P.bad : P.dim, bold: Math.abs(bf) >= 2 }; },
+      });
+    }, { aspect: 0.62, minHeight: 260, maxHeight: 360 });
+    sp = ST.stepper("avl-step", {
+      total: () => tr.steps.length, speed: 2,
+      onStep: (k) => {
+        const s = k ? tr.steps[k - 1] : { t: null, line: -1, msg: "시작 전", key: null, nrot: 0 }, cur = findId(s.t, s.cur);
+        const upto = s.key == null ? 0 : keys.indexOf(s.key) + 1;
+        mark(LN, s.line);
+        $("avl-vars").innerHTML = `<span>넣는 키 = <b>${s.key == null ? "—" : s.key}</b></span><span>지금 노드 = <b>${cur ? cur.k : "—"}</b></span><span>균형 인수 = <b>${cur ? H(cur.l) - H(cur.r) : "—"}</b></span><span>노드 수 = <b>${countNodes(s.t)}</b></span>`;
+        ST.stat("avl-o1", `${s.t ? treeHeight(s.t) : "—"} / ${upto ? insertHeight(keys.slice(0, upto)).h : "—"}`);
+        ST.stat("avl-o2", s.nrot ? tr.rots.slice(0, s.nrot).map((q) => `${q.type}(${q.at})`).join(" ") : "없음");
+        ST.stat("avl-o3", s.msg);
+        view.redraw();
+      },
+    });
+    sp.set(tr.steps.length);
+    $("avl-in").addEventListener("change", () => load($("avl-in").value));
+    $("avl-ex").onclick = () => load(EX);
+    $("avl-sorted").onclick = () => load(AL.range(15, (i) => i + 1).join(" "));
+  }
+
+  /* 6. 레드-블랙 */
+  {
+    const LN = lines("rb-code");
+    let keys = [], tr = null, sp = null, rnd = 30;
+    const load = (s) => { keys = parseKeys(s, 31, 99); $("rb-in").value = keys.join(" "); tr = rbTrace(keys); if (sp) sp.reset(); };
+    load($("rb-in").value);
+    const view = ST.canvas("#cv-rb", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = k ? tr.steps[k - 1] : { t: null, cur: null };
+      drawBin(ctx, s.t, { x: 8, y: 14, w: w - 16, h: h - 28 }, {
+        r0: 17, empty: "아직 넣은 키가 없다",
+        style: (nd) => ({ fill: nd.c === "R" ? P.red : P.text, stroke: nd.id === s.cur ? P.accent : nd.c === "R" ? P.red : P.text, lw: nd.id === s.cur ? 4 : 1.2, text: nd.c === "R" ? P.onAccent : P.bg, bold: nd.id === s.cur }),
+      });
+    }, { aspect: 0.62, minHeight: 260, maxHeight: 360 });
+    sp = ST.stepper("rb-step", {
+      total: () => tr.steps.length, speed: 3,
+      onStep: (k) => {
+        const s = k ? tr.steps[k - 1] : { t: null, line: -1, msg: "시작 전", key: null, nrot: 0, nrec: 0 }, cur = findId(s.t, s.cur), n = countNodes(s.t), chk = rbCheck(s.t);
+        mark(LN, s.line);
+        $("rb-vars").innerHTML = `<span>넣는 키 = <b>${s.key == null ? "—" : s.key}</b></span><span>지금 노드 = <b>${cur ? cur.k + (cur.c === "R" ? "(빨강)" : "(검정)") : "—"}</b></span><span>검정 높이 = <b>${chk.bh}</b></span><span>노드 수 = <b>${n}</b></span>`;
+        ST.stat("rb-o1", n ? `${treeHeight(s.t)} / ${(2 * AL.log2(n + 1)).toFixed(1)}` : "—");
+        ST.stat("rb-o2", `${s.nrot} · ${s.nrec}`);
+        ST.stat("rb-o3", chk.ok ? "성립 ✓" : "깨짐(고치는 중)");
+        view.redraw();
+      },
+    });
+    sp.set(tr.steps.length);
+    $("rb-in").addEventListener("change", () => load($("rb-in").value));
+    $("rb-sorted").onclick = () => load(AL.range(20, (i) => i + 1).join(" "));
+    $("rb-rand").onclick = () => { const r = AL.rng(++rnd); load(r.sample(AL.range(99, (i) => i + 1), 20).join(" ")); };
+  }
+
+  /* 7. B-트리 */
+  {
+    const LN = lines("bt-code");
+    let keys = [], tr = null, sp = null, rnd = 40;
+    const mm = ST.range("bt-m", (v) => String(v), () => rebuild());
+    const view = ST.canvas("#cv-bt", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), k = sp.k(), s = k ? tr.steps[k - 1] : { t: { id: 0, keys: [], kids: [] }, cur: null, key: null };
+      if (!s.t.keys.length) { ST.text(ctx, "아직 넣은 키가 없다", w / 2, h / 2, { align: "center", color: P.dim, size: 12 }); return; }
+      const KW = 26, GAP = 10, lv = btLevels(s.t), place = [];
+      let cursor = 0;
+      const go = (v, d) => {
+        const wd = v.keys.length * KW;
+        if (!v.kids.length) { const x = cursor; cursor += wd + GAP; place.push({ v, d, x, wd }); return x + wd / 2; }
+        const cs = v.kids.map((c) => go(c, d + 1)), mid = (cs[0] + cs[cs.length - 1]) / 2;
+        place.push({ v, d, x: mid - wd / 2, wd, cs });
+        return mid;
+      };
+      go(s.t, 0);
+      const total = cursor - GAP, sc = Math.min(1.4, (w - 16) / total), ox = 8 + Math.max(0, (w - 16 - total * sc) / 2), dy = Math.min(70, (h - 40) / Math.max(1, lv - 1 || 1));
+      const X = (x) => ox + x * sc, Y = (d) => 20 + d * dy, bh = 22;
+      place.forEach((p) => { if (!p.cs) return; p.cs.forEach((cx) => { ctx.strokeStyle = P.border; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(X(p.x + p.wd / 2), Y(p.d) + bh); ctx.lineTo(X(cx), Y(p.d + 1)); ctx.stroke(); }); });
+      place.forEach((p) => {
+        const cur = p.v.id === s.cur;
+        ST.rrect(ctx, X(p.x), Y(p.d), p.wd * sc, bh, 5); ctx.fillStyle = P.surface; ctx.fill(); ctx.strokeStyle = cur ? P.accent : P.border; ctx.lineWidth = cur ? 3 : 1.2; ctx.stroke();
+        p.v.keys.forEach((key, i) => {
+          if (i) { ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(p.x + i * KW), Y(p.d)); ctx.lineTo(X(p.x + i * KW), Y(p.d) + bh); ctx.stroke(); }
+          ST.text(ctx, String(key), X(p.x + i * KW + KW / 2), Y(p.d) + bh / 2 + 0.5, { align: "center", size: Math.max(9, Math.min(13, 12 * sc)), mono: true, bold: key === s.key, color: key === s.key ? P.c2 : P.text });
+        });
+      });
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 320 });
+    const table = () => {
+      const m = mm(), N = 3000000;
+      $("bt-cmp").innerHTML = `<table><thead><tr><th>사용자 3,000,000명을 담는 구조</th><th>찾기의 노드 읽기</th></tr></thead><tbody>
+        <tr><td>가장 낮은 이진 트리</td><td class="num">${levelsBinaryMin(N)}</td></tr>
+        <tr><td>AVL 트리(최악)</td><td class="num">${levelsAvlMax(N)}</td></tr>
+        <tr class="hl"><td>B-트리, 차수 ${m}(꽉 참 ~ 반만 참)</td><td class="num">${levelsBtMin(N, m)} ~ ${levelsBtMax(N, m)}</td></tr>
+        <tr><td>B-트리, 차수 256</td><td class="num">${levelsBtMin(N, 256)} ~ ${levelsBtMax(N, 256)}</td></tr></tbody></table>`;
+    };
+    function rebuild() { keys = parseKeys($("bt-in").value, 40, 999); $("bt-in").value = keys.join(" "); tr = btTrace(keys, mm()); table(); if (sp) sp.reset(); }
+    rebuild();
+    sp = ST.stepper("bt-step", {
+      total: () => tr.steps.length, speed: 3,
+      onStep: (k) => {
+        const s = k ? tr.steps[k - 1] : { t: { keys: [], kids: [] }, line: -1, msg: "시작 전", key: null, splits: 0 };
+        mark(LN, s.line);
+        $("bt-vars").innerHTML = `<span>넣는 키 = <b>${s.key == null ? "—" : s.key}</b></span><span>m = <b>${mm()}</b></span><span>노드당 키 = <b>${Math.ceil(mm() / 2) - 1} ~ ${mm() - 1}</b>(루트 제외)</span>`;
+        ST.stat("bt-o1", String(btLevels(s.t)));
+        ST.stat("bt-o2", String(s.splits));
+        ST.stat("bt-o3", s.msg);
+        view.redraw();
+      },
+    });
+    sp.set(tr.steps.length);
+    $("bt-in").addEventListener("change", rebuild);
+    $("bt-sorted").onclick = () => { $("bt-in").value = AL.range(20, (i) => i + 1).join(" "); rebuild(); };
+    $("bt-rand").onclick = () => { const r = AL.rng(++rnd); $("bt-in").value = r.sample(AL.range(99, (i) => i + 1), 30).join(" "); rebuild(); };
+  }
+})();
+</script>
+</body>
+</html>

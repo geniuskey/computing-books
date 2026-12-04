@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>네트워크 흐름과 매칭 · AlgoBook</title>
+<meta name="description" content="잔여 그래프와 증가 경로로 최대 흐름을 구하는 포드-풀커슨과 에드먼즈-카프를 한 단계씩 돌리고, 최대 흐름 최소 컷 정리를 직접 컷을 만들어 확인하며, 배달 기사와 주문의 이분 매칭을 흐름으로 푼다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .sim-view .cv-sub { border-top: 1px solid var(--border); }
+  .fl-cap { position: absolute; left: 10px; top: 6px; font-size: 12px; color: var(--text-dim); pointer-events: none; }
+  .fl-wrap { position: relative; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="flow">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 16</div>
+    <h1>네트워크 흐름과 매칭</h1>
+    <p class="lead">저녁 피크에 골목지도(1장의 가상 서비스)의 중앙 물류 창고 s에서 동네 반대편 거점 t로 물건을 최대한 많이 보내야 한다. 길은 모두 일방통행이고, 구간마다 한 시간에 지나갈 수 있는 배달 오토바이 수가 정해져 있다. 시간당 몇 대까지 보낼 수 있을까? 가장 넓은 길을 찾아 하나씩 채우는 방법은 그럴듯하지만, 처음 고른 길이 나쁘면 더 보낼 수 있는데도 막혀 버린다. 이 장의 열쇠는 “이미 보낸 흐름을 되돌릴 수 있다”는 생각 하나다. 그 생각에서 최대 흐름 알고리즘이 나오고, 최대 흐름이 곧 가장 좁은 병목의 크기라는 정리가 나오고, 배달 기사와 주문을 짝짓는 문제까지 풀린다.</p>
+    <ul class="objectives">
+      <li>흐름 네트워크의 용량 제한과 흐름 보존을 이해하고 흐름의 값을 계산한다.</li>
+      <li>잔여 그래프를 만들고, 역방향 간선이 “흐름 되돌리기”를 뜻한다는 것을 설명한다.</li>
+      <li>포드-풀커슨 방법을 한 단계씩 따라가며 증가 경로와 병목을 찾는다.</li>
+      <li>경로를 나쁘게 고르면 증가가 2C번까지 늘어나는 예를 보고, 에드먼즈-카프가 BFS로 이를 막는 이유를 안다.</li>
+      <li>최대 흐름 최소 컷 정리를 이해하고, 끝난 잔여 그래프에서 최소 컷을 찾는다.</li>
+      <li>배달 기사와 주문의 이분 매칭을 흐름 문제로 바꿔 푼다.</li>
+    </ul>
+  </header>
+
+  <section id="network">
+    <h2>흐름 네트워크</h2>
+    <p>교차로를 정점, 일방통행 구간을 방향 간선으로 두자. 간선 (u, v)마다 한 시간에 지나갈 수 있는 오토바이 수의 상한 c(u, v)가 있다. 이것을 <span class="term">용량</span><span class="en">(capacity)</span>이라 한다. 출발점 s를 <span class="term">소스</span><span class="en">(source)</span>, 도착점 t를 <span class="term">싱크</span><span class="en">(sink)</span>라고 부르고, 이렇게 용량과 소스·싱크가 정해진 방향 그래프를 <span class="term">흐름 네트워크</span><span class="en">(flow network)</span>라고 한다.</p>
+    <p>간선마다 실제로 보내는 양 f(u, v)를 정한 것이 <span class="term">흐름</span><span class="en">(flow)</span>이다. 흐름은 두 규칙을 지킨다.</p>
+    <ul>
+      <li><b>용량 제한</b>: 모든 간선에서 0 ≤ f(u, v) ≤ c(u, v).</li>
+      <li><span class="term">흐름 보존</span><span class="en">(flow conservation)</span>: s와 t가 아닌 모든 정점에서 들어오는 양의 합과 나가는 양의 합이 같다. 교차로에 오토바이가 쌓이거나 생겨나지 않는다.</li>
+    </ul>
+    <p>s에서 나가는 양의 합(들어오는 양을 뺀 값)을 <span class="term">흐름의 값</span><span class="en">(value of a flow)</span>이라 하고, 보존 때문에 이것은 t로 들어오는 양의 합과 같다. 값이 가장 큰 흐름을 찾는 문제가 <span class="term">최대 흐름</span><span class="en">(maximum flow)</span> 문제다. 그림 16-1의 네트워크에서는 값이 20인 흐름이 최대다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 320" role="img" aria-label="소스 s에서 싱크 t까지 정점 여섯 개의 흐름 네트워크와 간선마다 흐름/용량을 적은 최대 흐름"><defs><marker id="m16a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-acc2-soft s-line"/></marker></defs><path d="M94 151.8L263.2 65.1" class="s-acc" style="stroke-width:4.3" marker-end="url(#m16a)"/><path d="M94 168.2L263.2 254.9" class="s-acc" style="stroke-width:4.2" marker-end="url(#m16a)"/><path d="M281 74L281 244" class="s-line" stroke-dasharray="5 4" marker-end="url(#m16a)"/><path d="M299 56L499 56" class="s-acc" style="stroke-width:4.5" marker-end="url(#m16a)"/><path d="M294.6 67.8L503.9 250.8" class="s-acc" style="stroke-width:4.5" marker-end="url(#m16a)"/><path d="M299 264L499 264" class="s-acc" style="stroke-width:4.5" marker-end="url(#m16a)"/><path d="M519 246L519 76" class="s-acc" style="stroke-width:3.5" marker-end="url(#m16a)"/><path d="M535 64.2L704.2 150.9" class="s-acc" style="stroke-width:3.9" marker-end="url(#m16a)"/><path d="M535 255.8L704.2 169.1" class="s-acc" style="stroke-width:4.5" marker-end="url(#m16a)"/><rect x="154.1" y="98.2" width="50" height="20" rx="5" class="f-elev s-line"/><text x="179.1" y="112.7" text-anchor="middle" class="t-mono">11/12</text><rect x="158.1" y="201.8" width="42" height="20" rx="5" class="f-elev s-line"/><text x="179.1" y="216.3" text-anchor="middle" class="t-mono">9/10</text><rect x="264" y="149.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="281" y="164" text-anchor="middle" class="t-mono">0/4</text><rect x="382.5" y="46" width="34" height="20" rx="5" class="f-elev s-line"/><text x="399.5" y="60.5" text-anchor="middle" class="t-mono">6/6</text><rect x="382.6" y="149.7" width="34" height="20" rx="5" class="f-elev s-line"/><text x="399.6" y="164.2" text-anchor="middle" class="t-mono">5/5</text><rect x="382.5" y="254" width="34" height="20" rx="5" class="f-elev s-line"/><text x="399.5" y="268.5" text-anchor="middle" class="t-mono">9/9</text><rect x="502" y="150.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="519" y="165" text-anchor="middle" class="t-mono">2/3</text><rect x="599" y="97.8" width="42" height="20" rx="5" class="f-elev s-line"/><text x="620" y="112.3" text-anchor="middle" class="t-mono">8/10</text><rect x="595" y="202.2" width="50" height="20" rx="5" class="f-elev s-line"/><text x="620" y="216.7" text-anchor="middle" class="t-mono">12/12</text><circle cx="78" cy="160" r="18" class="f-surface s-line"/><text x="78" y="165" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="722" cy="160" r="18" class="f-surface s-line"/><text x="722" y="165" text-anchor="middle" class="t" style="font-weight:700">t</text><circle cx="281" cy="56" r="18" class="f-surface s-line"/><text x="281" y="61" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="281" cy="264" r="18" class="f-surface s-line"/><text x="281" y="269" text-anchor="middle" class="t" style="font-weight:700">b</text><circle cx="519" cy="56" r="18" class="f-surface s-line"/><text x="519" y="61" text-anchor="middle" class="t" style="font-weight:700">c</text><circle cx="519" cy="264" r="18" class="f-surface s-line"/><text x="519" y="269" text-anchor="middle" class="t" style="font-weight:700">d</text></svg>
+      <figcaption><b>그림 16-1.</b> 창고 s에서 거점 t까지의 가상 도로망. 간선의 “흐름/용량”은 이 장의 알고리즘이 찾은 최대 흐름이다. s에서 11 + 9 = 20이 나가고 t로 8 + 12 = 20이 들어온다. 가운데 정점에서도 보존이 지켜진다. 예를 들어 d로는 a에서 5, b에서 9가 들어오고 c로 2, t로 12가 나간다. a→b는 용량이 4지만 쓰지 않는다.</figcaption>
+    </figure>
+    <p>그래프가 작으면 손으로도 풀린다. 그러나 정점이 수천 개면 어느 길로 얼마를 보낼지 조합이 엄청나다. 다음 절에서 보듯 “남은 용량이 있는 길을 찾아 보낸다”를 되풀이하기만 하면 되는데, 그때 “남은 용량”을 어떻게 정의하느냐가 핵심이다.</p>
+  </section>
+
+  <section id="residual">
+    <h2>잔여 그래프와 증가 경로</h2>
+    <p>가장 단순한 생각은 이렇다. s에서 t로 가는 길 중 아직 용량이 남은 길을 하나 찾고, 그 길에서 가장 작은 남은 용량만큼 보낸다. 더 찾을 수 없을 때까지 되풀이한다. 이 탐욕적인 방법은 길을 잘못 고르면 최대에 못 미친 채 멈춘다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">네 정점 s, a, b, t와 간선 s→a, s→b, a→b, a→t, b→t가 있고 용량은 모두 1이다. 처음에 s→a→b→t로 1을 보냈다. 이미 보낸 흐름을 줄이지 않고 남은 용량만으로 더 보낼 수 있는 양은?</p><p class="wi-hint">그림 16-2의 왼쪽을 보고, 아래 ‘나쁜 경로 선택’ 시뮬레이터에서 C = 1로 확인할 수 있다.</p><div class="opts">
+      <button class="opt" data-correct>0 (총 1에서 멈춘다)</button><button class="opt">1 (총 2)</button><button class="opt">2 (총 3)</button>
+    </div><div class="quiz-exp">s→a와 b→t가 꽉 찼으므로 남은 용량만 보면 s에서 출발해 s→b로 b까지 갈 수는 있어도 b→t가 막혀 t에 닿지 못한다. 그런데 최대 흐름은 s→a→t와 s→b→t로 2다. 처음 보낸 a→b의 1을 되돌릴 수 있어야 2에 닿는다.</div></div>
+
+    <p>막힌 이유는 a→b로 보낸 1이 잘못된 결정이었기 때문이다. 해결책은 결정을 되돌릴 수 있게 하는 것이다. a→b로 1이 흐르고 있다면, b에서 a 쪽으로 “1만큼 덜 보내기”도 하나의 선택지다. 그러면 s→b로 온 흐름이 b→a(되돌리기)를 거쳐 a→t로 갈 수 있다. 결과적으로 a→b의 흐름은 0이 되고 s→a→t, s→b→t로 1씩 흐른다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 320" role="img" aria-label="용량 1인 다이아몬드 네트워크에서 탐욕이 막히는 모습, 역방향 간선이 있는 잔여 그래프, 최대 흐름 2"><defs><marker id="m16b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-acc2-soft s-line"/></marker></defs><text x="130" y="22" text-anchor="middle" class="t" style="font-weight:700">① s→a→b→t로 1</text><path d="M34.2 139.6L116.3 69.3" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M34.2 160.4L116.3 230.7" class="s-line" marker-end="url(#m16b)"/><path d="M130 73.6L130 224.4" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M142.2 68L224.3 138.3" class="s-line" marker-end="url(#m16b)"/><path d="M142.2 232L224.3 161.7" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><rect x="58.6" y="94.1" width="34" height="20" rx="5" class="f-elev s-line"/><text x="75.6" y="108.6" text-anchor="middle" class="t-mono">1/1</text><rect x="58.6" y="185.9" width="34" height="20" rx="5" class="f-elev s-line"/><text x="75.6" y="200.4" text-anchor="middle" class="t-mono">0/1</text><rect x="113" y="139.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="130" y="154" text-anchor="middle" class="t-mono">1/1</text><rect x="166.6" y="93.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="183.6" y="108" text-anchor="middle" class="t-mono">0/1</text><rect x="166.6" y="186.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="183.6" y="201" text-anchor="middle" class="t-mono">1/1</text><circle cx="22" cy="150" r="16" class="f-surface s-line"/><text x="22" y="155" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="238" cy="150" r="16" class="f-surface s-line"/><text x="238" y="155" text-anchor="middle" class="t" style="font-weight:700">t</text><circle cx="130" cy="57.6" r="16" class="f-surface s-line"/><text x="130" y="62.6" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="130" cy="242.4" r="16" class="f-surface s-line"/><text x="130" y="247.4" text-anchor="middle" class="t" style="font-weight:700">b</text><text x="130" y="300" text-anchor="middle" class="t-dim">값 1, 남은 용량으로는 막힘</text><text x="400" y="22" text-anchor="middle" class="t" style="font-weight:700">② 잔여 그래프</text><path d="M387.8 68L305.7 138.3" style="stroke:var(--c2);stroke-width:2"  stroke-dasharray="6 4" marker-end="url(#m16b)"/><path d="M304.2 160.4L386.3 230.7" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M400 226.4L400 75.6" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M412.2 68L494.3 138.3" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M495.8 160.4L413.7 230.7" style="stroke:var(--c2);stroke-width:2"  stroke-dasharray="6 4" marker-end="url(#m16b)"/><rect x="333.4" y="93.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="346.4" y="108" text-anchor="middle" class="t-mono">1</text><rect x="332.6" y="185.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="345.6" y="200.4" text-anchor="middle" class="t-mono">1</text><rect x="387" y="140.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="400" y="155" text-anchor="middle" class="t-mono">1</text><rect x="440.6" y="93.5" width="26" height="20" rx="5" class="f-elev s-line"/><text x="453.6" y="108" text-anchor="middle" class="t-mono">1</text><rect x="441.4" y="185.9" width="26" height="20" rx="5" class="f-elev s-line"/><text x="454.4" y="200.4" text-anchor="middle" class="t-mono">1</text><circle cx="292" cy="150" r="16" class="f-surface s-line"/><text x="292" y="155" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="508" cy="150" r="16" class="f-surface s-line"/><text x="508" y="155" text-anchor="middle" class="t" style="font-weight:700">t</text><circle cx="400" cy="57.6" r="16" class="f-surface s-line"/><text x="400" y="62.6" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="400" cy="242.4" r="16" class="f-surface s-line"/><text x="400" y="247.4" text-anchor="middle" class="t" style="font-weight:700">b</text><text x="400" y="300" text-anchor="middle" class="t-dim">역방향 b→a로 s→b→a→t</text><text x="670" y="22" text-anchor="middle" class="t" style="font-weight:700">③ 1을 더 보냄</text><path d="M574.2 139.6L656.3 69.3" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M574.2 160.4L656.3 230.7" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M670 73.6L670 224.4" class="s-line" stroke-dasharray="2 4" marker-end="url(#m16b)"/><path d="M682.2 68L764.3 138.3" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><path d="M682.2 232L764.3 161.7" class="s-acc" style="stroke-width:4" marker-end="url(#m16b)"/><rect x="598.6" y="94.1" width="34" height="20" rx="5" class="f-elev s-line"/><text x="615.6" y="108.6" text-anchor="middle" class="t-mono">1/1</text><rect x="598.6" y="185.9" width="34" height="20" rx="5" class="f-elev s-line"/><text x="615.6" y="200.4" text-anchor="middle" class="t-mono">1/1</text><rect x="653" y="139.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="670" y="154" text-anchor="middle" class="t-mono">0/1</text><rect x="706.6" y="93.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="723.6" y="108" text-anchor="middle" class="t-mono">1/1</text><rect x="706.6" y="186.5" width="34" height="20" rx="5" class="f-elev s-line"/><text x="723.6" y="201" text-anchor="middle" class="t-mono">1/1</text><circle cx="562" cy="150" r="16" class="f-surface s-line"/><text x="562" y="155" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="778" cy="150" r="16" class="f-surface s-line"/><text x="778" y="155" text-anchor="middle" class="t" style="font-weight:700">t</text><circle cx="670" cy="57.6" r="16" class="f-surface s-line"/><text x="670" y="62.6" text-anchor="middle" class="t" style="font-weight:700">a</text><circle cx="670" cy="242.4" r="16" class="f-surface s-line"/><text x="670" y="247.4" text-anchor="middle" class="t" style="font-weight:700">b</text><text x="670" y="300" text-anchor="middle" class="t-dim">값 2 = 최대 흐름</text></svg>
+      <figcaption><b>그림 16-2.</b> 탐욕이 막히는 예와 역방향 간선. 왼쪽: s→a→b→t로 1을 보내면 남은 용량으로는 더 갈 수 없다. 가운데: 잔여 그래프에는 꽉 찬 간선 대신 반대 방향의 간선이 생기고(점선), s→b→a→t라는 새 경로가 보인다. 오른쪽: 그 경로로 1을 더 보내면 a→b의 흐름이 상쇄되어 값이 2가 된다.</figcaption>
+    </figure>
+    <p>이 생각을 정리한 것이 잔여 그래프다. 흐름 f가 주어졌을 때 간선 (u, v)의 <span class="term">잔여 용량</span><span class="en">(residual capacity)</span>은 앞으로 u에서 v 방향으로 더 보낼 수 있는 양이다.</p>
+    <ul>
+      <li>원래 간선 방향: c(u, v) − f(u, v). 아직 남은 용량이다.</li>
+      <li>반대 방향(v에서 u로): f(u, v). 이미 보낸 흐름을 그만큼 되돌릴 수 있다. 이것이 <span class="term">역방향 간선</span><span class="en">(reverse edge)</span>이다.</li>
+    </ul>
+    <p>잔여 용량이 0보다 큰 간선만 모은 그래프가 <span class="term">잔여 그래프</span><span class="en">(residual graph)</span>다. 잔여 그래프에서 s에서 t로 가는 경로를 <span class="term">증가 경로</span><span class="en">(augmenting path)</span>라 하고, 그 경로의 잔여 용량 중 가장 작은 값을 <span class="term">병목 용량</span><span class="en">(bottleneck capacity)</span>이라 한다. 증가 경로를 따라 병목만큼 보내면 정방향 간선은 흐름이 늘고, 역방향 간선을 지난 곳은 원래 간선의 흐름이 준다. 어느 쪽이든 용량 제한과 보존이 지켜지고 흐름의 값은 병목만큼 커진다.</p>
+    <div class="callout analogy"><strong>비유: 되돌리기 버튼</strong><p>역방향 간선은 “아까 a에서 b로 보내기로 한 오토바이 한 대를 a에서 바로 t로 보내기로 바꾼다”는 계획 수정이다. 실제로 오토바이가 b에서 a로 거꾸로 달리는 것이 아니다. 비유가 깨지는 곳도 있다. 되돌리기는 단순히 마지막 결정 하나를 취소하는 것이 아니라, 여러 번 전의 결정을 일부만, 다른 경로의 일부로 섞어 고칠 수 있다.</p></div>
+  </section>
+
+  <section id="ff">
+    <h2>포드-풀커슨 방법</h2>
+    <p>잔여 그래프에서 증가 경로를 찾아 병목만큼 보내는 일을 경로가 없을 때까지 되풀이하는 방법이 <span class="term">포드-풀커슨 방법</span><span class="en">(Ford–Fulkerson method)</span>이다. 1956년 레스터 포드와 델버트 풀커슨이 발표했다. 경로를 어떻게 찾을지는 정하지 않아서 ‘알고리즘’ 대신 ‘방법’이라고 부르곤 한다.</p>
+<pre class="codebox">모든 간선의 흐름 f ← 0
+<span class="k">while</span> 잔여 그래프에 s에서 t로 가는 경로 P가 있다:
+    b ← P 위 잔여 용량의 최솟값          <span class="c"># 병목</span>
+    P의 각 간선 (u, v)에 대해:
+        (u, v)가 원래 간선이면 f(u, v) += b
+        아니면(역방향) f(v, u) −= b
+<span class="k">return</span> f</pre>
+    <p>용량이 모두 정수면 이 방법은 반드시 끝난다. 처음 흐름은 0이고, 증가할 때마다 병목은 1 이상의 정수라 값이 1 이상 늘며, 값은 s에서 나가는 용량의 합을 넘을 수 없기 때문이다. 같은 이유로 끝난 흐름도 모든 간선에서 정수다. 용량이 정수면 정수 최대 흐름이 존재한다는 이 사실을 <span class="term">정수성 정리</span><span class="en">(integrality theorem)</span>라고 하며, 뒤에서 매칭을 풀 때 중요하게 쓴다. 끝났을 때 정말 최대인지는 다섯째 절의 최대 흐름 최소 컷 정리가 보장한다.</p>
+    <p>그림 16-1의 네트워크에 BFS로 경로를 찾으며 돌리면 네 번 증가한다. s→a→c→t로 6, s→a→d→t로 5, s→b→d→t로 7, s→b→d→c→t로 2를 보내 값 20에서 멈춘다. 아래 시뮬레이터에서 두 그래프를 나란히 보며 따라가 보자.</p>
+
+    <div class="sim" id="sim-ff">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>포드-풀커슨을 한 단계씩: 흐름과 잔여 그래프</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><div class="fl-wrap"><canvas id="cv-ff"></canvas><span class="fl-cap">원래 그래프: 흐름/용량</span></div><div class="fl-wrap cv-sub"><canvas id="cv-ff-r"></canvas><span class="fl-cap">잔여 그래프: 잔여 용량(점선은 역방향)</span></div></div>
+        <pre class="codebox trace" id="ff-code"><span class="ln">모든 간선의 흐름 f ← 0</span><span class="ln">while 잔여 그래프에 s→t 경로 P가 있다:</span><span class="ln">  b ← P 위 잔여 용량의 최솟값 (병목)</span><span class="ln">  P를 따라 b만큼 보낸다</span><span class="ln">  (역방향을 지나면 원래 흐름을 b만큼 줄인다)</span><span class="ln">return f  (s에서 닿는 점들 = 최소 컷의 s쪽)</span></pre>
+      </div>
+      <div class="vars" id="ff-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>증가 경로</span><span><i style="background:var(--c1)"></i>흐름이 있는 간선</span><span><i style="background:var(--c2)"></i>역방향 잔여 간선</span><span><i style="background:var(--ok)"></i>s에서 닿는 점(끝난 뒤)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>경로 찾기</span><div class="seg" id="ff-pick"><button data-value="bfs" class="on">BFS (에드먼즈-카프)</button><button data-value="dfs">DFS</button></div></div>
+        <div class="ctrl"><span>네트워크</span><div class="seg" id="ff-g"><button data-value="book" class="on">그림 16-1</button><button data-value="rand">무작위</button></div></div>
+        <div class="ctrl"><span>네트워크 고치기</span><div class="seg" id="ff-mode"><button data-value="move" class="on">점 옮기기</button><button data-value="add">점 추가·삭제</button><button data-value="edge">간선 잇기·끊기</button><button data-value="weight">용량</button></div></div>
+        <label class="ctrl"><span>고른 간선의 용량 <output id="ff-w-out"></output></span><input type="range" id="ff-w" min="1" max="20" value="5"></label>
+        <div class="stepper" id="ff-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">흐름의 값</span><span class="v" id="ff-o1">—</span></div>
+        <div class="stat"><span class="k">증가 횟수</span><span class="v" id="ff-o2">—</span></div>
+        <div class="stat"><span class="k">이번 병목</span><span class="v" id="ff-o3">—</span></div>
+        <div class="stat"><span class="k">최소 컷 용량</span><span class="v" id="ff-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 증가가 두 단계다. 경로를 찾아 병목을 보이고(홀수 단계), 다음 단계에서 보낸다. ① 넷째 증가 s→b→d→c→t를 보자. 잔여 그래프의 점선(역방향)과 실선의 굵기가 어떻게 바뀌는지 본다. ② 마지막 단계에서는 s에서 잔여 그래프로 닿는 점이 초록으로 칠해지고, 그 경계를 건너는 원래 간선의 용량 합이 흐름의 값과 같다. ③ 간선을 더하거나 ‘용량’으로 간선을 누른 뒤 슬라이더로 바꿔 보자. s와 t는 지울 수 없다. 간선 잇기는 누른 순서대로 방향이 정해지고, 이미 있으면 지운다.</div>
+    </div>
+
+    <p>이제 경로를 직접 골라 보자. 잔여 그래프에서 s부터 정점을 차례로 눌러 경로를 만들면, t에 닿는 순간 병목만큼 흐른다. 잔여 용량이 없는 방향, 이미 지난 점, t로 이어지지 않는 막다른 점을 누르면 이유를 알려 준다. 더 이상 경로가 없다고 생각되면 ‘경로가 없다’를 누른다.</p>
+    <div class="sim" id="sim-aug">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>내 손으로 증가 경로 찾기</h3></div>
+      <div class="sim-view"><canvas id="cv-ag"></canvas></div>
+      <div class="practice-msg" id="ag-msg">s에서 시작한다. 다음 정점을 누르자.</div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>내가 만든 경로</span><span><i style="background:var(--text-dim)"></i>정방향 잔여 간선</span><span><i style="background:var(--c2)"></i>역방향 잔여 간선</span><span><i style="background:var(--ok)"></i>힌트</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>네트워크</span><div class="seg" id="ag-g"><button data-value="book" class="on">그림 16-1</button><button data-value="diamond">그림 16-2</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn" id="ag-clear">경로 지우기</button><button class="btn" id="ag-none">경로가 없다</button><button class="btn" id="ag-hint">힌트</button><button class="btn primary" id="ag-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힘 / 시도</span><span class="v" id="ag-o1">—</span></div>
+        <div class="stat"><span class="k">지금 흐름의 값</span><span class="v" id="ag-o2">—</span></div>
+        <div class="stat"><span class="k">내 증가 횟수</span><span class="v" id="ag-o3">—</span></div>
+        <div class="stat"><span class="k">최대 흐름</span><span class="v" id="ag-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점(원)을 누른다. 경로의 다음 점은 잔여 용량이 있는 간선으로 이어져야 하고, 그 점에서 t까지 계속 갈 수 있어야 한다. ① ‘그림 16-2’에서 일부러 s→a→b→t를 먼저 고른 뒤, 역방향 간선 b→a를 써서 값 2를 만들어 보자. ② 어떤 순서로 경로를 골라도 마지막 값은 같다. 증가 횟수는 고른 경로에 따라 달라진다. ③ 힌트는 BFS가 찾은 가장 짧은 증가 경로를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="ek">
+    <h2>나쁜 경로 선택과 에드먼즈-카프</h2>
+    <p>포드-풀커슨은 끝나기는 하지만 몇 번 만에 끝나는지는 경로를 고르는 방법에 달려 있다. 그림 16-2의 네트워크에서 바깥 네 간선의 용량을 C로 키우고 가운데 a→b만 1로 두자. 최대 흐름은 2C이고, s→a→t와 s→b→t로 두 번이면 끝난다. 그런데 매번 가운데 간선을 지나는 경로를 고르면 어떨까? s→a→b→t로 1을 보내면 b→a 역방향이 생기고, 다음에 s→b→a→t로 1을 보내면 다시 a→b가 열린다. 한 번에 1씩, 2C번을 증가해야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">바깥 간선의 용량이 C = 100인 그 네트워크에서, 매번 병목이 가장 작은 증가 경로를 고르면 몇 번 증가해야 끝날까?</p><p class="wi-hint">아래 시뮬레이터에서 C를 100으로 놓고 ‘심술궂은 선택’의 증가 횟수를 보자.</p><div class="opts">
+      <button class="opt">2번</button><button class="opt">100번</button><button class="opt" data-correct>200번</button>
+    </div><div class="quiz-exp">가운데 간선을 지나는 경로는 병목이 1이고, 방향을 번갈아 바꾸며 늘 하나씩 남아 있다. 최대 흐름이 2C = 200이고 한 번에 1씩만 늘므로 200번이다. 에드먼즈-카프는 간선 두 개짜리 경로를 먼저 찾아 2번에 끝낸다.</div></div>
+
+    <div class="sim" id="sim-bad">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>나쁜 경로 선택: 2C번 대 2번</h3></div>
+      <div class="sim-view"><canvas id="cv-bad"></canvas></div>
+      <div class="vars" id="bad-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>이번 증가 경로</span><span><i style="background:var(--c1)"></i>흐름/용량</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>바깥 간선 용량 C <output id="bad-c-out"></output></span><input type="range" id="bad-c" min="1" max="100" value="5"></label>
+        <div class="ctrl"><span>경로 고르기</span><div class="seg" id="bad-pick"><button data-value="worst" class="on">심술궂은 선택</button><button data-value="bfs">에드먼즈-카프(BFS)</button></div></div>
+        <div class="stepper" id="bad-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">흐름의 값</span><span class="v" id="bad-o1">—</span></div>
+        <div class="stat"><span class="k">심술궂은 선택의 증가 횟수</span><span class="v" id="bad-o2">—</span></div>
+        <div class="stat"><span class="k">BFS의 증가 횟수</span><span class="v" id="bad-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ‘심술궂은 선택’은 매번 잔여 그래프의 모든 단순 경로 중 병목이 가장 작은 것을 고른다. ① C를 키우면 증가 횟수가 2C로 늘지만, BFS는 C와 상관없이 2번이다. ② 한 단계씩 넘기며 가운데 간선이 a→b와 b→a로 번갈아 쓰이는 것을 보자. 용량이 무리수면 포드-풀커슨이 끝나지 않고 최대 흐름이 아닌 값으로 수렴하는 예도 알려져 있다. 이 시뮬레이터는 정수 용량만 다룬다.</div>
+    </div>
+
+    <p>C가 1,000이면 심술궂은 선택은 2,000번, BFS는 2번이다. 용량의 크기가 증가 횟수를 좌우한다는 것이 문제다. 1972년 잭 에드먼즈와 리처드 카프는 증가 경로를 BFS로, 즉 <b>간선 수가 가장 적은 경로</b>로 고르기만 하면 증가 횟수가 용량과 상관없이 O(VE) 이하라는 것을 보였다. 이것이 <span class="term">에드먼즈-카프 알고리즘</span><span class="en">(Edmonds–Karp algorithm)</span>이고, 증가 한 번에 BFS가 O(E)이므로 전체는 O(VE²)다.</p>
+    <p>핵심은 두 가지 관찰이다. 첫째, BFS로 증가하면 s에서 각 정점까지 잔여 그래프의 최단 거리(간선 수)가 줄어들지 않는다. 증가로 새로 생기는 간선은 모두 역방향 간선인데, 최단 경로 위의 간선 (u, v)는 거리가 u보다 v가 1 크므로, 그 반대인 (v, u)는 거리를 줄여 주지 못한다. 둘째, 증가할 때마다 병목인 간선이 하나 이상 꽉 차서 사라지고, 같은 간선이 다시 병목이 되려면 그 사이 반대 방향으로 흐름이 지나야 해서 그 끝점의 거리가 2 이상 늘어난다. 거리는 V를 넘지 않으므로 간선 하나가 병목이 되는 횟수는 O(V)번, 전체 증가는 O(VE)번이다.</p>
+<pre class="codebox"><span class="k">from</span> collections <span class="k">import</span> deque
+
+<span class="k">def</span> max_flow(n, edges, s, t):
+    cap = [[<span class="n">0</span>] * n <span class="k">for</span> _ <span class="k">in</span> range(n)]   <span class="c"># 잔여 용량(인접 행렬)</span>
+    adj = [[] <span class="k">for</span> _ <span class="k">in</span> range(n)]
+    <span class="k">for</span> u, v, c <span class="k">in</span> edges:
+        <span class="k">if</span> cap[u][v] == <span class="n">0</span> <span class="k">and</span> cap[v][u] == <span class="n">0</span>:
+            adj[u].append(v)
+            adj[v].append(u)
+        cap[u][v] += c
+    flow = <span class="n">0</span>
+    <span class="k">while</span> <span class="k">True</span>:
+        prev = [-<span class="n">1</span>] * n
+        prev[s] = s
+        q = deque([s])
+        <span class="k">while</span> q <span class="k">and</span> prev[t] == -<span class="n">1</span>:      <span class="c"># BFS: 간선 수가 가장 적은 경로</span>
+            u = q.popleft()
+            <span class="k">for</span> v <span class="k">in</span> adj[u]:
+                <span class="k">if</span> prev[v] == -<span class="n">1</span> <span class="k">and</span> cap[u][v] &gt; <span class="n">0</span>:
+                    prev[v] = u
+                    q.append(v)
+        <span class="k">if</span> prev[t] == -<span class="n">1</span>:
+            <span class="k">return</span> flow                 <span class="c"># 증가 경로가 없다</span>
+        b, v = float(<span class="s">"inf"</span>), t
+        <span class="k">while</span> v != s:                   <span class="c"># 병목 찾기</span>
+            b = min(b, cap[prev[v]][v])
+            v = prev[v]
+        v = t
+        <span class="k">while</span> v != s:                   <span class="c"># 흘려보내기</span>
+            cap[prev[v]][v] -= b
+            cap[v][prev[v]] += b        <span class="c"># 역방향 잔여 용량</span>
+            v = prev[v]
+        flow += b</pre>
+    <p>O(VE²)는 최악의 경우를 묶는 상한일 뿐이고, 실제 네트워크에서는 증가 횟수가 이보다 훨씬 적은 경우가 많다. 아래 시뮬레이터는 무작위 도로망 30개에서 DFS로 아무 경로나 고를 때와 BFS로 고를 때의 증가 횟수를 비교한다. 더 큰 네트워크에는 디닉 알고리즘처럼 BFS로 층을 나눈 뒤 한꺼번에 여러 경로를 보내는 더 빠른 방법을 쓴다.</p>
+
+    <div class="sim" id="sim-race">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>무작위 도로망 30개: DFS 경로 대 BFS 경로</h3></div>
+      <div class="sim-view"><canvas id="cv-race"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>네트워크 하나(가로 BFS, 세로 DFS의 증가 횟수)</span><span><i style="background:var(--text-faint)"></i>같은 횟수 선</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>정점 수 <output id="race-n-out"></output></span><input type="range" id="race-n" min="10" max="60" step="5" value="30"></label>
+        <div class="ctrl"><span>용량 범위</span><div class="seg" id="race-cap"><button data-value="10">1~10</button><button data-value="100" class="on">1~100</button><button data-value="10000">1~10,000</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="race-go">네트워크 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">DFS 평균 증가</span><span class="v" id="race-o1">—</span></div>
+        <div class="stat"><span class="k">BFS 평균 증가</span><span class="v" id="race-o2">—</span></div>
+        <div class="stat"><span class="k">DFS가 더 많았던 네트워크</span><span class="v" id="race-o3">—</span></div>
+        <div class="stat"><span class="k">최대 흐름 값이 같은가</span><span class="v" id="race-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 점 하나가 네트워크 하나다. 대각선 위에 있으면 DFS가 더 많이 증가했다. ① 이런 무작위 도로망에서는 차이가 작아서 점 대부분이 대각선 근처에 모인다. 증가 경로가 몇 개 안 되는 작은 네트워크이기 때문이다. 앞의 다이아몬드처럼 구조가 나빠야 차이가 크게 벌어진다. 에드먼즈-카프의 가치는 평균이 아니라 최악의 경우를 막는 데 있다. ② 정점 수와 용량 범위를 바꿔도 두 방법의 최대 흐름 값은 늘 같다. 경로 고르는 방법은 속도만 바꾼다. 네트워크는 무작위 도로망의 간선을 대부분 서쪽에서 동쪽으로 향하게 하고, 가장 서쪽 점을 s, 가장 동쪽 점을 t로 둔 가상의 예다. 여기서 DFS는 스택으로 찾은 첫 경로를 쓴다.</div>
+    </div>
+  </section>
+
+  <section id="mincut">
+    <h2>최대 흐름 최소 컷 정리</h2>
+    <p>포드-풀커슨이 멈췄을 때 그 흐름이 정말 최대일까? 이를 확인하는 도구가 컷이다. 정점을 s가 속한 편 S와 t가 속한 편 T로 나눈 것을 <span class="term">s-t 컷</span><span class="en">(s-t cut)</span>이라 하고, S에서 T로 가는 원래 간선의 용량 합을 <span class="term">컷의 용량</span><span class="en">(capacity of a cut)</span>이라 한다. T에서 S로 가는 간선은 더하지 않는다.</p>
+    <p>어떤 흐름이든 s에서 t로 가려면 컷을 건너야 한다. 보존 때문에 흐름의 값은 “S에서 T로 건너간 흐름 − T에서 S로 되돌아온 흐름”과 정확히 같고, 앞의 것은 컷의 용량 이하, 뒤의 것은 0 이상이다. 그러므로 <b>어떤 흐름의 값도 어떤 컷의 용량보다 클 수 없다</b>. 최대 흐름 ≤ 최소 컷이다.</p>
+    <div class="callout"><strong>최대 흐름 최소 컷 정리</strong><p>흐름 네트워크에서 최대 흐름의 값은 최소 컷의 용량과 같다. 그리고 흐름 f에 대해 다음 세 가지는 서로 같은 말이다. ① f는 최대 흐름이다. ② f의 잔여 그래프에 증가 경로가 없다. ③ 어떤 컷의 용량이 f의 값과 같다.</p></div>
+    <p>①이면 ②는 당연하다(증가 경로가 있으면 더 늘릴 수 있다). ③이면 ①도 앞 문단의 부등식에서 나온다. 남은 것은 ②에서 ③으로 가는 길이다. 증가 경로가 없을 때, 잔여 그래프에서 s에서 닿는 정점들을 S, 나머지를 T라고 하자. t는 닿지 않으니 T에 있다. S에서 T로 가는 원래 간선 (u, v)는 꽉 차 있어야 한다. 아니면 잔여 용량이 남아 v도 닿았을 것이다. T에서 S로 가는 원래 간선은 흐름이 0이어야 한다. 아니면 역방향 잔여 간선으로 닿았을 것이다. 그러면 흐름의 값이 정확히 이 컷의 용량이 된다.</p>
+    <p>이 증명은 최소 컷을 찾는 방법이기도 하다. 최대 흐름을 구한 뒤 잔여 그래프에서 s로부터 BFS를 한 번 더 하면 된다. 그림 16-1에서는 s, a, b가 S이고, 건너는 간선 a→c(6), a→d(5), b→d(9)의 합 20이 최대 흐름과 같다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 320" role="img" aria-label="최대 흐름을 보낸 뒤 s에서 닿는 정점 s, a, b를 칠한 최소 컷과 그 컷을 건너는 간선 세 개"><defs><marker id="m16c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-acc2-soft s-line"/></marker></defs><path d="M20 20H330C420 20 420 300 330 300H20Z" class="f-acc-soft"/><text x="40" y="44" class="t-dim">S = {s, a, b}</text><text x="780" y="44" text-anchor="end" class="t-dim">T</text><path d="M94 151.8L263.2 65.1" class="s-line" marker-end="url(#m16c)"/><path d="M94 168.2L263.2 254.9" class="s-line" marker-end="url(#m16c)"/><path d="M281 74L281 244" class="s-line" marker-end="url(#m16c)"/><path d="M299 56L499 56" class="s-acc" style="stroke-width:4" marker-end="url(#m16c)"/><path d="M294.6 67.8L503.9 250.8" class="s-acc" style="stroke-width:4" marker-end="url(#m16c)"/><path d="M299 264L499 264" class="s-acc" style="stroke-width:4" marker-end="url(#m16c)"/><path d="M519 246L519 76" class="s-line" marker-end="url(#m16c)"/><path d="M535 64.2L704.2 150.9" class="s-line" marker-end="url(#m16c)"/><path d="M535 255.8L704.2 169.1" class="s-line" marker-end="url(#m16c)"/><rect x="386.5" y="46" width="26" height="20" rx="5" class="f-elev s-line"/><text x="399.5" y="60.5" text-anchor="middle" class="t-mono">6</text><rect x="386.6" y="149.7" width="26" height="20" rx="5" class="f-elev s-line"/><text x="399.6" y="164.2" text-anchor="middle" class="t-mono">5</text><rect x="386.5" y="254" width="26" height="20" rx="5" class="f-elev s-line"/><text x="399.5" y="268.5" text-anchor="middle" class="t-mono">9</text><circle cx="78" cy="160" r="18" style="fill:var(--c1)"/><text x="78" y="165" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">s</text><circle cx="722" cy="160" r="18" style="fill:var(--c2)"/><text x="722" y="165" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">t</text><circle cx="281" cy="56" r="18" style="fill:var(--c1)"/><text x="281" y="61" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">a</text><circle cx="281" cy="264" r="18" style="fill:var(--c1)"/><text x="281" y="269" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">b</text><circle cx="519" cy="56" r="18" style="fill:var(--c2)"/><text x="519" y="61" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">c</text><circle cx="519" cy="264" r="18" style="fill:var(--c2)"/><text x="519" y="269" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">d</text><text x="400" y="314" text-anchor="middle" class="t">컷의 용량 6 + 5 + 9 = 20 = 최대 흐름 20</text></svg>
+      <figcaption><b>그림 16-3.</b> 그림 16-1의 최소 컷. 최대 흐름을 보낸 뒤 잔여 그래프에서 s로부터 닿는 점은 s, a, b다(칠한 영역). S에서 T로 가는 간선 세 개는 모두 꽉 찼고 용량 합이 6 + 5 + 9 = 20이다. T에서 S로 가는 간선은 없다. 이 도로망의 진짜 병목은 창고 앞이 아니라 a·b와 c·d 사이다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">그림 16-1에서 a→b의 용량을 4에서 10으로 늘리면 최대 흐름은?</p><p class="wi-hint">아래 시뮬레이터에서 ‘용량 바꾸기’로 a→b를 누르고 슬라이더를 옮겨 보자.</p><div class="opts">
+      <button class="opt">26으로 는다</button><button class="opt">22로 는다</button><button class="opt" data-correct>20 그대로다</button>
+    </div><div class="quiz-exp">a→b는 최소 컷 {s, a, b}의 안쪽에 있어 컷을 건너지 않는다. 그 컷의 용량 20은 그대로이므로 최대 흐름도 20을 넘지 못한다. 최대 흐름을 늘리려면 모든 최소 컷에 걸친 간선, 여기서는 a→c, a→d, b→d 중 하나를 늘려야 한다.</div></div>
+
+    <div class="sim" id="sim-cut">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>컷을 직접 그어 보기: 병목은 어디에 있나</h3></div>
+      <div class="sim-view"><canvas id="cv-cut"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>S 쪽 정점</span><span><i style="background:var(--c2)"></i>T 쪽 정점</span><span><i style="background:var(--accent)"></i>S→T 간선(용량에 더함)</span><span><i style="background:var(--warn)"></i>T→S 간선(더하지 않음)</span><span><i style="background:var(--ok)"></i>최소 컷 간선</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>누르면</span><div class="seg" id="cut-mode"><button data-value="pick" class="on">컷 만들기(정점)</button><button data-value="weight">용량 바꾸기(간선)</button></div></div>
+        <label class="ctrl"><span>고른 간선의 용량 <output id="cut-w-out"></output></span><input type="range" id="cut-w" min="1" max="20" value="5"></label>
+        <label class="check"><input type="checkbox" id="cut-show" checked> 최소 컷 보기</label>
+        <div class="btn-row"><button class="btn" id="cut-reset">처음 네트워크로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">내 컷의 용량</span><span class="v" id="cut-o1">—</span></div>
+        <div class="stat"><span class="k">최대 흐름</span><span class="v" id="cut-o2">—</span></div>
+        <div class="stat"><span class="k">최소 컷 간선</span><span class="v" id="cut-o3">—</span></div>
+        <div class="stat"><span class="k">내 컷이 최소인가</span><span class="v" id="cut-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 정점을 눌러 S와 T를 오가게 하며 컷의 용량을 재 보자. s는 언제나 S, t는 언제나 T다. 어떤 컷도 20보다 작지 않다. ② ‘용량 바꾸기’로 a→c를 12로 올려 보자. 최대 흐름은 21로 1만 늘고, 최소 컷은 s→a(12)와 b→d(9)로 옮겨 간다. 병목 간선은 용량을 늘리는 순간 다른 곳으로 옮겨 간다. ③ 최소 컷이 여러 개일 수 있다. 초록 표시는 잔여 그래프에서 s로부터 닿는 점으로 만든 컷(s에 가장 가까운 최소 컷)이다.</div>
+    </div>
+    <p>최소 컷은 그 자체로도 쓸모가 있다. 통신망에서 몇 개의 회선이 끊기면 두 지점이 갈라지는지, 사진에서 전경과 배경을 나누는 경계를 어디에 그을지(이미지 분할) 같은 문제가 최소 컷으로 바뀐다. 골목지도라면 “어느 구간을 넓혀야 퇴근 시간 배송량이 느는가”의 답이 최소 컷의 간선이다.</p>
+  </section>
+
+  <section id="matching">
+    <h2>배달 기사와 주문 짝짓기</h2>
+    <p>피크 시간에 배달 기사 다섯 명과 주문 다섯 건이 있다. 기사마다 위치와 이동 수단 때문에 맡을 수 있는 주문이 정해져 있고, 한 기사는 주문 하나만, 한 주문은 기사 한 명에게만 간다. 최대한 많은 주문을 배정하려면? 기사와 주문을 두 편의 정점으로, “맡을 수 있다”를 간선으로 두면 이분 그래프(<a href="graph.html">12장</a>)가 된다. 간선 중 끝점을 공유하지 않는 것들의 집합을 <span class="term">매칭</span><span class="en">(matching)</span>이라 하고, 크기가 가장 큰 매칭이 <span class="term">최대 매칭</span><span class="en">(maximum matching)</span>이다.</p>
+    <p>흐름으로 바꾸는 방법은 간단하다. 새 소스 s에서 모든 기사로 용량 1인 간선을, 모든 주문에서 새 싱크 t로 용량 1인 간선을 잇고, 기사→주문 간선도 용량 1로 둔다. 정수성 정리에 따라 최대 흐름은 간선마다 0 또는 1이고, 흐름 1이 지나는 기사→주문 간선들이 정확히 매칭이 된다. s→기사의 용량이 1이라 기사는 하나만, 주문→t의 용량이 1이라 주문도 하나만 받는다. 최대 흐름의 값이 최대 매칭의 크기다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 320" role="img" aria-label="배달 기사 다섯 명과 주문 다섯 건의 이분 그래프에 소스와 싱크를 더한 흐름 네트워크와 최대 매칭"><defs><marker id="m16d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="f-acc2-soft s-line"/></marker></defs><text x="226" y="16" text-anchor="middle" class="t-dim">기사</text><text x="574" y="16" text-anchor="middle" class="t-dim">주문</text><path d="M74.5 156.4L241.3 58.2" class="s-line" marker-end="url(#m16d)"/><path d="M76 159.8L239.7 111.6" class="s-line" marker-end="url(#m16d)"/><path d="M76.6 164L239 164" class="s-line" marker-end="url(#m16d)"/><path d="M76 168.2L239.7 216.4" class="s-line" marker-end="url(#m16d)"/><path d="M74.5 171.6L241.3 269.8" class="s-line" marker-end="url(#m16d)"/><path d="M271 49.6L527 49.6" class="s-line" stroke-dasharray="4 4" marker-end="url(#m16d)"/><path d="M270.7 52.5L527.3 103.5" class="s-acc" style="stroke-width:4" marker-end="url(#m16d)"/><path d="M270.7 103.9L527.3 52.9" class="s-acc" style="stroke-width:4" marker-end="url(#m16d)"/><path d="M270.7 161.1L527.3 110.1" class="s-line" stroke-dasharray="4 4" marker-end="url(#m16d)"/><path d="M269.9 169.5L528.2 272.1" class="s-acc" style="stroke-width:4" marker-end="url(#m16d)"/><path d="M270.7 218.3L527.3 167.3" class="s-line" stroke-dasharray="4 4" marker-end="url(#m16d)"/><path d="M271 221.2L527 221.2" class="s-acc" style="stroke-width:4" marker-end="url(#m16d)"/><path d="M269.9 272.9L528.2 170.3" class="s-acc" style="stroke-width:4" marker-end="url(#m16d)"/><path d="M556.9 57.2L723.7 155.4" class="s-line" marker-end="url(#m16d)"/><path d="M558.4 111L722.1 159.2" class="s-line" marker-end="url(#m16d)"/><path d="M559 164L721.4 164" class="s-line" marker-end="url(#m16d)"/><path d="M558.4 217L722.1 168.8" class="s-line" marker-end="url(#m16d)"/><path d="M556.9 270.8L723.7 172.6" class="s-line" marker-end="url(#m16d)"/><rect x="145.4" y="97" width="26" height="20" rx="5" class="f-elev s-line"/><text x="158.4" y="111.5" text-anchor="middle" class="t-mono">1</text><rect x="627.8" y="96.6" width="26" height="20" rx="5" class="f-elev s-line"/><text x="640.8" y="111.1" text-anchor="middle" class="t-mono">1</text><circle cx="61.6" cy="164" r="15" class="f-surface s-line"/><text x="61.6" y="169" text-anchor="middle" class="t" style="font-weight:700">s</text><circle cx="738.4" cy="164" r="15" class="f-surface s-line"/><text x="738.4" y="169" text-anchor="middle" class="t" style="font-weight:700">t</text><circle cx="256" cy="49.6" r="15" class="f-surface s-line"/><text x="256" y="54.6" text-anchor="middle" class="t" style="font-weight:700">K1</text><circle cx="256" cy="106.8" r="15" class="f-surface s-line"/><text x="256" y="111.8" text-anchor="middle" class="t" style="font-weight:700">K2</text><circle cx="256" cy="164" r="15" class="f-surface s-line"/><text x="256" y="169" text-anchor="middle" class="t" style="font-weight:700">K3</text><circle cx="256" cy="221.2" r="15" class="f-surface s-line"/><text x="256" y="226.2" text-anchor="middle" class="t" style="font-weight:700">K4</text><circle cx="256" cy="278.4" r="15" class="f-surface s-line"/><text x="256" y="283.4" text-anchor="middle" class="t" style="font-weight:700">K5</text><circle cx="544" cy="49.6" r="15" class="f-surface s-line"/><text x="544" y="54.6" text-anchor="middle" class="t" style="font-weight:700">O1</text><circle cx="544" cy="106.8" r="15" class="f-surface s-line"/><text x="544" y="111.8" text-anchor="middle" class="t" style="font-weight:700">O2</text><circle cx="544" cy="164" r="15" class="f-surface s-line"/><text x="544" y="169" text-anchor="middle" class="t" style="font-weight:700">O3</text><circle cx="544" cy="221.2" r="15" class="f-surface s-line"/><text x="544" y="226.2" text-anchor="middle" class="t" style="font-weight:700">O4</text><circle cx="544" cy="278.4" r="15" class="f-surface s-line"/><text x="544" y="283.4" text-anchor="middle" class="t" style="font-weight:700">O5</text><text x="400" y="314" text-anchor="middle" class="t-dim">모든 용량 1 · 최대 흐름 5 = 최대 매칭 5쌍</text></svg>
+      <figcaption><b>그림 16-4.</b> 이분 매칭을 흐름 네트워크로. 왼쪽의 기사(K)와 오른쪽의 주문(O) 사이 간선에 소스 s와 싱크 t를 더하고 모든 용량을 1로 둔다. 굵은 선은 아래 시뮬레이터의 예제에서 구한 최대 매칭(5쌍)이다.</figcaption>
+    </figure>
+    <p>매칭에서 증가 경로는 특별한 모양이 된다. 짝이 없는 기사에서 출발해 짝이 아닌 간선과 짝인 간선(역방향)을 번갈아 지나 짝이 없는 주문에서 끝나는 <span class="term">교대 경로</span><span class="en">(alternating path)</span>다. 이 경로를 따라 짝을 뒤집으면 기존 짝 몇 개가 바뀌면서 짝의 수가 하나 는다. 아래 예제의 마지막 증가는 K2–O1–K1–O2–K3–O5로, K1은 O1 대신 O2를, K3는 O2 대신 O5를 맡고 K2가 O1을 맡는다.</p>
+
+    <div class="sim" id="sim-match">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배달 기사와 주문: 증가 경로가 짝을 바꾼다</h3></div>
+      <div class="sim-view"><canvas id="cv-mt"></canvas></div>
+      <div class="vars" id="mt-vars"></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>지금 짝</span><span><i style="background:var(--accent)"></i>이번 증가 경로</span><span><i style="background:var(--bad)"></i>이번에 풀린 짝</span><span><i style="background:var(--text-faint)"></i>맡을 수 있음</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="mt-g"><button data-value="book" class="on">본문 예제</button><button data-value="rand">무작위</button><button data-value="empty">빈 표</button></div></div>
+        <div class="btn-row"><button class="btn" id="mt-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="mt-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">매칭 크기</span><span class="v" id="mt-o1">—</span></div>
+        <div class="stat"><span class="k">증가 횟수</span><span class="v" id="mt-o2">—</span></div>
+        <div class="stat"><span class="k">짝을 바꾼 증가</span><span class="v" id="mt-o3">—</span></div>
+        <div class="stat"><span class="k">짝을 못 찾은 기사</span><span class="v" id="mt-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 기사(왼쪽)를 누른 뒤 주문(오른쪽)을 누르면 “맡을 수 있음” 간선이 생기거나 없어지고, 처음부터 다시 계산한다. ① 본문 예제를 한 단계씩 넘기며 넷째와 다섯째 증가가 기존 짝을 바꾸는 것을 보자. ② 한 주문만 맡을 수 있는 기사 둘을 만들면 둘 중 한 명은 끝내 짝을 찾지 못한다. ③ 증가 경로는 BFS(에드먼즈-카프)로 찾으므로 짧은 경로가 먼저 나온다.</div>
+    </div>
+
+    <p>기사가 주문을 두 건까지 묶어 배달할 수 있다면 s→기사 간선의 용량만 2로 바꾸면 된다. 이처럼 흐름으로 바꿔 놓으면 조건을 용량으로 표현하기 쉽다. 매칭만 푸는 전용 알고리즘도 있다. 짝이 없는 기사마다 DFS로 교대 경로를 찾는 방법은 아래처럼 짧다. 이분 그래프에서 최대 매칭의 크기는 모든 간선을 덮는 데 필요한 최소 정점 수와 같다는 쾨니그 정리, 짝마다 비용이 있을 때 비용 합이 최소인 완전 매칭을 찾는 헝가리안 알고리즘도 같은 줄기에 있다.</p>
+<pre class="codebox"><span class="k">def</span> max_matching(adj, n_orders):        <span class="c"># adj[k] = 기사 k가 맡을 수 있는 주문들</span>
+    match = [-<span class="n">1</span>] * n_orders             <span class="c"># match[o] = 주문 o를 맡은 기사</span>
+    <span class="k">def</span> assign(k, seen):
+        <span class="k">for</span> o <span class="k">in</span> adj[k]:
+            <span class="k">if</span> <span class="k">not</span> seen[o]:
+                seen[o] = <span class="k">True</span>
+                <span class="k">if</span> match[o] == -<span class="n">1</span> <span class="k">or</span> assign(match[o], seen):
+                    match[o] = k                <span class="c"># 교대 경로를 따라 짝을 뒤집는다</span>
+                    <span class="k">return</span> <span class="k">True</span>
+        <span class="k">return</span> <span class="k">False</span>
+    <span class="k">return</span> sum(assign(k, [<span class="k">False</span>] * n_orders) <span class="k">for</span> k <span class="k">in</span> range(len(adj)))</pre>
+  </section>
+
+  <section id="model">
+    <h2>흐름 문제로 바꿔 풀기</h2>
+    <p>최대 흐름의 진짜 힘은 알고리즘보다 모델링에 있다. 문제를 흐름 네트워크로 옮기기만 하면 같은 코드가 답을 준다. 자주 쓰는 변형은 몇 가지로 정리된다.</p>
+    <ol class="steps-box">
+      <li><b>출발점이나 도착점이 여럿이면</b> 새 소스 하나에서 모든 출발점으로, 모든 도착점에서 새 싱크 하나로 간선을 잇는다(<span class="term">슈퍼 소스</span><span class="en">(super source)</span>). 간선 용량은 그 지점의 공급량·수요량으로 둔다.</li>
+      <li><b>정점에도 용량이 있으면</b> 정점 v를 v<sub>in</sub>과 v<sub>out</sub>으로 나누고 그 사이에 v의 용량을 가진 간선 하나를 둔다(<span class="term">정점 분할</span><span class="en">(vertex splitting)</span>). 교차로 하나가 시간당 처리할 수 있는 오토바이 수가 이렇게 들어간다.</li>
+      <li><b>길이 양방향이면</b> 같은 용량의 방향 간선 두 개로 바꾼다. 서로 반대 방향 흐름이 동시에 있으면 상쇄해도 되므로 문제가 없다.</li>
+      <li><b>“서로 겹치지 않는 경로가 몇 개인가”를 묻는다면</b> 모든 간선 용량을 1로 둔 최대 흐름이다. 정점이 겹치지 않아야 하면 정점 분할까지 한다.</li>
+      <li><b>답의 크기를 의심한다.</b> 최대 흐름이 기대보다 작으면 최소 컷을 출력해 어느 간선이 막고 있는지 본다. 모델링 실수(빠진 간선, 잘못된 방향)가 대개 거기서 드러난다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>흐름은 간선마다 0 이상 용량 이하이고, s와 t가 아닌 정점에서 들어온 만큼 나간다. 흐름의 값은 s에서 나간 양이다.</li>
+    <li>잔여 그래프는 남은 용량 c − f인 정방향 간선과, 보낸 흐름 f만큼 되돌릴 수 있는 역방향 간선으로 이루어진다. 역방향 간선 없이 탐욕적으로 보내면 최대에 못 미친 채 막힐 수 있다.</li>
+    <li>포드-풀커슨은 잔여 그래프의 증가 경로를 따라 병목만큼 보내는 일을 경로가 없을 때까지 되풀이한다. 용량이 정수면 반드시 끝나고 정수 흐름을 준다.</li>
+    <li>경로를 나쁘게 고르면 증가 횟수가 용량에 비례한다(예: 2C번). 에드먼즈-카프는 BFS로 가장 짧은 경로를 골라 증가 횟수를 O(VE), 전체를 O(VE²)로 묶는다.</li>
+    <li>최대 흐름의 값은 최소 컷의 용량과 같다. 끝난 잔여 그래프에서 s로부터 닿는 점들이 최소 컷의 s쪽이다.</li>
+    <li>최소 컷의 간선이 병목이다. 컷 안쪽 간선의 용량을 늘려도 최대 흐름은 그대로다.</li>
+    <li>이분 매칭은 s→왼쪽, 왼쪽→오른쪽, 오른쪽→t의 용량을 모두 1로 둔 최대 흐름이고, 증가 경로는 기존 짝을 바꾸는 교대 경로다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>용량이 7인 간선 (u, v)에 흐름 3이 흐른다. 잔여 그래프에서 u→v와 v→u의 잔여 용량은?</p><div class="opts">
+      <button class="opt">u→v 7, v→u 3</button><button class="opt" data-correct>u→v 4, v→u 3</button><button class="opt">u→v 4, v→u 0</button><button class="opt">u→v 3, v→u 4</button>
+    </div><div class="quiz-exp">정방향은 남은 용량 7 − 3 = 4이고, 역방향은 이미 보낸 3을 되돌릴 수 있으므로 3이다. v→u를 0으로 두면 흐름을 되돌릴 수 없어 탐욕처럼 막힐 수 있다.</div></div>
+    <div class="quiz-q"><p>정점 d에 a→d로 5, b→d로 9가 들어온다. d에서 나가는 간선은 d→c(용량 3)와 d→t(용량 12) 둘이다. 흐름 보존을 지키면서 d→t로 보낼 수 있는 양의 범위는?</p><div class="opts">
+      <button class="opt">0 이상 12 이하</button><button class="opt">12 이상 14 이하</button><button class="opt" data-correct>11 이상 12 이하</button><button class="opt">정확히 14</button>
+    </div><div class="quiz-exp">나가는 양의 합이 14여야 한다. d→c는 많아야 3이므로 d→t는 적어도 11이고, 용량 때문에 많아야 12다. 그림 16-1의 최대 흐름은 d→c 2, d→t 12를 쓴다.</div></div>
+    <div class="quiz-q"><p>s, a, t와 간선 s→a(5), a→t(3), s→t(2), t→a(4)가 있다. 컷 S = {s, a}의 용량은?</p><div class="opts">
+      <button class="opt" data-correct>5</button><button class="opt">9</button><button class="opt">7</button><button class="opt">14</button>
+    </div><div class="quiz-exp">S에서 T로 가는 간선만 더한다. a→t(3)와 s→t(2)로 5다. t→a(4)는 T에서 S로 오는 간선이라 더하지 않고, s→a는 S 안의 간선이다. 9는 t→a까지 더한 잘못된 값이다.</div></div>
+    <div class="quiz-q"><p>최대 흐름을 구했더니 최소 컷이 단 하나였다. 용량이 모두 정수일 때, 그 최소 컷에 속한 간선 하나의 용량을 1 늘리면 최대 흐름은?</p><div class="opts">
+      <button class="opt">그대로다</button><button class="opt">2 이상 늘 수 있다</button><button class="opt">줄어들 수도 있다</button><button class="opt" data-correct>정확히 1 는다</button>
+    </div><div class="quiz-exp">그 컷의 용량은 1 늘어난다. 다른 컷은 모두 원래 최소보다 크고 용량이 정수이므로 적어도 최소 + 1이다. 그래서 새 최소 컷의 용량은 정확히 최소 + 1이고, 최대 흐름도 정확히 1 는다. 최소 컷이 여럿이면 다른 최소 컷이 막아 그대로일 수 있다.</div></div>
+    <div class="quiz-q"><p>포드-풀커슨을 구현하면서 증가할 때 정방향 잔여 용량만 줄이고 역방향 잔여 용량을 늘리지 않았다. 어떤 일이 생길까?</p><div class="opts">
+      <button class="opt">결과는 맞지만 느려진다</button><button class="opt">무한 루프에 빠진다</button><button class="opt" data-correct>최대보다 작은 흐름에서 멈출 수 있다</button><button class="opt">흐름 보존이 깨진다</button>
+    </div><div class="quiz-exp">역방향 간선이 없으면 이미 보낸 흐름을 되돌릴 수 없어 그림 16-2처럼 처음 고른 경로가 나쁘면 더 갈 길이 없다고 판단하고 멈춘다. 보존은 지켜지고, 증가마다 값이 늘어나니 무한 루프도 아니다. 다만 답이 틀린다.</div></div>
+    <div class="quiz-q"><p>정점 V = 100, 간선 E = 1,000인 네트워크에 에드먼즈-카프를 쓴다. 이론적으로 증가 횟수의 상한은 대략 어느 정도인가?</p><div class="opts">
+      <button class="opt">최대 흐름의 값만큼</button><button class="opt" data-correct>VE = 10⁵번 정도</button><button class="opt">VE² = 10⁸번 정도</button><button class="opt">2^V번</button>
+    </div><div class="quiz-exp">BFS로 고르면 증가 횟수는 O(VE)이고 용량과 상관없다. VE² = 10⁸은 증가 한 번마다 드는 BFS 비용 O(E)까지 곱한 전체 시간의 상한이다. 최대 흐름의 값만큼은 경로를 아무렇게나 고를 때의 상한이다.</div></div>
+    <div class="quiz-q"><p>배달 기사 4명과 주문 6건의 최대 매칭을 흐름으로 푼다. 기사마다 주문을 최대 2건까지 맡을 수 있게 하려면 무엇을 바꿔야 할까?</p><div class="opts">
+      <button class="opt">기사→주문 간선의 용량을 2로</button><button class="opt">주문→t 간선의 용량을 2로</button><button class="opt">t에서 기사로 가는 간선을 더한다</button><button class="opt" data-correct>s→기사 간선의 용량을 2로</button>
+    </div><div class="quiz-exp">기사가 받을 수 있는 총량은 s→기사 간선이 정한다. 기사→주문을 2로 하면 한 기사가 같은 주문을 두 번 맡는 셈이 되고, 주문→t를 2로 하면 한 주문을 두 기사가 나눠 맡게 된다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const NM = (v) => (v === 0 ? "s" : v === 1 ? "t" : String.fromCharCode(95 + v));
+  const BOOK = () => ({ n: 6, xy: [[0.04, 0.5], [0.96, 0.5], [0.33, 0.1], [0.33, 0.9], [0.67, 0.1], [0.67, 0.9]], edges: [[0, 2, 12], [0, 3, 10], [2, 3, 4], [2, 4, 6], [2, 5, 5], [3, 5, 9], [5, 4, 3], [4, 1, 10], [5, 1, 12]] });
+  const DIAMOND = (C) => ({ n: 4, xy: [[0.05, 0.5], [0.95, 0.5], [0.5, 0.08], [0.5, 0.92]], edges: [[0, 2, C], [0, 3, C], [2, 3, 1], [2, 1, C], [3, 1, C]] });
+
+  /* ---------- 장 안의 계산(검사 스크립트가 꺼내 검증한다) ---------- */
+  function buildRes(n, edges) {
+    const to = [], cap = [], head = AL.range(n, () => []);
+    edges.forEach(([u, v, c]) => { head[u].push(to.length); to.push(v); cap.push(c); head[v].push(to.length); to.push(u); cap.push(0); });
+    return { to, cap, head };
+  }
+  function ffTrace(n, edges, s, t, pick) {
+    const { to, cap, head } = buildRes(n, edges), steps = [];
+    let flow = 0;
+    const find = () => {
+      if (pick === "worst") {
+        let best = null; const onp = new Array(n).fill(false), arcs = [];
+        const go = (u, b) => {
+          if (u === t) { if (!best || b < best.b) best = { b, arcs: arcs.slice() }; return; }
+          onp[u] = true;
+          for (const e of head[u]) if (cap[e] > 0 && !onp[to[e]]) { arcs.push(e); go(to[e], Math.min(b, cap[e])); arcs.pop(); }
+          onp[u] = false;
+        };
+        go(s, Infinity); return best ? best.arcs : null;
+      }
+      const prev = new Array(n).fill(-1); prev[s] = -2;
+      if (pick === "dfs") { const st = [s]; while (st.length) { const u = st.pop(); if (u === t) break; for (let k = head[u].length - 1; k >= 0; k--) { const e = head[u][k]; if (cap[e] > 0 && prev[to[e]] === -1) { prev[to[e]] = e; st.push(to[e]); } } } }
+      else { const q = [s]; for (let h = 0; h < q.length && prev[t] === -1; h++) { const u = q[h]; for (const e of head[u]) if (cap[e] > 0 && prev[to[e]] === -1) { prev[to[e]] = e; q.push(to[e]); } } }
+      if (prev[t] === -1) return null;
+      const es = []; for (let v = t; v !== s; v = to[prev[v] ^ 1]) es.push(prev[v]);
+      return es.reverse();
+    };
+    for (let guard = 0; guard < 5000 && s !== t; guard++) {
+      const es = find(); if (!es) break;
+      const push = Math.min(...es.map((e) => cap[e]));
+      es.forEach((e) => { cap[e] -= push; cap[e ^ 1] += push; });
+      flow += push;
+      steps.push({ arcs: es, path: [s].concat(es.map((e) => to[e])), push, flow, flowOn: edges.map((e, i) => cap[2 * i + 1]) });
+    }
+    const seen = new Array(n).fill(false), q = [s]; seen[s] = true;
+    for (let h = 0; h < q.length; h++) for (const e of head[q[h]]) if (cap[e] > 0 && !seen[to[e]]) { seen[to[e]] = true; q.push(to[e]); }
+    return { flow, steps, side: seen, cutEdges: edges.map((e, i) => i).filter((i) => seen[edges[i][0]] && !seen[edges[i][1]]) };
+  }
+  function resArcs(edges, f) {
+    const out = [];
+    edges.forEach(([u, v, c], i) => { if (c - f[i] > 0) out.push([u, v, c - f[i], i, 1]); if (f[i] > 0) out.push([v, u, f[i], i, -1]); });
+    return out;
+  }
+  function resCap(edges, f, u, v) {
+    return AL.sum(resArcs(edges, f).filter((a) => a[0] === u && a[1] === v).map((a) => a[2]));
+  }
+  function pushPath(edges, f, path, b) {
+    const g = f.slice();
+    for (let k = 0; k + 1 < path.length; k++) {
+      const u = path[k], v = path[k + 1]; let rem = b;
+      edges.forEach(([x, y], i) => { if (rem > 0 && x === v && y === u && g[i] > 0) { const d = Math.min(rem, g[i]); g[i] -= d; rem -= d; } });
+      edges.forEach(([x, y, c], i) => { if (rem > 0 && x === u && y === v && c - g[i] > 0) { const d = Math.min(rem, c - g[i]); g[i] += d; rem -= d; } });
+    }
+    return g;
+  }
+  function findPath(n, edges, f, s, t, avoid) {
+    const arcs = resArcs(edges, f), prev = new Array(n).fill(-1), q = [s]; prev[s] = s;
+    for (let h = 0; h < q.length && prev[t] === -1; h++) { const u = q[h]; arcs.forEach(([a, b]) => { if (a === u && prev[b] === -1 && !(avoid && avoid.includes(b))) { prev[b] = u; q.push(b); } }); }
+    if (prev[t] === -1) return null;
+    const p = [t]; while (p[0] !== s) p.unshift(prev[p[0]]);
+    return p;
+  }
+  function judgeStep(n, edges, f, path, v, t) {
+    const nm = (x) => (x === 0 ? "s" : x === 1 ? "t" : String.fromCharCode(95 + x)), u = path[path.length - 1];
+    if (path.includes(v)) return { ok: false, msg: nm(v) + "는 이미 경로에 있다. 같은 점을 두 번 지나면 증가 경로가 아니다." };
+    if (resCap(edges, f, u, v) <= 0) return { ok: false, msg: "잔여 그래프에 " + nm(u) + "→" + nm(v) + " 간선이 없다(잔여 용량 0)." };
+    if (v !== t && !findPath(n, edges, f, v, t, path)) return { ok: false, msg: "막다른 길이다. " + nm(v) + "에서는 경로의 점을 다시 밟지 않고 t로 갈 수 없다." };
+    return { ok: true, msg: nm(u) + "→" + nm(v) + " (잔여 용량 " + resCap(edges, f, u, v) + ")" };
+  }
+  function cutCap(edges, side) {
+    return AL.sum(edges.filter(([u, v]) => side[u] && !side[v]).map((e) => e[2]));
+  }
+  function matchTrace(L, R, pairs) {
+    const edges = AL.range(L, (i) => [0, 2 + i, 1]).concat(pairs.map(([k, o]) => [2 + k, 2 + L + o, 1]), AL.range(R, (j) => [2 + L + j, 1, 1]));
+    const tr = ffTrace(2 + L + R, edges, 0, 1, "bfs"), steps = [];
+    let prev = [];
+    tr.steps.forEach((st) => {
+      const match = pairs.map((p, i) => i).filter((i) => st.flowOn[L + i] === 1), removed = prev.filter((i) => !match.includes(i));
+      steps.push({ path: st.path.slice(1, -1).map((v) => (v < 2 + L ? ["K", v - 2] : ["O", v - 2 - L])), match, removed });
+      prev = match;
+    });
+    return { steps, size: tr.flow, flips: steps.filter((s) => s.removed.length).length };
+  }
+  function randNet(n, seed, maxCap) {
+    const g = AL.geoGraph(n, seed, { k: 3 }), r = AL.rng(seed * 7 + 1);
+    let s = 0, t = 0; g.xy.forEach((p, i) => { if (p[0] < g.xy[s][0]) s = i; if (p[0] > g.xy[t][0]) t = i; });
+    const order = [s, t].concat(AL.range(n).filter((v) => v !== s && v !== t)), idx = [];
+    order.forEach((v, i) => { idx[v] = i; });
+    const edges = [];
+    g.edges.forEach(([u, v]) => {
+      let a = u, b = v; if (g.xy[a][0] > g.xy[b][0]) { a = v; b = u; }
+      if (b === s || a === t || (a !== s && b !== t && r() < 0.2)) { const x = a; a = b; b = x; }
+      edges.push([idx[a], idx[b], 1 + r.int(maxCap)]);
+      if (a !== s && b !== t && r() < 0.25) edges.push([idx[b], idx[a], 1 + r.int(maxCap)]);
+    });
+    return { n, xy: order.map((v) => g.xy[v]), edges };
+  }
+
+  /* ---------- 그리기 도우미 ---------- */
+  const R = (w) => (w < 480 ? 11 : 15);
+  const mapper = (w, h, pad) => ({ X: (x) => pad + x * (w - 2 * pad), Y: (y) => pad + y * (h - 2 * pad), ix: (px) => ST.clamp((px - pad) / (w - 2 * pad), 0, 1), iy: (py) => ST.clamp((py - pad) / (h - 2 * pad), 0, 1) });
+  // arcs: [{u, v, color, width, dash, label, bold, key}] — 같은 두 점 사이에 반대 방향 화살표가 있으면 서로 반대쪽으로 휜다
+  const drawNet = (ctx, w, h, g, arcs, o = {}) => {
+    const P = ST.palette(), M = mapper(w, h, o.pad || 26), r = R(w), small = w < 480, geo = [];
+    const pt = (v) => [M.X(g.xy[v][0]), M.Y(g.xy[v][1])];
+    const has = new Set(arcs.map((a) => a.u + ">" + a.v));
+    arcs.forEach((a) => {
+      const [x1, y1] = pt(a.u), [x2, y2] = pt(a.v), dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1;
+      const bend = has.has(a.v + ">" + a.u) ? Math.min(22, L * 0.18) : 0, nx = -dy / L, ny = dx / L;
+      const cx = (x1 + x2) / 2 + nx * bend, cy = (y1 + y2) / 2 + ny * bend;
+      const ang0 = Math.atan2(cy - y1, cx - x1), ang1 = Math.atan2(y2 - cy, x2 - cx);
+      const sx = x1 + Math.cos(ang0) * r, sy = y1 + Math.sin(ang0) * r, ex = x2 - Math.cos(ang1) * (r + 2), ey = y2 - Math.sin(ang1) * (r + 2);
+      ctx.strokeStyle = a.color || P.faint; ctx.lineWidth = a.width || 1.6; ctx.setLineDash(a.dash || []);
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(cx, cy, ex, ey); ctx.stroke(); ctx.setLineDash([]);
+      const hs = small ? 7 : 9; ctx.fillStyle = a.color || P.faint;
+      ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - hs * Math.cos(ang1 - 0.42), ey - hs * Math.sin(ang1 - 0.42)); ctx.lineTo(ex - hs * Math.cos(ang1 + 0.42), ey - hs * Math.sin(ang1 + 0.42)); ctx.closePath(); ctx.fill();
+      const mx = 0.25 * sx + 0.5 * cx + 0.25 * ex, my = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+      geo.push({ a, pts: AL.range(11, (i) => { const q = i / 10; return [(1 - q) * (1 - q) * sx + 2 * (1 - q) * q * cx + q * q * ex, (1 - q) * (1 - q) * sy + 2 * (1 - q) * q * cy + q * q * ey]; }), mx, my });
+    });
+    geo.forEach(({ a, mx, my }) => {
+      if (a.label == null) return;
+      const txt = String(a.label), fw = Math.max(small ? 18 : 22, txt.length * (small ? 6.4 : 7.4) + 8);
+      ST.box(ctx, mx - fw / 2, my - 9, fw, 18, { fill: P.bg, stroke: a.color || P.border, text: txt, size: small ? 10 : 11.5, mono: true, bold: !!a.bold, color: P.text, r: 5 });
+    });
+    for (let v = 0; v < g.n; v++) {
+      const s = (o.node ? o.node(v, P) : null) || {}, [x, y] = pt(v);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = s.fill || (v < 2 ? P.text : P.surface); ctx.fill();
+      ctx.lineWidth = s.lw || 1.5; ctx.strokeStyle = s.stroke || P.border; ctx.stroke();
+      ST.text(ctx, s.label || NM(v), x, y + 0.5, { align: "center", size: small ? 11 : 13, bold: true, color: s.text || (v < 2 && !s.fill ? P.bg : P.text) });
+    }
+    return { M, geo };
+  };
+  const hitVertex = (M, g, x, y, w) => { let best = null, bd = R(w) + 7; for (let v = 0; v < g.n; v++) { const d = Math.hypot(M.X(g.xy[v][0]) - x, M.Y(g.xy[v][1]) - y); if (d < bd) { bd = d; best = v; } } return best; };
+  const hitArc = (geo, x, y) => { let best = null, bd = 11; geo.forEach(({ a, pts, mx, my }) => { pts.concat([[mx, my]]).forEach(([px, py]) => { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = a.key; } }); }); return best; };
+  // 네트워크 고치기: 점 옮기기 · 점 추가·삭제 · 간선 잇기·끊기(방향) · 용량 (+ 정점 누르기)
+  const makeEditor = (cvSel, o) => {
+    const st = { mode: "move", pend: -1, sel: -1 };
+    let quiet = false;
+    const wr = ST.range(o.w, (v) => (st.sel >= 0 ? String(v) : "간선을 누르세요"), (v) => { if (quiet || st.sel < 0) return; o.g().edges[st.sel][2] = v; o.edited(); });
+    const syncW = () => { wr.el.disabled = st.sel < 0; quiet = true; wr.set(st.sel >= 0 && o.g().edges[st.sel] ? o.g().edges[st.sel][2] : wr()); quiet = false; };
+    const seg = ST.seg(o.seg, (v) => { st.mode = v; st.pend = -1; st.sel = -1; syncW(); o.redraw(); });
+    st.mode = seg(); syncW();
+    const cv = document.querySelector(cvSel), W = () => cv.clientWidth;
+    ST.drag(cv, {
+      hit: (x, y) => (st.mode === "move" && o.view() ? hitVertex(o.view().M, o.g(), x, y, W()) : null),
+      move: (v, x, y) => { const M = o.view().M; o.g().xy[v] = [M.ix(x), M.iy(y)]; o.redraw(); },
+      empty: (x, y) => {
+        const g = o.g(), V = o.view(); if (!V) return;
+        const v = hitVertex(V.M, g, x, y, W());
+        if (st.mode === "pick") { if (v != null) o.pick(v); return; }
+        if (st.mode === "add") {
+          if (v != null) {
+            if (v < 2) return;
+            g.edges = g.edges.filter((e) => e[0] !== v && e[1] !== v).map((e) => [e[0] > v ? e[0] - 1 : e[0], e[1] > v ? e[1] - 1 : e[1], e[2]]);
+            g.xy.splice(v, 1); g.n--;
+          } else if (g.n < 10) { g.xy.push([V.M.ix(x), V.M.iy(y)]); g.n++; } else return;
+          o.edited(); return;
+        }
+        if (st.mode === "edge") {
+          if (v == null) { st.pend = -1; o.redraw(); return; }
+          if (st.pend < 0 || st.pend === v) { st.pend = st.pend === v ? -1 : v; o.redraw(); return; }
+          const i = g.edges.findIndex((e) => e[0] === st.pend && e[1] === v);
+          if (i >= 0) g.edges.splice(i, 1); else g.edges.push([st.pend, v, 5]);
+          st.pend = -1; o.edited(); return;
+        }
+        if (st.mode === "weight") { const k = hitArc(V.geo, x, y); st.sel = k == null ? -1 : k; syncW(); o.redraw(); }
+      },
+    });
+    return { st, reset() { st.pend = -1; st.sel = -1; syncW(); } };
+  };
+  const pendNode = (ed, v, P) => (ed && ed.st.pend === v ? { stroke: P.accent, lw: 4 } : null);
+  const flowArcs = (g, flowOn, o, P) => g.edges.map((e, i) => {
+    const f = flowOn[i], hot = o.hot && o.hot.has(i), sel = o.sel === i;
+    return { u: e[0], v: e[1], key: i, label: f + "/" + e[2], color: sel ? P.accent2 : hot ? P.accent : o.cut && o.cut.has(i) ? P.ok : f > 0 ? P.c1 : P.faint, width: sel || hot ? 4 : f > 0 ? 1.5 + 3 * (f / Math.max(1, e[2])) : 1.4, bold: hot || f === e[2] };
+  });
+  const resArcList = (g, flowOn, hotArcs, P) => {
+    const out = [];
+    g.edges.forEach((e, i) => {
+      const f = flowOn[i];
+      if (e[2] - f > 0) out.push({ u: e[0], v: e[1], key: 2 * i, label: e[2] - f, color: hotArcs.has(2 * i) ? P.accent : P.dim, width: hotArcs.has(2 * i) ? 4 : 1.6 });
+      if (f > 0) out.push({ u: e[1], v: e[0], key: 2 * i + 1, label: f, color: hotArcs.has(2 * i + 1) ? P.accent : P.c2, width: hotArcs.has(2 * i + 1) ? 4 : 1.6, dash: [6, 4] });
+    });
+    return out;
+  };
+
+  /* ---------- 포드-풀커슨 한 단계씩 ---------- */
+  {
+    let seed = 1, g = BOOK(), tr = null, V = null, view = null, rview = null, sp = null, ed = null;
+    const lines = [...$("ff-code").querySelectorAll(".ln")];
+    const pick = ST.seg("ff-pick", () => rebuild());
+    const state = (k) => {
+      const P = tr.steps.length, j = Math.ceil(k / 2) - 1, found = k % 2 === 1 && k <= 2 * P;
+      const flowOn = k === 0 ? g.edges.map(() => 0) : found ? (j > 0 ? tr.steps[j - 1].flowOn : g.edges.map(() => 0)) : tr.steps[Math.min(j, P - 1)].flowOn;
+      return { j, found, flowOn: P === 0 && k > 0 ? g.edges.map(() => 0) : flowOn, end: k === 2 * P + 1, st: tr.steps[j] };
+    };
+    const show = (k) => {
+      const S = state(k);
+      lines.forEach((l, i) => l.classList.toggle("on", S.end ? i === 5 : k === 0 ? i === 0 : S.found ? i === 2 : i === 3 || i === 4));
+      const val = S.end ? tr.flow : k === 0 ? 0 : S.found ? (S.j > 0 ? tr.steps[S.j - 1].flow : 0) : S.st.flow;
+      $("ff-vars").innerHTML = S.end ? `<span>증가 경로 없음</span><span>s에서 닿는 점 <b>{${g.edges.length ? AL.range(g.n).filter((v) => tr.side[v]).map(NM).join(", ") : "s"}}</b></span><span>최대 흐름 <b>${tr.flow}</b></span>` :
+        k === 0 ? `<span>흐름 0에서 시작</span><span>간선 <b>${g.edges.length}</b>개</span>` :
+        `<span>증가 <b>${S.j + 1}</b>번째</span><span>P = <b>${S.st.path.map(NM).join("→")}</b></span><span>병목 b = <b>${S.st.push}</b></span><span>${S.found ? "찾았다" : "보냈다"}</span>`;
+      ST.stat("ff-o1", String(val));
+      ST.stat("ff-o2", Math.min(tr.steps.length, S.end ? tr.steps.length : S.found ? S.j : S.j + 1) + " / " + tr.steps.length);
+      ST.stat("ff-o3", k > 0 && !S.end ? String(S.st.push) : "—");
+      ST.stat("ff-o4", S.end ? String(cutCap(g.edges, tr.side)) : "<small>끝나면 공개</small>");
+      if (view) view.redraw(); if (rview) rview.redraw();
+    };
+    const rebuild = () => { tr = ffTrace(g.n, g.edges, 0, 1, pick()); if (sp) sp.reset(); };
+    rebuild();
+    const cur = () => state(sp ? sp.k() : 0);
+    view = ST.canvas("#cv-ff", (ctx, w, h) => {
+      const S = cur(), P = ST.palette(), hot = new Set(S.found && S.st ? S.st.arcs.map((e) => e >> 1) : []);
+      V = drawNet(ctx, w, h, g, flowArcs(g, S.flowOn, { hot, sel: ed ? ed.st.sel : -1, cut: S.end ? new Set(tr.cutEdges) : null }, P), { node: (v, P2) => pendNode(ed, v, P2) || (S.end && tr.side[v] && v > 0 ? { fill: P2.ok, stroke: P2.ok, text: P2.onAccent } : null) });
+    }, { aspect: 0.5, minHeight: 210, maxHeight: 300 });
+    rview = ST.canvas("#cv-ff-r", (ctx, w, h) => {
+      const S = cur(), P = ST.palette(), hot = new Set(S.found && S.st ? S.st.arcs : []);
+      drawNet(ctx, w, h, g, resArcList(g, S.flowOn, hot, P), { node: (v, P2) => (S.end && tr.side[v] && v > 0 ? { fill: P2.ok, stroke: P2.ok, text: P2.onAccent } : null) });
+    }, { aspect: 0.5, minHeight: 210, maxHeight: 300 });
+    ed = makeEditor("#cv-ff", { w: "ff-w", seg: "ff-mode", g: () => g, view: () => V, edited: rebuild, redraw: () => view.redraw() });
+    sp = ST.stepper("ff-step", { total: () => 2 * tr.steps.length + 1, onStep: show, speed: 1.5 });
+    ST.seg("ff-g", (v) => { g = v === "rand" ? randNet(7, seed++, 12) : BOOK(); ed.reset(); rebuild(); });
+  }
+
+  /* ---------- 직접 해보기: 증가 경로 ---------- */
+  {
+    let seed = 0, g = BOOK(), f = [], path = [0], hint = null, V = null, view = null, right = 0, tries = 0, augs = 0, done = false, maxF = 0;
+    const msg = (t, cls) => { const el = $("ag-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const value = () => AL.sum(g.edges.map((e, i) => (e[0] === 0 ? f[i] : e[1] === 0 ? -f[i] : 0)));
+    const update = () => {
+      ST.stat("ag-o1", right + " / " + tries);
+      ST.stat("ag-o2", String(value()));
+      ST.stat("ag-o3", augs + "<small>번</small>");
+      ST.stat("ag-o4", done ? String(maxF) : "<small>끝내면 공개</small>");
+      if (view) view.redraw();
+    };
+    const load = (G) => { g = G; f = g.edges.map(() => 0); path = [0]; hint = null; augs = 0; done = false; maxF = ffTrace(g.n, g.edges, 0, 1, "bfs").flow; msg("s에서 시작한다. 다음 정점을 누르자.", ""); update(); };
+    view = ST.canvas("#cv-ag", (ctx, w, h) => {
+      const P = ST.palette(), onP = new Set(), hp = new Set();
+      for (let k = 0; k + 1 < path.length; k++) onP.add(path[k] + ">" + path[k + 1]);
+      if (hint) for (let k = 0; k + 1 < hint.length; k++) hp.add(hint[k] + ">" + hint[k + 1]);
+      const arcs = resArcList(g, f, new Set(), P).map((a) => { const key = a.u + ">" + a.v; return onP.has(key) ? Object.assign(a, { color: P.accent, width: 4, bold: true }) : hp.has(key) ? Object.assign(a, { color: P.ok, width: 4 }) : a; });
+      V = drawNet(ctx, w, h, g, arcs, { node: (v, P2) => (v === path[path.length - 1] ? { fill: P2.accent, stroke: P2.accent, text: P2.onAccent } : path.includes(v) ? { stroke: P2.accent, lw: 3.5 } : null) });
+    }, { aspect: 0.55, minHeight: 250, maxHeight: 380 });
+    load(BOOK());
+    ST.drag("#cv-ag", { hit: () => null, move() {}, empty: (x, y) => {
+      if (!V || done) return;
+      const v = hitVertex(V.M, g, x, y, $("cv-ag").clientWidth); if (v == null || v === path[path.length - 1]) return;
+      tries++; hint = null;
+      const j = judgeStep(g.n, g.edges, f, path, v, 1);
+      if (!j.ok) { msg(j.msg, "bad"); update(); return; }
+      right++; path.push(v);
+      if (v === 1) {
+        const b = Math.min(...path.slice(1).map((x2, k) => resCap(g.edges, f, path[k], x2)));
+        f = pushPath(g.edges, f, path, b); augs++;
+        msg("t에 닿았다. " + path.map(NM).join("→") + "의 병목 " + b + "만큼 보낸다. 흐름의 값 " + value() + ".", "ok"); path = [0];
+      } else msg("좋다. " + j.msg + ". 계속 가자.", "ok");
+      update();
+    } });
+    $("ag-clear").onclick = () => { path = [0]; hint = null; msg("경로를 지웠다. s에서 다시 시작한다.", ""); update(); };
+    $("ag-none").onclick = () => {
+      if (done) return;
+      tries++;
+      const p = findPath(g.n, g.edges, f, 0, 1, null);
+      if (p) { msg("아직 증가 경로가 있다. 예: " + p.map(NM).join("→") + ". 역방향 간선도 쓸 수 있다.", "bad"); }
+      else { right++; done = true; msg("맞다. 증가 경로가 없으니 지금 흐름 " + value() + "이 최대다. 내 증가 " + augs + "번.", "ok"); }
+      update();
+    };
+    $("ag-hint").onclick = () => { if (done) return; hint = findPath(g.n, g.edges, f, 0, 1, null); msg(hint ? "초록 경로가 BFS가 찾은 가장 짧은 증가 경로다." : "증가 경로가 없다. ‘경로가 없다’를 누르자.", ""); update(); };
+    const gsel = ST.seg("ag-g", (v) => load(v === "diamond" ? DIAMOND(1) : v === "rand" ? randNet(7, 200 + seed, 9) : BOOK()));
+    $("ag-new").onclick = () => { seed++; gsel.set("rand"); };
+  }
+
+  /* ---------- 나쁜 경로 선택 ---------- */
+  {
+    let trW = null, trB = null, view = null, sp = null;
+    const C = ST.range("bad-c", (v) => String(v), () => calc());
+    const pick = ST.seg("bad-pick", () => { if (sp) sp.reset(); });
+    const tr = () => (pick() === "worst" ? trW : trB);
+    const calc = () => { const g = DIAMOND(C()); trW = ffTrace(4, g.edges, 0, 1, "worst"); trB = ffTrace(4, g.edges, 0, 1, "bfs"); ST.stat("bad-o2", trW.steps.length + "<small>번</small>"); ST.stat("bad-o3", trB.steps.length + "<small>번</small>"); if (sp) sp.reset(); };
+    const show = (k) => {
+      const T = tr(), st = k ? T.steps[k - 1] : null;
+      $("bad-vars").innerHTML = st ? `<span>증가 <b>${k}</b> / ${T.steps.length}</span><span>경로 <b>${st.path.map(NM).join("→")}</b></span><span>병목 <b>${st.push}</b></span>` : `<span>흐름 0</span><span>최대 흐름 2C = <b>${2 * C()}</b></span>`;
+      ST.stat("bad-o1", String(st ? st.flow : 0));
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-bad", (ctx, w, h) => {
+      const g = DIAMOND(C()), k = sp ? sp.k() : 0, T = tr(), st = k ? T.steps[k - 1] : null, P = ST.palette();
+      drawNet(ctx, w, h, g, flowArcs(g, st ? st.flowOn : [0, 0, 0, 0, 0], { hot: new Set(st ? st.arcs.map((e) => e >> 1) : []) }, P));
+    }, { aspect: 0.42, minHeight: 200, maxHeight: 300 });
+    sp = ST.stepper("bad-step", { total: () => tr().steps.length, onStep: show, speed: 4 });
+  }
+
+  /* ---------- DFS 대 BFS ---------- */
+  {
+    let seed = 1, data = [], view = null;
+    const n = ST.range("race-n", (v) => String(v), () => calc());
+    const cap = ST.seg("race-cap", () => calc());
+    const calc = () => {
+      data = AL.range(30, (i) => { const g = randNet(n(), seed * 100 + i, Number(cap())), d = AL.maxflow(g.n, g.edges, 0, 1, { method: "dfs" }), b = AL.maxflow(g.n, g.edges, 0, 1); return { d: d.paths.length, b: b.paths.length, same: d.flow === b.flow }; });
+      ST.stat("race-o1", ST.num(AL.mean(data.map((x) => x.d)), 1) + "<small>번</small>");
+      ST.stat("race-o2", ST.num(AL.mean(data.map((x) => x.b)), 1) + "<small>번</small>");
+      ST.stat("race-o3", data.filter((x) => x.d > x.b).length + " / 30");
+      ST.stat("race-o4", data.every((x) => x.same) ? "✓ 30개 모두" : "✗");
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-race", (ctx, w, h) => {
+      const P = ST.palette(), top = Math.max(4, ...data.map((x) => Math.max(x.d, x.b))) + 1;
+      ST.chart(ctx, null, { x: [0, top], y: [0, top], xLabel: "BFS 증가 횟수", yLabel: "DFS 증가 횟수", series: [{ data: [[0, 0], [top, top]], color: P.faint, dash: [5, 4], width: 1.5 }], points: data.map((x, i) => ({ x: x.b + ((i % 5) - 2) * 0.06, y: x.d + ((i % 3) - 1) * 0.06, color: P.c1, r: 4 })) });
+    }, { aspect: 0.5, minHeight: 250, maxHeight: 340 });
+    $("race-go").onclick = () => { seed++; calc(); };
+  }
+
+  /* ---------- 최소 컷 ---------- */
+  {
+    let g = BOOK(), side = [1, 0, 0, 0, 0, 0], tr = null, V = null, view = null, ed = null;
+    const show = $("cut-show");
+    const calc = () => {
+      tr = ffTrace(g.n, g.edges, 0, 1, "bfs");
+      side[0] = 1; side[1] = 0;
+      const mine = cutCap(g.edges, side);
+      ST.stat("cut-o1", String(mine)); ST.stat("cut-o2", String(tr.flow));
+      ST.stat("cut-o3", tr.cutEdges.map((i) => NM(g.edges[i][0]) + "→" + NM(g.edges[i][1])).join(", ") || "—");
+      ST.stat("cut-o4", mine === tr.flow ? "✓ 최소 컷" : "아니다 <small>(+" + (mine - tr.flow) + ")</small>");
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-cut", (ctx, w, h) => {
+      const P = ST.palette(), mc = new Set(tr.cutEdges);
+      const arcs = g.edges.map((e, i) => {
+        const st = side[e[0]] && !side[e[1]], ts = !side[e[0]] && side[e[1]], sel = ed && ed.st.sel === i;
+        return { u: e[0], v: e[1], key: i, label: e[2], color: sel ? P.accent2 : st ? P.accent : ts ? P.warn : P.faint, width: sel ? 4 : st ? 3.5 : 1.6, dash: ts ? [6, 4] : null, bold: st };
+      });
+      V = drawNet(ctx, w, h, g, arcs, { node: (v, P2) => ({ fill: side[v] ? P2.c1 : P2.c2, stroke: show.checked && tr.side[v] ? P2.ok : side[v] ? P2.c1 : P2.c2, lw: show.checked && tr.side[v] ? 4 : 1.5, text: P2.onAccent }) });
+      if (show.checked) V.geo.forEach(({ a, mx, my }) => { if (mc.has(a.key)) { ctx.strokeStyle = P.ok; ctx.lineWidth = 2.5; ctx.strokeRect(mx - 17, my - 13, 34, 26); } });
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 340 });
+    ed = makeEditor("#cv-cut", { w: "cut-w", seg: "cut-mode", g: () => g, view: () => V, edited: calc, redraw: () => view.redraw(), pick: (v) => { if (v > 1) { side[v] = side[v] ? 0 : 1; calc(); } } });
+    show.addEventListener("change", () => view.redraw());
+    $("cut-reset").onclick = () => { g = BOOK(); side = [1, 0, 0, 0, 0, 0]; ed.reset(); calc(); };
+  }
+
+  /* ---------- 이분 매칭 ---------- */
+  {
+    const L = 5, Rn = 5, BOOKP = [[0, 0], [0, 1], [1, 0], [2, 1], [2, 4], [3, 2], [3, 3], [4, 2]];
+    let seed = 1, pairs = BOOKP.map((p) => p.slice()), res = null, view = null, sp = null, pend = -1, pos = null;
+    const randPairs = (s) => { const r = AL.rng(s), out = []; for (let k = 0; k < L; k++) for (let o = 0; o < Rn; o++) if (r() < 0.32) out.push([k, o]); return out; };
+    const calc = () => { res = matchTrace(L, Rn, pairs); if (sp) sp.reset(); };
+    const show = (k) => {
+      const st = k ? res.steps[k - 1] : null, m = st ? st.match : [];
+      $("mt-vars").innerHTML = st ? `<span>증가 <b>${k}</b> / ${res.steps.length}</span><span>경로 <b>${st.path.map(([a, i]) => a + (i + 1)).join("–")}</b></span>${st.removed.length ? `<span>풀린 짝 <b>${st.removed.map((i) => "K" + (pairs[i][0] + 1) + "–O" + (pairs[i][1] + 1)).join(", ")}</b></span>` : "<span>새 짝만 더함</span>"}` : `<span>짝 없음에서 시작</span><span>맡을 수 있는 쌍 <b>${pairs.length}</b>개</span>`;
+      ST.stat("mt-o1", m.length + " / " + Math.min(L, Rn));
+      ST.stat("mt-o2", k + " / " + res.steps.length);
+      ST.stat("mt-o3", (st ? res.steps.slice(0, k).filter((s) => s.removed.length).length : 0) + "<small>번</small>");
+      const matchedK = new Set(m.map((i) => pairs[i][0]));
+      ST.stat("mt-o4", k === res.steps.length ? (AL.range(L).filter((x) => !matchedK.has(x)).map((x) => "K" + (x + 1)).join(", ") || "없음") : "<small>끝까지 보면</small>");
+      if (view) view.redraw();
+    };
+    calc();
+    view = ST.canvas("#cv-mt", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, st = k ? res.steps[k - 1] : null, m = new Set(st ? st.match : []), rm = new Set(st ? st.removed : []), small = w < 480;
+      const xl = w * 0.22, xr = w * 0.78, Y = (i) => 30 + i * ((h - 60) / 4), r = small ? 14 : 17;
+      pos = { xl, xr, Y, r };
+      const onPath = new Set(); if (st) for (let i = 0; i + 1 < st.path.length; i++) { const a = st.path[i], b = st.path[i + 1]; const kk = a[0] === "K" ? a[1] : b[1], oo = a[0] === "K" ? b[1] : a[1]; onPath.add(kk + "," + oo); }
+      pairs.forEach(([kk, oo], i) => {
+        const hot = onPath.has(kk + "," + oo), mm = m.has(i), rr = rm.has(i);
+        ctx.strokeStyle = hot ? P.accent : mm ? P.ok : rr ? P.bad : P.faint; ctx.lineWidth = hot ? 4 : mm ? 4 : rr ? 2.5 : 1.5; ctx.setLineDash(rr && !hot ? [6, 4] : []);
+        ctx.beginPath(); ctx.moveTo(xl + r, Y(kk)); ctx.lineTo(xr - r, Y(oo)); ctx.stroke(); ctx.setLineDash([]);
+      });
+      const busyK = new Set([...m].map((i) => pairs[i][0])), busyO = new Set([...m].map((i) => pairs[i][1]));
+      for (let i = 0; i < L; i++) { ctx.beginPath(); ctx.arc(xl, Y(i), r, 0, 7); ctx.fillStyle = busyK.has(i) ? P.c1 : P.surface; ctx.fill(); ctx.strokeStyle = pend === i ? P.accent : P.border; ctx.lineWidth = pend === i ? 4 : 1.5; ctx.stroke(); ST.text(ctx, "K" + (i + 1), xl, Y(i) + 0.5, { align: "center", size: small ? 11 : 12.5, bold: true, color: busyK.has(i) ? P.onAccent : P.text }); }
+      for (let j = 0; j < Rn; j++) { ctx.beginPath(); ctx.arc(xr, Y(j), r, 0, 7); ctx.fillStyle = busyO.has(j) ? P.c2 : P.surface; ctx.fill(); ctx.strokeStyle = P.border; ctx.lineWidth = 1.5; ctx.stroke(); ST.text(ctx, "O" + (j + 1), xr, Y(j) + 0.5, { align: "center", size: small ? 11 : 12.5, bold: true, color: busyO.has(j) ? P.onAccent : P.text }); }
+      ST.text(ctx, "배달 기사", xl, 10, { align: "center", size: 11.5, color: P.dim }); ST.text(ctx, "주문", xr, 10, { align: "center", size: 11.5, color: P.dim });
+    }, { aspect: 0.55, minHeight: 250, maxHeight: 340 });
+    sp = ST.stepper("mt-step", { total: () => res.steps.length, onStep: show, speed: 1.5 });
+    ST.drag("#cv-mt", { hit: () => null, move() {}, empty: (x, y) => {
+      if (!pos) return;
+      const near = (cx) => AL.range(5).find((i) => Math.hypot(cx - x, pos.Y(i) - y) < pos.r + 8);
+      const kk = near(pos.xl), oo = near(pos.xr);
+      if (kk != null) { pend = pend === kk ? -1 : kk; view.redraw(); return; }
+      if (oo != null && pend >= 0) { const i = pairs.findIndex((p) => p[0] === pend && p[1] === oo); if (i >= 0) pairs.splice(i, 1); else pairs.push([pend, oo]); pend = -1; calc(); }
+    } });
+    const gs = ST.seg("mt-g", (v) => { pairs = v === "rand" ? randPairs(seed) : v === "empty" ? [] : BOOKP.map((p) => p.slice()); pend = -1; calc(); });
+    $("mt-go").onclick = () => { seed++; if (gs() === "rand") { pairs = randPairs(seed); calc(); } else gs.set("rand"); };
+  }
+})();
+</script>
+</body>
+</html>

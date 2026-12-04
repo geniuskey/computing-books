@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>병합 정렬과 퀵 정렬 · AlgoBook</title>
+<meta name="description" content="병합 정렬의 병합과 분할, 퀵 정렬의 로무토·호어 분할과 피벗 고르기, 최악 O(n²)과 기대 O(n log n), 같은 값이 많을 때의 3-way 분할, 힙 정렬, 실제 라이브러리의 하이브리드 정렬을 한 단계씩 돌려 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .mg-lists { display: grid; gap: 10px; padding: 16px 18px; }
+  .mg-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .mg-row .lab { width: 54px; font-weight: 700; font-size: 14px; }
+  .mg-row .cell { min-width: 34px; font-size: 15px; font-weight: 700; padding: 6px 4px; }
+  .mg-row button.cell { cursor: pointer; color: var(--text); border: 2px solid var(--accent); }
+  .mg-row .cell.used { opacity: .3; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="fastsort">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 06</div>
+    <h1>병합 정렬과 퀵 정렬</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)의 하루 주문 200,000건을 시각순으로 정렬한다고 하자. <a href="sort.html">5장</a>의 삽입 정렬로는 무작위 순서일 때 이웃 교환이 약 100억 번 필요하다. 이 장의 병합 정렬은 비교를 약 350만 번만 한다. 3,000배 가까운 차이를 만드는 생각은 하나다. 배열을 반으로 나눠 각각 정렬하고, 그 결과를 합친다. 합치는 쪽에 일을 몰면 병합 정렬, 나누는 쪽에 일을 몰면 퀵 정렬이 된다. 이 장에서는 두 정렬을 한 단계씩 돌려 보고, 퀵 정렬이 왜 최악의 경우 n²인데도 가장 많이 쓰이는지, 실제 라이브러리는 이것들을 어떻게 섞는지 숫자로 확인한다.</p>
+    <ul class="objectives">
+      <li>정렬된 두 목록을 병합하고, 병합 정렬의 비교 횟수가 n log₂ n 이하인 이유를 설명한다.</li>
+      <li>로무토 분할과 호어 분할을 불변식으로 설명하고 한 단계씩 따라간다.</li>
+      <li>피벗 고르기(처음·마지막·가운데·무작위·세 값의 중앙값)가 입력 모양에 따라 비교 수와 재귀 깊이를 어떻게 바꾸는지 안다.</li>
+      <li>퀵 정렬의 평균 비교 수가 약 1.39 n log₂ n인 이유를 직관으로 말하고, 실제 분포를 확인한다.</li>
+      <li>같은 값이 많을 때 3-way 분할을 쓰는 이유를 안다.</li>
+      <li>힙 정렬의 동작과 장단점, 작은 구간 삽입 정렬·인트로 정렬·Timsort의 런 같은 하이브리드 설계를 이해한다.</li>
+    </ul>
+  </header>
+
+  <section id="merge">
+    <h2>병합 정렬: 합치는 데 일을 몰기</h2>
+    <p>정렬된 목록 두 개가 있다. 예를 들어 두 지점에서 각자 시각순으로 정리한 주문 목록이다. 이 둘을 하나의 정렬된 목록으로 합치는 일은 쉽다. 두 목록의 맨 앞(머리)만 비교해 작은 쪽을 내보내고, 내보낸 목록의 머리를 한 칸 옮긴다. 한쪽이 바닥나면 나머지를 그대로 붙인다. 이것이 <span class="term">병합</span><span class="en">(merge)</span>이다. 길이가 m과 k인 두 목록을 병합하면 비교는 많아야 m + k − 1번이다. 비교 한 번마다 원소가 하나씩 나가고, 마지막 원소는 비교 없이 나가기 때문이다.</p>
+    <p><span class="term">병합 정렬</span><span class="en">(merge sort)</span>은 병합을 되풀이한다. 배열을 반으로 나눠 왼쪽 절반과 오른쪽 절반을 각각 (재귀로) 정렬한 다음 병합한다. 길이 1인 배열은 이미 정렬되어 있으므로 재귀가 멈춘다. <a href="recursion.html">3장</a>의 분할 정복 그대로다. 존 폰 노이만이 1945년에 기술한 것으로 알려져 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 350" style="min-width:640px" role="img" aria-label="5, 2, 4, 7, 1, 3, 2, 6을 반으로 나누고 다시 병합하는 병합 정렬의 과정">
+<rect x="318" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="332" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="348" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="362" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="378" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="392" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="408" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="422" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="438" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="452" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="468" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="482" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="498" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="512" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="528" y="18" width="28" height="26" rx="4" class="f-surface s-line"/><text x="542" y="35.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="222" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="236" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="252" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="266" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="282" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="296" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="312" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="326" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="534" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="548" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="564" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="578" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="594" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="608" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="624" y="64" width="28" height="26" rx="4" class="f-surface s-line"/><text x="638" y="81.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="174" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="188" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="204" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="218" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="330" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="344" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="360" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="374" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="486" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="500" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="516" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="530" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="642" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="656" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="672" y="110" width="28" height="26" rx="4" class="f-surface s-line"/><text x="686" y="127.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="150" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="164" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="228" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="242" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="306" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="320" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="384" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="398" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="462" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="476" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="540" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="554" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="618" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="632" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="696" y="156" width="28" height="26" rx="4" class="f-acc-soft s-line"/><text x="710" y="173.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="174" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="188" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="204" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="218" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="330" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="344" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="360" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="374" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="486" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="500" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="516" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="530" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="642" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="656" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="672" y="202" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="686" y="219.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><text x="784" y="219" text-anchor="end" class="t-dim" style="font-size:12px">비교 4번</text><rect x="222" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="236" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="252" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="266" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="282" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="296" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="312" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="326" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="534" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="548" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="564" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="578" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="594" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="608" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="624" y="248" width="28" height="26" rx="4" class="f-acc2-soft s-line"/><text x="638" y="265.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><text x="784" y="265" text-anchor="end" class="t-dim" style="font-size:12px">비교 6번</text><rect x="318" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="332" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">1</text><rect x="348" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="362" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="378" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="392" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="408" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="422" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="438" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="452" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="468" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="482" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="498" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="512" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="528" y="294" width="28" height="26" rx="4" class="f-ok-soft s-line"/><text x="542" y="311.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><text x="784" y="311" text-anchor="end" class="t-dim" style="font-size:12px">비교 7번</text><text x="16" y="35" class="t" style="font-weight:700">나누기</text><text x="16" y="53" class="t-dim" style="font-size:12px">비교 없음</text><text x="16" y="219" class="t" style="font-weight:700">병합</text><text x="16" y="237" class="t-dim" style="font-size:12px">층마다 비교 ≤ n</text><text x="784" y="338" text-anchor="end" class="t" style="font-weight:700">합계 17번</text><line x1="140" x2="760" y1="54" y2="54" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/><line x1="140" x2="760" y1="100" y2="100" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/><line x1="140" x2="760" y1="146" y2="146" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/><line x1="140" x2="760" y1="192" y2="192" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/><line x1="140" x2="760" y1="238" y2="238" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/><line x1="140" x2="760" y1="284" y2="284" class="s-line" stroke-dasharray="2 6" style="opacity:.5"/>
+      </svg></div>
+      <figcaption><b>그림 6-1.</b> [5, 2, 4, 7, 1, 3, 2, 6]의 병합 정렬. 위쪽 네 줄은 나누기(비교 없음), 아래쪽 세 줄은 병합이다. 병합 한 층은 원소 n개를 한 번씩 내보내므로 비교가 n번을 넘지 않고, 층은 log₂ 8 = 3개다. 실제 비교는 4 + 6 + 7 = 17번이다.</figcaption>
+    </figure>
+    <p>비교 횟수를 세어 보자. 길이 n인 배열의 비교 수를 C(n)이라 하면 C(n) ≤ 2C(n/2) + n이다. 재귀 트리(<a href="recursion.html">3장</a>)를 그리면 층마다 합이 n 이하이고 층이 log₂ n개이므로 C(n) ≤ n log₂ n이다. 입력이 어떻든, 최악의 경우에도 그렇다. 정확히는 최악의 경우 \( n\lceil \log_2 n \rceil - 2^{\lceil \log_2 n \rceil} + 1 \)번이다. n = 1,000이면 8,977번이고, 1..1,000의 무작위 순열에서는 8,718번을 비교했다.</p>
+    <p>대가는 메모리다. 병합은 원래 배열 위에서 바로 할 수 없어서 크기 n의 <span class="term">보조 배열</span><span class="en">(auxiliary array)</span>에 복사해 두고 다시 써 넣는다. 추가 메모리가 Θ(n)이므로 병합 정렬은 제자리 정렬이 아니다. 대신 병합할 때 두 머리가 같으면 왼쪽 것을 먼저 내보내도록 하면 안정 정렬이 된다(<a href="sort.html">5장</a>).</p>
+<pre class="codebox"><span class="k">def</span> merge_sort(a):
+    aux = a[:]                          <span class="c"># 보조 배열은 처음에 한 번만 만든다</span>
+    <span class="k">def</span> sort(lo, hi):                   <span class="c"># 닫힌 구간 [lo, hi]</span>
+        <span class="k">if</span> hi &lt;= lo:
+            <span class="k">return</span>
+        mid = (lo + hi) // <span class="n">2</span>
+        sort(lo, mid); sort(mid + <span class="n">1</span>, hi)
+        aux[lo:hi + <span class="n">1</span>] = a[lo:hi + <span class="n">1</span>]
+        i, j = lo, mid + <span class="n">1</span>
+        <span class="k">for</span> k <span class="k">in</span> range(lo, hi + <span class="n">1</span>):
+            <span class="k">if</span> i &gt; mid:              a[k] = aux[j]; j += <span class="n">1</span>
+            <span class="k">elif</span> j &gt; hi:             a[k] = aux[i]; i += <span class="n">1</span>
+            <span class="k">elif</span> aux[j] &lt; aux[i]:     a[k] = aux[j]; j += <span class="n">1</span>   <span class="c"># 같으면 왼쪽 먼저: 안정</span>
+            <span class="k">else</span>:                    a[k] = aux[i]; i += <span class="n">1</span>
+    sort(<span class="n">0</span>, len(a) - <span class="n">1</span>)</pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">1..1,000의 무작위 순열을 병합 정렬하면 비교를 8,718번 한다. 이미 정렬된 1,000개를 주면?</p><p class="wi-hint">병합할 때 왼쪽 절반의 원소가 모두 오른쪽 절반보다 작으면 어떻게 될까?</p><div class="opts">
+      <button class="opt">999번(한 번 훑고 끝)</button><button class="opt" data-correct>약 5,000번(절반쯤)</button><button class="opt">8,718번과 거의 같다</button>
+    </div><div class="quiz-exp">정확히 5,044번이다. 병합마다 왼쪽 절반이 먼저 바닥나므로 비교는 왼쪽 길이만큼만 하고, 오른쪽은 비교 없이 붙는다. 층마다 약 n/2번이니 합은 약 (n/2) log₂ n이다. 그래도 999번까지 줄지는 않는다. 병합 정렬은 입력이 이미 정렬되었다는 사실을 알아채지 못한다. 알아채는 정렬은 이 장 끝의 Timsort다.</div></div>
+
+    <div class="sim" id="sim-ms">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>병합 정렬을 한 단계씩: 재귀 구간과 보조 배열</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-ms"></canvas></div>
+        <pre class="codebox trace" id="ms-code"><span class="ln">sort(lo, hi):</span><span class="ln">  if hi ≤ lo: return</span><span class="ln">  mid ← ⌊(lo + hi) / 2⌋; sort(lo, mid); sort(mid+1, hi)</span><span class="ln">  ▷ 병합</span><span class="ln">  </span><span class="ln">  aux[lo..hi] ← a[lo..hi]; i ← lo; j ← mid + 1</span><span class="ln">  for k ← lo … hi:</span><span class="ln">  </span><span class="ln">    if i &gt; mid: a[k] ← aux[j]; j ← j + 1</span><span class="ln">    elif j &gt; hi: a[k] ← aux[i]; i ← i + 1</span><span class="ln">    elif aux[j] &lt; aux[i]: a[k] ← aux[j]; j ← j + 1</span><span class="ln">    else: a[k] ← aux[i]; i ← i + 1</span></pre>
+      </div>
+      <div class="vars" id="ms-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>방금 써 넣은 칸</span><span><i style="background:var(--c2)"></i>지금 다루는 구간</span><span><i style="background:var(--ok)"></i>보조 배열에서 읽은 칸</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력</span><div class="seg" id="ms-in"><button data-value="book" class="on">그림 6-1</button><button data-value="perm">무작위 12개</button><button data-value="sorted">정렬됨</button><button data-value="reversed">역순</button></div></div>
+        <div class="btn-row"><button class="btn" id="ms-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="ms-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">비교</span><span class="v" id="ms-o1">—</span></div>
+        <div class="stat"><span class="k">쓰기</span><span class="v" id="ms-o2">—</span></div>
+        <div class="stat"><span class="k">n log₂ n</span><span class="v" id="ms-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 줄이 배열 a, 아래 줄이 보조 배열 aux다. 파란 테두리가 지금 재귀가 다루는 구간 [lo, hi]이고, 그 아래 막대는 재귀 깊이다. ① 병합 단계에서 i와 j가 두 절반의 머리를 가리키고, 작은 쪽이 a[k]에 써지는 것을 본다. ② ‘정렬됨’에서는 한쪽 절반이 먼저 바닥나 비교가 n log₂ n의 절반쯤으로 준다. ③ 쓰기는 입력과 상관없이 같다. 병합 정렬은 언제나 모든 원소를 층마다 한 번씩 옮긴다.</div>
+    </div>
+
+    <div class="sim" id="sim-mg">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>두 목록 병합하기: 다음에 내보낼 머리를 골라라</h3></div>
+      <div class="mg-lists" id="mg-lists"></div>
+      <div class="practice-msg" id="mg-msg"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="mg-hint">힌트</button><button class="btn primary" id="mg-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도</span><span class="v" id="mg-o1">—</span></div>
+        <div class="stat"><span class="k">지금까지 비교</span><span class="v" id="mg-o2">—</span></div>
+        <div class="stat"><span class="k">상한 m + k − 1</span><span class="v" id="mg-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 두 줄은 각자 정렬된 목록 A와 B이고, 누를 수 있는 칸은 각 목록의 머리뿐이다. 다음에 결과로 내보낼 머리를 누른다. ① 두 머리 중 작은 쪽이 정답이다. ② 두 머리가 같으면 <b>A</b>를 먼저 내보내야 한다. 그래야 원래 순서(A가 배열의 왼쪽 절반)가 지켜져 안정 정렬이 된다. ③ 한쪽이 바닥나면 나머지는 비교 없이 내보낸다. 그래서 ‘지금까지 비교’는 상한보다 작게 끝나곤 한다.</div>
+    </div>
+    <h3>상향식 병합 정렬</h3>
+    <p>재귀 없이도 병합 정렬을 할 수 있다. 처음에는 길이 1인 구간들을 이웃끼리 병합해 길이 2인 정렬 구간을 만들고, 다음에는 길이 2끼리 병합해 길이 4를, 그다음 8을 만든다. 이것이 <span class="term">상향식 병합 정렬</span><span class="en">(bottom-up merge sort)</span>이다. 그림 6-1의 아래쪽 세 줄이 바로 이 순서다. 비교 수는 하향식과 거의 같고, 재귀 호출이 없어 연결 리스트나 외부 저장 장치의 파일을 정렬할 때 쓰기 좋다. 이미 정렬된 덩어리부터 시작하면 더 빨라지는데, 이 생각이 이 장 끝의 Timsort로 이어진다.</p>
+  </section>
+
+  <section id="partition">
+    <h2>퀵 정렬: 나누는 데 일을 몰기</h2>
+    <p>병합 정렬은 아무렇게나 반으로 나눈 다음 합칠 때 고생한다. 반대로 나눌 때 고생하면 합칠 필요가 없다. 원소 하나를 <span class="term">피벗</span><span class="en">(pivot)</span>으로 골라, 피벗보다 작은 원소는 왼쪽에, 큰 원소는 오른쪽에 모으고 피벗을 그 사이에 둔다. 이 과정을 <span class="term">분할</span><span class="en">(partition)</span>이라고 한다. 분할이 끝나면 피벗은 최종 자리에 있고, 왼쪽과 오른쪽을 따로 정렬하면 전체가 정렬된다. 이것이 토니 호어(C. A. R. Hoare)가 1961년에 발표한 <span class="term">퀵 정렬</span><span class="en">(quicksort)</span>이다. 분할은 배열 안에서 교환만으로 하므로 보조 배열이 필요 없다.</p>
+    <p>분할을 짜는 방법은 두 가지가 널리 쓰인다. <span class="term">로무토 분할</span><span class="en">(Lomuto partition)</span>은 마지막 원소를 피벗으로 두고, 왼쪽에서 오른쪽으로 j를 움직이며 피벗보다 작은 원소를 만날 때마다 ‘작은 구역’ 끝(i)으로 보낸다. 짜기 쉽고 이해하기 쉽다. <span class="term">호어 분할</span><span class="en">(Hoare partition)</span>은 호어의 원래 방법으로, 양 끝에서 i와 j가 가운데로 오며 i는 피벗 이상인 원소에서, j는 피벗 이하인 원소에서 멈추고 둘을 맞바꾼다. 교환이 로무토의 약 3분의 1이고 같은 값이 많을 때도 잘 나눈다. 대신 분할이 끝나도 피벗이 최종 자리에 있다는 보장은 없고, [lo, j]와 [j + 1, hi]로 나뉠 뿐이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:620px" role="img" aria-label="로무토 분할과 호어 분할의 불변식">
+<text x="16" y="34" class="t" style="font-weight:700">로무토</text>
+<rect x="120" y="16" width="170" height="32" rx="5" class="f-ok-soft s-line"/><rect x="290" y="16" width="170" height="32" rx="5" class="f-warn-soft s-line"/><rect x="460" y="16" width="220" height="32" rx="5" class="f-surface s-line"/><rect x="680" y="16" width="60" height="32" rx="5" class="f-acc-soft s-line"/>
+<text x="205" y="37" text-anchor="middle" class="t" style="font-size:13px">&lt; p</text><text x="375" y="37" text-anchor="middle" class="t" style="font-size:13px">≥ p</text><text x="570" y="37" text-anchor="middle" class="t-dim" style="font-size:13px">아직 안 봄</text><text x="710" y="37" text-anchor="middle" class="t" style="font-size:13px;font-weight:700">p</text>
+<text x="120" y="66" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">lo</text><text x="290" y="66" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">i</text><text x="460" y="66" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">j</text><text x="710" y="66" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">hi</text>
+<text x="120" y="88" class="t-dim" style="font-size:12px">a[j] &lt; p이면 a[i]와 a[j]를 바꾸고 i ← i + 1. 끝에 a[i]와 a[hi]를 바꾸면 피벗이 i에 자리 잡는다.</text>
+<text x="16" y="146" class="t" style="font-weight:700">호어</text>
+<rect x="120" y="128" width="60" height="32" rx="5" class="f-acc-soft s-line"/><rect x="180" y="128" width="150" height="32" rx="5" class="f-ok-soft s-line"/><rect x="330" y="128" width="260" height="32" rx="5" class="f-surface s-line"/><rect x="590" y="128" width="150" height="32" rx="5" class="f-warn-soft s-line"/>
+<text x="150" y="149" text-anchor="middle" class="t" style="font-size:13px;font-weight:700">p</text><text x="255" y="149" text-anchor="middle" class="t" style="font-size:13px">≤ p</text><text x="460" y="149" text-anchor="middle" class="t-dim" style="font-size:13px">아직 안 봄</text><text x="665" y="149" text-anchor="middle" class="t" style="font-size:13px">≥ p</text>
+<text x="330" y="178" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">i →</text><text x="590" y="178" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">← j</text>
+<text x="120" y="204" class="t-dim" style="font-size:12px">i는 a[i] ≥ p에서, j는 a[j] ≤ p에서 멈추고 둘을 바꾼다. i ≥ j가 되면 [lo, j]와 [j + 1, hi]로 나뉜다.</text>
+      </svg></div>
+      <figcaption><b>그림 6-2.</b> 두 분할의 불변식. 로무토는 왼쪽에서 한 방향으로 훑고, 호어는 양쪽에서 가운데로 온다. 호어 분할에서 피벗과 같은 값은 양쪽 어디에나 갈 수 있다. 그래서 같은 값이 많아도 한쪽으로 쏠리지 않는다.</figcaption>
+    </figure>
+    <p>로무토 분할이 맞는 이유는 불변식 “a[lo..i) &lt; p ≤ a[i..j)”로 확인한다. j가 한 칸 나아갈 때 a[j] ≥ p이면 그대로 두면 되고, a[j] &lt; p이면 a[i]와 바꾸고 i를 늘리면 다시 성립한다. j가 hi에 닿으면 a[i]와 피벗을 바꿔 피벗이 두 구역 사이에 놓인다. 분할 한 번은 구간 길이가 m이면 비교를 m − 1번 한다.</p>
+
+    <div class="sim" id="sim-pt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>분할 한 번을 한 단계씩: 로무토 vs 호어</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-pt"></canvas></div>
+        <pre class="codebox trace" id="pt-code"></pre>
+      </div>
+      <div class="vars" id="pt-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>피벗</span><span><i style="background:var(--ok)"></i>피벗보다 작은 쪽으로 확정</span><span><i style="background:var(--warn)"></i>큰 쪽으로 확정</span><span><i style="background:var(--text-faint)"></i>아직 안 봄</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>분할 방식</span><div class="seg" id="pt-sch"><button data-value="lomuto" class="on">로무토(피벗 = 마지막)</button><button data-value="hoare">호어(피벗 = 처음)</button></div></div>
+        <div class="ctrl"><span>입력</span><div class="seg" id="pt-in"><button data-value="perm" class="on">무작위</button><button data-value="few">같은 값 많음</button><button data-value="sorted">정렬됨</button></div></div>
+        <div class="btn-row"><button class="btn" id="pt-go">다시 뽑기</button></div>
+        <div class="stepper" id="pt-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">비교</span><span class="v" id="pt-o1">—</span></div>
+        <div class="stat"><span class="k">교환</span><span class="v" id="pt-o2">—</span></div>
+        <div class="stat"><span class="k">나뉜 크기</span><span class="v" id="pt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 원소 12개를 한 번 분할한다. ① 같은 무작위 입력에서 로무토와 호어를 번갈아 골라 교환 수를 비교한다. 로무토는 작은 원소를 만날 때마다 바꾸고, 호어는 양쪽 모두 잘못 놓인 원소를 찾았을 때만 바꾼다. ② ‘같은 값 많음’에서 로무토는 피벗과 같은 값을 모두 오른쪽에 몰아 한쪽이 커진다. ③ ‘정렬됨’에서는 두 방식 모두 피벗이 끝 값(최댓값 또는 최솟값)이라 로무토는 11 : 0, 호어는 1 : 11로 가장 나쁘게 나뉜다.</div>
+    </div>
+  </section>
+
+  <section id="pivot">
+    <h2>피벗 고르기와 최악의 경우</h2>
+    <p>퀵 정렬의 속도는 분할이 얼마나 고르게 되느냐에 달려 있다. 피벗이 매번 가운데 값이면 구간이 반씩 줄어 재귀 깊이가 log₂ n이고, 층마다 비교가 n번 이하이므로 n log₂ n 정도다. 피벗이 매번 가장 작거나 큰 값이면 구간이 한 칸씩만 줄어 깊이가 n − 1이 되고 비교는 (n − 1) + (n − 2) + … + 1 = n(n − 1)/2번이다. 마지막 원소를 피벗으로 쓰는 퀵 정렬에 <b>이미 정렬된</b> 배열을 주면 정확히 이 최악의 경우가 된다. n = 1,000이면 비교 499,500번, 재귀 깊이 999다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 285" style="min-width:620px" role="img" aria-label="원소 15개에서 피벗이 늘 가운데일 때와 늘 끝일 때의 재귀 트리와 비교 수">
+<rect x="180" y="40" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="210" y="56.5" text-anchor="middle" class="t-mono" style="font-size:12px">15</text><text x="396" y="56" class="t-dim" style="font-size:11.5px">14</text><rect x="90" y="92" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="120" y="108.5" text-anchor="middle" class="t-mono" style="font-size:12px">7</text><line x1="210" y1="64" x2="120" y2="92" class="s-line"/><rect x="270" y="92" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="300" y="108.5" text-anchor="middle" class="t-mono" style="font-size:12px">7</text><line x1="210" y1="64" x2="300" y2="92" class="s-line"/><text x="396" y="108" class="t-dim" style="font-size:11.5px">12</text><rect x="45" y="144" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="75" y="160.5" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="120" y1="116" x2="75" y2="144" class="s-line"/><rect x="135" y="144" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="165" y="160.5" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="120" y1="116" x2="165" y2="144" class="s-line"/><rect x="225" y="144" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="255" y="160.5" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="300" y1="116" x2="255" y2="144" class="s-line"/><rect x="315" y="144" width="60" height="24" rx="5" class="f-acc2-soft s-line"/><text x="345" y="160.5" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="300" y1="116" x2="345" y2="144" class="s-line"/><text x="396" y="160" class="t-dim" style="font-size:11.5px">8</text><rect x="33" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="52.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="75" y1="168" x2="52.5" y2="196" class="s-line"/><rect x="78" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="97.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="75" y1="168" x2="97.5" y2="196" class="s-line"/><rect x="123" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="142.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="165" y1="168" x2="142.5" y2="196" class="s-line"/><rect x="168" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="187.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="165" y1="168" x2="187.5" y2="196" class="s-line"/><rect x="213" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="232.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="255" y1="168" x2="232.5" y2="196" class="s-line"/><rect x="258" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="277.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="255" y1="168" x2="277.5" y2="196" class="s-line"/><rect x="303" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="322.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="345" y1="168" x2="322.5" y2="196" class="s-line"/><rect x="348" y="196" width="39" height="24" rx="5" class="f-ok-soft s-line"/><text x="367.5" y="212.5" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="345" y1="168" x2="367.5" y2="196" class="s-line"/><text x="396" y="212" class="t-dim" style="font-size:11.5px">0</text><text x="210" y="20" text-anchor="middle" class="t" style="font-weight:700">피벗이 늘 가운데: 깊이 3</text><text x="210" y="268" text-anchor="middle" class="t-dim">비교 14 + 12 + 8 + 0 = 34번</text><rect x="455" y="40" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="470" y="56.5" text-anchor="middle" class="t-mono" style="font-size:12px">15</text><text x="492" y="56.5" class="t-dim" style="font-size:11.5px">14</text><rect x="489" y="70" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="504" y="86.5" text-anchor="middle" class="t-mono" style="font-size:12px">14</text><text x="526" y="86.5" class="t-dim" style="font-size:11.5px">13</text><rect x="523" y="100" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="538" y="116.5" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><text x="560" y="116.5" class="t-dim" style="font-size:11.5px">12</text><rect x="557" y="130" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="572" y="146.5" text-anchor="middle" class="t-mono" style="font-size:12px">12</text><text x="594" y="146.5" class="t-dim" style="font-size:11.5px">11</text><text x="616" y="174" class="t-dim">⋱</text><rect x="625" y="190" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="640" y="206.5" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><text x="662" y="206.5" class="t-dim" style="font-size:11.5px">2</text><rect x="659" y="220" width="30" height="24" rx="5" class="f-warn-soft s-line"/><text x="674" y="236.5" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><text x="696" y="236.5" class="t-dim" style="font-size:11.5px">1</text><text x="620" y="20" text-anchor="middle" class="t" style="font-weight:700">피벗이 늘 끝: 깊이 14</text><text x="620" y="268" text-anchor="middle" class="t-dim">비교 14 + 13 + … + 1 = 105번</text>
+      </svg></div>
+      <figcaption><b>그림 6-3.</b> 원소 15개의 재귀 트리. 상자 안은 구간 길이이고, 길이 m인 구간의 분할은 m − 1번 비교한다. 피벗이 늘 가운데면 깊이 3에 비교 34번, 늘 끝이면 깊이 14에 비교 105번이다. 길이가 1,000이면 그 차이가 약 8,000번 대 499,500번으로 벌어진다.</figcaption>
+    </figure>
+    <p>그래서 피벗을 고르는 규칙이 중요하다. <b>가운데 위치</b>의 원소는 정렬된 입력에서 최선이지만, 그것을 노린 입력이 있으면 여전히 n²이 된다. <b>무작위</b> 피벗은 어떤 입력에 대해서도 비교 수의 <b>기댓값</b>이 n log n 정도다. 나쁜 입력이 따로 있는 것이 아니라 운이 아주 나쁠 때만 느려지고, 그 확률은 n이 커질수록 무시할 만큼 작아진다. <span class="term">세 값의 중앙값</span><span class="en">(median-of-three)</span>은 처음·가운데·마지막 원소 중 중앙값을 피벗으로 쓴다. 정렬되거나 역순인 입력에서 가운데 값을 고르고, 무작위 입력에서도 분할을 조금 더 고르게 만든다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">이미 정렬된 1,000개를 마지막 원소를 피벗으로 쓰는 퀵 정렬로 정렬한다. 무작위 순서일 때(약 11,600번)와 비교하면 비교 횟수는?</p><p class="wi-hint">아래 시뮬레이터에서 입력 모양을 ‘정렬됨’으로 바꾸고 ‘마지막’ 막대를 보자.</p><div class="opts">
+      <button class="opt">더 적다(이미 정렬되어 있으므로)</button><button class="opt">비슷하다</button><button class="opt" data-correct>약 43배(499,500번)</button>
+    </div><div class="quiz-exp">정렬된 입력에서 마지막 원소는 언제나 구간의 최댓값이라 분할이 (m − 1) : 0으로 나뉜다. 비교는 999 + 998 + … + 1 = 499,500번이다. 삽입 정렬은 정렬된 입력을 좋아하지만, 마지막 피벗의 퀵 정렬에게는 최악의 입력이다.</div></div>
+
+    <div class="sim" id="sim-pv">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>피벗 전략 × 입력 모양: 비교 수와 재귀 깊이</h3></div>
+      <div class="sim-view"><canvas id="cv-pv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>처음</span><span><i style="background:var(--c2)"></i>마지막</span><span><i style="background:var(--c3)"></i>가운데</span><span><i style="background:var(--c4)"></i>무작위</span><span><i style="background:var(--c5)"></i>세 값의 중앙값</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력 모양</span><div class="seg" id="pv-shape"><button data-value="perm" class="on">무작위</button><button data-value="sorted">정렬됨</button><button data-value="reversed">역순</button><button data-value="organ">올라갔다 내려감</button><button data-value="few">같은 값 많음</button></div></div>
+        <label class="ctrl"><span>n <output id="pv-n-out"></output></span><input type="range" id="pv-n" min="0" max="4" value="2"></label>
+        <div class="btn-row"><button class="btn primary" id="pv-go">무작위 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">n log₂ n</span><span class="v" id="pv-o1">—</span></div>
+        <div class="stat"><span class="k">n(n − 1)/2</span><span class="v" id="pv-o2">—</span></div>
+        <div class="stat"><span class="k">log₂ n</span><span class="v" id="pv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 로무토 분할로 실제로 정렬하며 센 값이다. 두 그래프 모두 세로축이 로그 눈금이고, 점선은 n log₂ n(위)과 log₂ n(아래), 실선은 n(n − 1)/2와 n이다. ① ‘정렬됨’과 ‘역순’에서 처음·마지막 피벗은 비교가 n²/2, 깊이가 n까지 치솟는다. ② ‘올라갔다 내려감’에서는 가운데 피벗도 나빠진다. 고정된 위치를 쓰는 규칙에는 언제나 나쁜 입력이 있다. ③ ‘같은 값 많음’(서로 다른 값 4개)에서는 피벗 규칙과 상관없이 모두 느리다. 로무토 분할은 피벗과 같은 값을 한쪽에 몰기 때문이다. 이 문제는 다음 절의 3-way 분할이 푼다.</div>
+    </div>
+    <p>재귀 깊이는 시간만이 아니라 메모리 문제다. 깊이만큼 호출 스택이 쌓이는데(<a href="recursion.html">3장</a>), 최악의 경우 깊이가 n이면 큰 배열에서 스택이 넘친다. 흔한 대책은 두 부분 중 <b>작은 쪽만 재귀로</b> 정렬하고 큰 쪽은 반복문으로 이어 가는 것이다. 작은 쪽은 많아야 절반이므로 스택 깊이가 log₂ n을 넘지 않는다.</p>
+  </section>
+
+  <section id="average">
+    <h2>평균은 왜 n log n인가</h2>
+    <p>무작위 순열(또는 무작위 피벗)에서 퀵 정렬은 평균 몇 번 비교할까? 깔끔한 논증이 있다. 정렬된 순서로 k번째와 l번째인 두 원소 x &lt; y를 생각하자. 둘은 많아야 한 번 비교되고, 비교된다면 그것은 둘 중 하나가 피벗일 때다. x와 y 사이 값들(둘을 포함해 l − k + 1개) 중 어느 것이 가장 먼저 피벗으로 뽑히는지가 운명을 가른다. 사이 값이 먼저 뽑히면 x와 y는 다른 쪽으로 갈라져 영영 비교되지 않는다. x나 y가 먼저 뽑혀야만 비교된다. 무작위라면 그 확률은 2 / (l − k + 1)이다.</p>
+    <div class="formula">\[ \mathbb{E}[\text{비교}] = \sum_{k \lt l} \frac{2}{l-k+1} = 2(n+1)H_n - 4n \approx 2n \ln n \approx 1.39\, n \log_2 n \]<div class="where">Hₙ = 1 + 1/2 + … + 1/n은 조화수(약 ln n + 0.577). 가까운 값끼리는 자주 비교되고 먼 값끼리는 드물게 비교된다. n = 1,000이면 정확한 평균은 약 10,986번이고, 주된 항 2n ln n ≈ 13,816은 낮은 차수 항(약 −2.85n)을 버린 값이라 n이 작을 때는 실제보다 크다.</div></div>
+    <p>평균 1.39 n log₂ n은 병합 정렬의 n log₂ n보다 약 39% 많다. 그런데도 실제로는 퀵 정렬이 대개 더 빠르다. 비교 말고도 원소를 옮기는 횟수, 보조 배열을 쓰는지, 메모리를 순서대로 읽는지가 시간을 좌우하기 때문이다. 퀵 정렬은 제자리에서 연속된 메모리를 훑으며 분할하므로 캐시를 잘 쓴다. 다만 이것은 기계와 구현에 따라 달라지는 경향이지 정리는 아니다.</p>
+    <p>평균만으로는 부족하다. 실무에서 걱정하는 것은 “가끔 아주 느려지지 않을까”다. 아래 시뮬레이터로 무작위 순열 수천 개를 정렬해 비교 수의 분포를 직접 보자.</p>
+
+    <div class="sim" id="sim-dist">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>무작위 순열 수천 개: 퀵 정렬 비교 수의 분포</h3></div>
+      <div class="sim-view"><canvas id="cv-ds"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>비교 수 히스토그램</span><span><i style="background:var(--accent)"></i>정확한 평균 2(n+1)Hₙ − 4n</span><span><i style="background:var(--c2)"></i>2n ln n</span><span><i style="background:var(--text-faint)"></i>n log₂ n</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>n</span><div class="seg" id="ds-n"><button data-value="100">100</button><button data-value="1000" class="on">1,000</button><button data-value="3000">3,000</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ds-go">처음부터 다시</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">정렬한 순열</span><span class="v" id="ds-o1">—</span></div>
+        <div class="stat"><span class="k">평균 · 표준편차</span><span class="v" id="ds-o2">—</span></div>
+        <div class="stat"><span class="k">가장 많았던 경우 / 평균</span><span class="v" id="ds-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 화면에 보이는 동안 무작위 순열을 계속 만들어 마지막 피벗의 로무토 퀵 정렬로 정렬하고, 비교 수를 히스토그램에 쌓는다(최대 4,000개). ① 평균이 빨간 선(정확한 기댓값)에 붙는다. 2n ln n은 주된 항일 뿐이라 오른쪽으로 떨어져 있다. ② n = 1,000에서 표준편차는 평균의 약 6%이고, 가장 나빴던 경우도 평균의 1.4배 안쪽이다. 최악의 n²/2 = 499,500은 그래프 밖 아주 먼 곳에 있지만 무작위 입력에서는 사실상 나오지 않는다. ③ n을 키우면 분포가 평균 주위로 상대적으로 더 좁아진다.</div>
+    </div>
+  </section>
+
+  <section id="dup">
+    <h2>같은 값이 많을 때: 3-way 분할</h2>
+    <p>주문을 ‘배달 상태’(접수·조리·배달 중·완료) 네 값으로 정렬한다고 하자. 200,000건이지만 서로 다른 키는 4개뿐이다. 로무토 분할은 피벗보다 <b>작은</b> 것만 왼쪽으로 보내므로, 피벗과 같은 값은 모두 오른쪽 구간에 남는다. 같은 값만 남은 구간을 분할하면 m − 1 : 0으로 나뉘어 최악의 경우가 된다. 같은 값이 많을수록 퀵 정렬이 n²에 가까워진다.</p>
+    <p>해결책은 구간을 셋으로 나누는 <span class="term">3-way 분할</span><span class="en">(three-way partition)</span>이다. 피벗 v보다 작은 것, 같은 것, 큰 것을 [lo, lt), [lt, i), (gt, hi]에 모은다. 다익스트라가 ‘네덜란드 국기 문제’로 소개한 방법이다. 분할 뒤 가운데의 ‘같은 것’ 구역은 이미 최종 자리이므로 양쪽만 재귀하면 된다. 서로 다른 값이 k개뿐이면 재귀 깊이가 k를 크게 넘지 않는다. 호어 분할은 같은 값을 양쪽에 나눠 보내므로 같은 값이 많아도 n log n을 유지하지만, 같은 값끼리도 계속 비교하고 교환한다.</p>
+<pre class="codebox"><span class="k">def</span> quick3(a, lo, hi):                 <span class="c"># 3-way 분할 퀵 정렬</span>
+    <span class="k">if</span> hi &lt;= lo: <span class="k">return</span>
+    v, lt, i, gt = a[lo], lo, lo + <span class="n">1</span>, hi
+    <span class="k">while</span> i &lt;= gt:
+        <span class="k">if</span> a[i] &lt; v:   a[lt], a[i] = a[i], a[lt]; lt += <span class="n">1</span>; i += <span class="n">1</span>
+        <span class="k">elif</span> a[i] &gt; v: a[i], a[gt] = a[gt], a[i]; gt -= <span class="n">1</span>
+        <span class="k">else</span>:          i += <span class="n">1</span>
+    quick3(a, lo, lt - <span class="n">1</span>); quick3(a, gt + <span class="n">1</span>, hi)   <span class="c"># a[lt..gt]는 모두 v</span></pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">2,000개가 <b>모두 같은 값</b>이다. 마지막 원소를 피벗으로 쓰는 로무토 퀵 정렬은 몇 번 비교할까?</p><p class="wi-hint">a[j] &lt; p인 원소가 하나도 없으면 분할이 어떻게 나뉠까?</p><div class="opts">
+      <button class="opt" data-correct>1,999,000번(n(n − 1)/2)</button><button class="opt">약 22,000번(n log₂ n)</button><button class="opt">1,999번(한 번 훑고 끝)</button>
+    </div><div class="quiz-exp">피벗보다 작은 원소가 없으니 분할마다 피벗만 맨 앞에 확정되고 나머지 m − 1개가 한쪽에 남는다. 정렬된 입력의 최악과 똑같이 1,999 + 1,998 + … + 1 = 1,999,000번이다. 모두 같은 값이면 이미 정렬된 것인데도 그렇다.</div></div>
+
+    <div class="sim" id="sim-3w">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>서로 다른 값의 수 k에 따른 2-way와 3-way 분할</h3></div>
+      <div class="sim-view"><canvas id="cv-3w"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>로무토(마지막 피벗)</span><span><i style="background:var(--c2)"></i>호어(처음 피벗)</span><span><i style="background:var(--c3)"></i>3-way 분할</span><span><i style="background:var(--c4)"></i>병합 정렬(참고)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>읽을 k <output id="tw-k-out"></output></span><input type="range" id="tw-k" min="0" max="11" value="2"></label>
+        <div class="ctrl"><span>세는 것</span><div class="seg" id="tw-met"><button data-value="cmp" class="on">비교</button><button data-value="maxDepth">재귀 깊이</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">로무토</span><span class="v" id="tw-o1">—</span></div>
+        <div class="stat"><span class="k">호어</span><span class="v" id="tw-o2">—</span></div>
+        <div class="stat"><span class="k">3-way</span><span class="v" id="tw-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 원소 2,000개의 값을 1~k에서 고르게 뽑아 정렬한다. 가로축(k)과 세로축 모두 로그 눈금이다. ① k = 1(모두 같은 값)에서 로무토는 n(n − 1)/2 = 1,999,000번을 비교하지만 3-way는 2(n − 1) = 3,998번이면 끝난다. ② k가 커져 같은 값이 드물어지면 3-way는 원소마다 비교를 두 번 할 때가 있어 로무토보다 비싸지고 호어와 비슷해진다. ③ ‘재귀 깊이’로 바꾸면 로무토는 k가 작을수록 깊이가 n에 가깝다. 3-way의 비교는 작다·크다를 따로 센다.</div>
+    </div>
+  </section>
+
+  <section id="heapsort">
+    <h2>힙 정렬</h2>
+    <p>병합 정렬은 최악의 경우에도 n log n이지만 보조 배열이 필요하고, 퀵 정렬은 제자리이지만 최악의 경우 n²이다. 둘 다 갖춘 정렬이 있을까? <span class="term">힙 정렬</span><span class="en">(heapsort)</span>이 그렇다. 배열을 <b>최대 힙</b>으로 본다. 위치 i의 자식이 2i + 1과 2i + 2인 완전 이진 트리로 보고, 모든 부모가 자식보다 크거나 같게 만든다. 그러면 a[0]이 최댓값이다. a[0]을 맨 끝과 바꿔 확정하고, 힙 크기를 하나 줄인 뒤 새 루트를 아래로 내려 다시 힙으로 만든다. 이것을 n − 1번 반복한다. 힙 자체(내리기와 힙 만들기가 왜 O(n)인지)는 <a href="heap.html">10장</a>에서 자세히 다룬다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:620px" role="img" aria-label="배열을 완전 이진 트리로 보는 최대 힙. 위치 i의 자식은 2i+1과 2i+2">
+<line x1="250" y1="30" x2="155" y2="92" class="s-line"/><line x1="250" y1="30" x2="345" y2="92" class="s-line"/><line x1="155" y1="92" x2="107.5" y2="154" class="s-line"/><line x1="155" y1="92" x2="202.5" y2="154" class="s-line"/><line x1="345" y1="92" x2="297.5" y2="154" class="s-line"/><line x1="345" y1="92" x2="392.5" y2="154" class="s-line"/><line x1="107.5" y1="154" x2="83.75" y2="216" class="s-line"/><circle cx="250" cy="30" r="17" class="f-acc-soft s-line"/><text x="250" y="35" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">7</text><text x="271" y="18" class="t-dim t-mono" style="font-size:10px">0</text><circle cx="155" cy="92" r="17" class="f-surface s-line"/><text x="155" y="97" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><text x="176" y="80" class="t-dim t-mono" style="font-size:10px">1</text><circle cx="345" cy="92" r="17" class="f-surface s-line"/><text x="345" y="97" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><text x="366" y="80" class="t-dim t-mono" style="font-size:10px">2</text><circle cx="107.5" cy="154" r="17" class="f-surface s-line"/><text x="107.5" y="159" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><text x="128.5" y="142" class="t-dim t-mono" style="font-size:10px">3</text><circle cx="202.5" cy="154" r="17" class="f-surface s-line"/><text x="202.5" y="159" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><text x="223.5" y="142" class="t-dim t-mono" style="font-size:10px">4</text><circle cx="297.5" cy="154" r="17" class="f-surface s-line"/><text x="297.5" y="159" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="318.5" y="142" class="t-dim t-mono" style="font-size:10px">5</text><circle cx="392.5" cy="154" r="17" class="f-surface s-line"/><text x="392.5" y="159" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><text x="413.5" y="142" class="t-dim t-mono" style="font-size:10px">6</text><circle cx="83.75" cy="216" r="17" class="f-surface s-line"/><text x="83.75" y="221" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><text x="104.75" y="204" class="t-dim t-mono" style="font-size:10px">7</text><rect x="492" y="90" width="32" height="34" rx="5" class="f-acc-soft s-line"/><text x="508" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">7</text><text x="508" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">0</text><rect x="528" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="544" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">6</text><text x="544" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">1</text><rect x="564" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="580" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">4</text><text x="580" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">2</text><rect x="600" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="616" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">5</text><text x="616" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">3</text><rect x="636" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="652" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">1</text><text x="652" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">4</text><rect x="672" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="688" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">3</text><text x="688" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">5</text><rect x="708" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="724" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><text x="724" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">6</text><rect x="744" y="90" width="32" height="34" rx="5" class="f-surface s-line"/><text x="760" y="112" text-anchor="middle" class="t t-mono" style="font-size:14px;font-weight:700">2</text><text x="760" y="82" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">7</text><path d="M508 128 Q544 160 544 128" class="s-acc" style="fill:none;stroke-width:1.5"/><path d="M508 128 Q562 176 580 128" class="s-acc" style="fill:none;stroke-width:1.5"/><text x="490" y="200" class="t" style="font-size:13px">i의 자식: 2i + 1, 2i + 2</text><text x="490" y="222" class="t" style="font-size:13px">i의 부모: ⌊(i − 1) / 2⌋</text><text x="490" y="244" class="t-dim" style="font-size:12px">모든 부모 ≥ 자식(최대 힙) → a[0]이 최댓값</text>
+      </svg></div>
+      <figcaption><b>그림 6-4.</b> [5, 2, 4, 7, 1, 3, 2, 6]을 최대 힙으로 만든 결과 [7, 6, 4, 5, 1, 3, 2, 2]. 트리는 그림일 뿐 실제로는 배열 하나다. 루트 a[0] = 7이 최댓값이고, 힙 정렬은 이것을 a[7]과 바꾸는 데서 정렬 단계를 시작한다.</figcaption>
+    </figure>
+    <p>내리기 한 번은 트리의 높이 ⌊log₂ n⌋만큼 내려가며 층마다 비교를 두 번 하므로, 힙 정렬의 비교는 최악의 경우에도 약 2n log₂ n번을 넘지 않는다. 추가 메모리는 몇 칸이고, 최악이 보장되어 있다. 그런데도 일상적인 정렬에서 덜 쓰이는 이유가 있다. 비교가 퀵 정렬보다 많고(1..1,000의 무작위 순열에서 퀵 정렬 11,578번, 힙 정렬 16,840번), 부모와 자식이 멀리 떨어져 있어 캐시를 잘 쓰지 못하고, 불안정하다. 그래서 힙 정렬은 주로 다른 정렬의 안전장치로 쓰인다(아래 인트로 정렬).</p>
+
+    <div class="sim" id="sim-hp">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>힙 정렬을 한 단계씩: 배열과 트리를 함께</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-hp"></canvas></div>
+        <pre class="codebox trace" id="hp-code"><span class="ln">▷ 1단계: 힙 만들기</span><span class="ln">for i ← ⌊n/2⌋ − 1 … 0: 내리기(i, n)</span><span class="ln">▷ 2단계: 정렬</span><span class="ln">for end ← n − 1 … 1: swap(a[0], a[end])</span><span class="ln">  내리기(0, end)   ▷ 더 큰 자식과 바꾸며 내려감</span></pre>
+      </div>
+      <div class="vars" id="hp-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 비교·교환하는 칸</span><span><i style="background:var(--c2)"></i>힙 안의 칸</span><span><i style="background:var(--ok)"></i>확정된 칸</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력</span><div class="seg" id="hp-in"><button data-value="book" class="on">그림 6-4</button><button data-value="perm">무작위 15개</button><button data-value="sorted">정렬됨</button></div></div>
+        <div class="btn-row"><button class="btn" id="hp-go">무작위 다시 뽑기</button></div>
+        <div class="stepper" id="hp-step"></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위는 트리, 아래는 같은 배열이다. ① 1단계에서 아래쪽 부모부터 차례로 내리기를 해 힙을 만든다. 끝나면 a[0]이 최댓값이다. ② 2단계에서는 루트를 끝과 바꾸고(초록으로 확정), 새 루트를 더 큰 자식과 바꾸며 내려보낸다. ③ ‘정렬됨’ 입력에서도 비교 수가 거의 줄지 않는다. 힙 정렬은 입력 모양을 거의 타지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="hybrid">
+    <h2>실제 라이브러리: 하이브리드 정렬</h2>
+    <p>표준 라이브러리의 정렬은 한 가지 알고리즘이 아니다. 각 알고리즘의 약점을 다른 알고리즘으로 메우는 <span class="term">하이브리드 정렬</span><span class="en">(hybrid sort)</span>이다. 세 가지 생각이 반복해서 나온다.</p>
+    <p><b>작은 구간은 삽입 정렬.</b> 퀵 정렬이나 병합 정렬의 재귀가 길이 몇십 이하의 작은 구간에 이르면, 재귀 호출과 분할의 고정 비용이 일 자체보다 커진다. n이 작을 때는 n²인 삽입 정렬의 상수가 더 작다(“O(n log n)이 항상 빠르다”는 오해의 반례다). 그래서 길이가 k 이하인 구간은 삽입 정렬로 처리한다. 가장 좋은 k는 기계와 원소 종류에 따라 다르며, 실제 라이브러리는 측정으로 정한다.</p>
+
+    <div class="sim" id="sim-hy">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>작은 구간 삽입 정렬의 cutoff k: 가정한 비용 모형으로</h3></div>
+      <div class="sim-view"><canvas id="cv-hy"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>가정한 총비용</span><span><i style="background:var(--c1)"></i>비교</span><span><i style="background:var(--c2)"></i>교환</span><span><i style="background:var(--c3)"></i>호출 비용(호출 수 × c)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>재귀 호출 한 번의 비용 c(비교 = 1)</span><div class="seg" id="hy-c"><button data-value="0">0</button><button data-value="5" class="on">5</button><button data-value="20">20</button></div></div>
+        <div class="ctrl"><span>n</span><div class="seg" id="hy-n"><button data-value="1000">1,000</button><button data-value="10000" class="on">10,000</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가장 싼 k</span><span class="v" id="hy-o1">—</span></div>
+        <div class="stat"><span class="k">k = 0의 비용</span><span class="v" id="hy-o2">—</span></div>
+        <div class="stat"><span class="k">가장 싼 k의 비용</span><span class="v" id="hy-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 마지막 피벗의 퀵 정렬에서 길이 k 이하인 구간을 삽입 정렬로 바꾸고, 비교·교환·재귀 호출을 실제로 센다. 총비용은 <b>가정한 모형</b> “비교 1 + 교환 1 + 호출 c”다. 실제 기계의 시간은 캐시와 분기 예측 때문에 이 모형과 다르다. ① c = 5이면 k가 한 자릿수에서 십 남짓일 때 가장 싸다. k가 커지면 삽입 정렬의 교환이 n²처럼 늘어 비용이 다시 오른다. ② c = 0이면(호출이 공짜라면) cutoff의 이득이 거의 없다. 이득의 출처가 호출과 분할의 고정 비용이라는 뜻이다. ③ c = 20이면 가장 싼 k가 커진다.</div>
+    </div>
+    <p><b>최악의 경우를 막는 안전장치.</b> <span class="term">인트로 정렬</span><span class="en">(introsort)</span>은 1997년 데이비드 머서(David Musser)가 제안한 방법으로, 퀵 정렬로 시작하되 재귀 깊이가 약 2 log₂ n을 넘으면 그 구간을 힙 정렬로 바꾼다. 평소에는 퀵 정렬의 속도를 내고, 나쁜 입력을 만나도 힙 정렬 덕분에 최악 O(n log n)이 보장된다. 작은 구간은 삽입 정렬로 마무리한다. C++ 표준 라이브러리의 <code>std::sort</code> 구현들이 이 방식을 널리 쓴다.</p>
+    <p><b>이미 정렬된 덩어리 활용.</b> 실제 데이터에는 이미 정렬된 구간이 많다. <span class="term">Timsort</span><span class="en">(Timsort)</span>는 2002년 팀 피터스(Tim Peters)가 파이썬을 위해 만든 정렬로, 배열을 훑으며 오름차순으로(또는 엄격한 내림차순으로) 이어진 구간인 <span class="term">런</span><span class="en">(run)</span>을 찾는다. 내림차순 런은 뒤집고, 너무 짧은 런은 삽입 정렬로 일정 길이까지 늘린 다음, 런들을 쌓아 가며 길이가 비슷한 것끼리 병합한다. 병합할 때 한쪽 런에서 연속으로 이기는 원소가 많으면 <a href="search.html">4장</a>의 지수 탐색(갤로핑)으로 한꺼번에 건너뛴다. 정렬된 입력이면 런이 하나라 n − 1번 비교로 끝나고, 안정 정렬이다. 파이썬의 <code>sorted</code>와 <code>list.sort</code>가 Timsort이고, 파이썬 3.11부터는 런을 병합하는 순서를 정하는 규칙이 powersort의 규칙으로 바뀌었다. 자바도 객체 배열의 <code>Arrays.sort</code>에 Timsort를 쓴다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 225" style="min-width:640px" role="img" aria-label="배열에서 자연 런 네 개를 찾고 내림차순 런을 뒤집은 뒤 병합하는 과정">
+<text x="16" y="52" class="t" style="font-weight:700">입력</text><rect x="120" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="140" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="164" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="184" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">8</text><rect x="208" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="228" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">12</text><rect x="252" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="272" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">15</text><rect x="296" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="316" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">9</text><rect x="340" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="360" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="384" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="404" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="428" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="448" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="472" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="492" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="516" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="536" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">10</text><rect x="560" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="580" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">11</text><rect x="604" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="624" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">14</text><rect x="648" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="668" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="692" y="34" width="40" height="28" rx="4" class="f-surface s-line"/><text x="712" y="52.5" text-anchor="middle" class="t-mono" style="font-size:13px">13</text><path d="M120 72 V80 H292 V72" fill="none" style="stroke:var(--c1);stroke-width:2.5"/><text x="206" y="98" text-anchor="middle" class="t-dim" style="font-size:12px">런 1: 오름차순</text><path d="M296 72 V80 H424 V72" fill="none" style="stroke:var(--c2);stroke-width:2.5"/><text x="360" y="98" text-anchor="middle" class="t-dim" style="font-size:12px">런 2: 내림차순 → 뒤집기</text><path d="M428 72 V80 H644 V72" fill="none" style="stroke:var(--c3);stroke-width:2.5"/><text x="536" y="98" text-anchor="middle" class="t-dim" style="font-size:12px">런 3: 오름차순</text><path d="M648 72 V80 H732 V72" fill="none" style="stroke:var(--c4);stroke-width:2.5"/><text x="690" y="98" text-anchor="middle" class="t-dim" style="font-size:12px">런 4: 오름차순</text><text x="16" y="146" class="t" style="font-weight:700">런 정리</text><rect x="120" y="128" width="40" height="28" rx="4" style="fill:var(--c1);opacity:.18"/><rect x="120" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c1)"/><text x="140" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="164" y="128" width="40" height="28" rx="4" style="fill:var(--c1);opacity:.18"/><rect x="164" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c1)"/><text x="184" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">8</text><rect x="208" y="128" width="40" height="28" rx="4" style="fill:var(--c1);opacity:.18"/><rect x="208" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c1)"/><text x="228" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">12</text><rect x="252" y="128" width="40" height="28" rx="4" style="fill:var(--c1);opacity:.18"/><rect x="252" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c1)"/><text x="272" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">15</text><rect x="296" y="128" width="40" height="28" rx="4" style="fill:var(--c2);opacity:.18"/><rect x="296" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c2)"/><text x="316" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="340" y="128" width="40" height="28" rx="4" style="fill:var(--c2);opacity:.18"/><rect x="340" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c2)"/><text x="360" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="384" y="128" width="40" height="28" rx="4" style="fill:var(--c2);opacity:.18"/><rect x="384" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c2)"/><text x="404" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">9</text><rect x="428" y="128" width="40" height="28" rx="4" style="fill:var(--c3);opacity:.18"/><rect x="428" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c3)"/><text x="448" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="472" y="128" width="40" height="28" rx="4" style="fill:var(--c3);opacity:.18"/><rect x="472" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c3)"/><text x="492" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="516" y="128" width="40" height="28" rx="4" style="fill:var(--c3);opacity:.18"/><rect x="516" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c3)"/><text x="536" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">10</text><rect x="560" y="128" width="40" height="28" rx="4" style="fill:var(--c3);opacity:.18"/><rect x="560" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c3)"/><text x="580" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">11</text><rect x="604" y="128" width="40" height="28" rx="4" style="fill:var(--c3);opacity:.18"/><rect x="604" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c3)"/><text x="624" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">14</text><rect x="648" y="128" width="40" height="28" rx="4" style="fill:var(--c4);opacity:.18"/><rect x="648" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c4)"/><text x="668" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="692" y="128" width="40" height="28" rx="4" style="fill:var(--c4);opacity:.18"/><rect x="692" y="128" width="40" height="28" rx="4" fill="none" style="stroke:var(--c4)"/><text x="712" y="147" text-anchor="middle" class="t-mono" style="font-size:13px">13</text><text x="16" y="208" class="t" style="font-weight:700">병합</text><rect x="120" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="140" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">2</text><rect x="164" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="184" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">3</text><rect x="208" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="228" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">4</text><rect x="252" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="272" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">5</text><rect x="296" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="316" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">6</text><rect x="340" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="360" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">7</text><rect x="384" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="404" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">8</text><rect x="428" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="448" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">9</text><rect x="472" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="492" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">10</text><rect x="516" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="536" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">11</text><rect x="560" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="580" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">12</text><rect x="604" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="624" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">13</text><rect x="648" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="668" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">14</text><rect x="692" y="190" width="40" height="28" rx="4" class="f-ok-soft s-line"/><text x="712" y="208.5" text-anchor="middle" class="t-mono" style="font-size:13px">15</text><text x="120" y="178" class="t-dim" style="font-size:12px">이웃한 런끼리 병합(런 1+2, 런 3+4, 그다음 둘을)</text>
+      </svg></div>
+      <figcaption><b>그림 6-5.</b> 런 찾기를 단순화한 그림. 입력 14개에서 오름차순 런 3개와 내림차순 런 1개를 찾고, 내림차순 런(9, 7, 4)은 뒤집는다. 그다음 이웃한 런끼리 병합한다. 실제 Timsort는 짧은 런을 삽입 정렬로 최소 길이(보통 32~64)까지 늘리고, 스택 규칙에 따라 병합 순서를 정한다.</figcaption>
+    </figure>
+    <p>정렬 알고리즘을 고르는 순서를 정리하면 다음과 같다.</p>
+    <ol class="steps-box">
+      <li><b>언어의 표준 정렬을 쓴다.</b> 위의 생각들이 이미 들어 있고 충분히 시험되었다. 직접 짠 퀵 정렬이 이기는 경우는 드물다.</li>
+      <li><b>안정성이 필요하면</b> 안정 정렬(파이썬 <code>sorted</code>, 자바 객체 <code>Arrays.sort</code>, C++ <code>std::stable_sort</code>)을 고른다. 병합 계열이다.</li>
+      <li><b>최악의 시간이 보장되어야 하면</b>(실시간 시스템, 공격자가 입력을 고를 수 있는 서버) 병합 정렬, 힙 정렬, 인트로 정렬처럼 최악 O(n log n)인 것을 쓴다. 고정된 피벗의 퀵 정렬은 쓰지 않는다.</li>
+      <li><b>메모리가 빠듯하면</b> 제자리 정렬(퀵·힙·인트로)을 고른다. 병합 정렬은 Θ(n)의 보조 공간이 든다.</li>
+      <li><b>키가 작은 정수이거나 같은 값이 아주 많으면</b> 3-way 분할이나 <a href="linearsort.html">7장</a>의 계수·기수 정렬을 생각한다. 비교 정렬의 n log n 하한도 7장에서 다룬다.</li>
+    </ol>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정렬</th><th>최악</th><th>평균</th><th>추가 공간</th><th>안정</th><th>1..1,000 무작위 순열의 비교</th></tr></thead>
+      <tbody>
+        <tr><td>병합 정렬</td><td>n log n</td><td>n log n</td><td>Θ(n)</td><td>예</td><td class="num">8,718</td></tr>
+        <tr><td>퀵 정렬(마지막 피벗)</td><td>n²</td><td>1.39 n log₂ n</td><td>스택 O(log n) 기대</td><td>아니요</td><td class="num">11,578</td></tr>
+        <tr><td>힙 정렬</td><td>n log n</td><td>n log n</td><td>O(1)</td><td>아니요</td><td class="num">16,840</td></tr>
+        <tr><td>삽입 정렬(<a href="sort.html">5장</a>)</td><td>n²</td><td>n²/4</td><td>O(1)</td><td>예</td><td class="num">250,223</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>병합은 두 머리 중 작은 쪽을 내보내며, 길이 m과 k의 병합은 비교가 m + k − 1번 이하다. 같으면 왼쪽을 먼저 내보내야 안정적이다.</li>
+    <li>병합 정렬은 최악의 경우에도 n log₂ n 이하로 비교하지만 Θ(n)의 보조 배열이 든다. 상향식으로 하면 재귀가 필요 없다.</li>
+    <li>퀵 정렬은 피벗으로 분할한 뒤 양쪽을 재귀로 정렬한다. 로무토 분할은 짜기 쉽고, 호어 분할은 교환이 적고 같은 값에 강하다.</li>
+    <li>고정된 위치의 피벗은 그것을 노린 입력(정렬된 입력과 마지막 피벗 등)에서 n²과 깊이 n이 된다. 무작위 피벗은 어떤 입력에서도 기댓값이 n log n이다.</li>
+    <li>무작위 순서에서 퀵 정렬의 평균 비교는 2(n + 1)Hₙ − 4n ≈ 1.39 n log₂ n이고, 분포가 평균 주위에 좁게 몰려 있다.</li>
+    <li>같은 값이 많으면 로무토 분할은 n²에 가까워진다. 3-way 분할은 같은 값을 한 번에 확정해 이를 막는다.</li>
+    <li>힙 정렬은 제자리에서 최악 O(n log n)을 보장하지만 비교가 많고 캐시에 불리하며 불안정하다.</li>
+    <li>실제 라이브러리는 작은 구간 삽입 정렬, 인트로 정렬(퀵 → 힙), Timsort(런 + 병합)처럼 알고리즘을 섞는다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>정렬된 두 목록 [1, 4, 9]와 [2, 3, 10, 11]을 병합한다. 비교는 몇 번 할까?</p><div class="opts">
+      <button class="opt">3번</button><button class="opt" data-correct>5번</button><button class="opt">6번</button><button class="opt">7번</button>
+    </div><div class="quiz-exp">1-2(1 나감), 4-2(2), 4-3(3), 4-10(4), 9-10(9)까지 5번 비교하면 첫 목록이 바닥나고, 10과 11은 비교 없이 붙는다. 상한 m + k − 1 = 6번은 마지막까지 두 목록이 번갈아 나갈 때의 값이다.</div></div>
+    <div class="quiz-q"><p>로무토 분할(피벗 = 마지막)로 [3, 8, 2, 5, 1, 4]를 한 번 분할하면 피벗 4는 어느 위치(0부터)에 놓일까?</p><div class="opts">
+      <button class="opt">2</button><button class="opt">4</button><button class="opt" data-correct>3</button><button class="opt">5</button>
+    </div><div class="quiz-exp">4보다 작은 원소는 3, 2, 1로 세 개다. 로무토 분할은 이들을 앞쪽 [0, 3)에 모으고 피벗을 i = 3에 놓는다. 결과는 [3, 2, 1, 4, 8, 5]다. 피벗의 최종 위치는 언제나 ‘피벗보다 작은 원소의 수’다.</div></div>
+    <div class="quiz-q"><p>인터넷에 공개된 서비스가 사용자가 보낸 목록을 정렬한다. 처음 원소를 피벗으로 쓰는 퀵 정렬을 쓰면 생길 수 있는 가장 큰 문제는?</p><div class="opts">
+      <button class="opt" data-correct>공격자가 정렬된 목록을 보내 매번 n²의 시간과 깊이 n의 재귀를 일으킬 수 있다</button><button class="opt">결과가 불안정해 같은 키의 순서가 바뀐다</button><button class="opt">보조 배열 때문에 메모리가 두 배 든다</button><button class="opt">작은 목록에서 삽입 정렬보다 느리다</button>
+    </div><div class="quiz-exp">고정된 피벗 규칙에는 언제나 최악의 입력이 있고, 처음 피벗에게는 정렬된 입력이 그렇다. 입력을 고를 수 있는 공격자는 서버를 느리게 하거나 스택을 넘치게 할 수 있다. 무작위 피벗이나 인트로 정렬, 병합 정렬로 막는다. 퀵 정렬은 보조 배열을 쓰지 않고, 나머지는 사소한 문제다.</div></div>
+    <div class="quiz-q"><p>무작위 피벗의 퀵 정렬에서 정렬된 순서로 1번째와 2번째인 두 원소가 비교될 확률은?</p><div class="opts">
+      <button class="opt">1/n</button><button class="opt">1/2</button><button class="opt">2/n</button><button class="opt" data-correct>1</button>
+    </div><div class="quiz-exp">두 원소 사이에 다른 값이 없으므로 확률 2 / (l − k + 1) = 2/2 = 1이다. 둘을 갈라놓을 피벗이 존재하지 않아, 둘 중 하나가 피벗이 되는 순간 반드시 비교된다. 정렬된 순서로 이웃한 원소는 언제나 비교된다.</div></div>
+    <div class="quiz-q"><p>원소 100만 개에 서로 다른 값이 3개뿐이다. 다음 중 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt">로무토 분할 퀵 정렬</button><button class="opt">세 값의 중앙값 피벗의 로무토 퀵 정렬</button><button class="opt" data-correct>3-way 분할 퀵 정렬</button><button class="opt">삽입 정렬</button>
+    </div><div class="quiz-exp">3-way 분할은 피벗과 같은 값을 한 번에 가운데 확정하므로 서로 다른 값이 3개면 몇 번의 분할로 끝난다. 로무토 분할은 피벗을 어떻게 고르든 같은 값을 한쪽에 몰아 n²에 가까워진다. 삽입 정렬은 역순쌍이 많아 n²이다.</div></div>
+    <div class="quiz-q"><p>힙 정렬이 일상적인 범용 정렬로 퀵 정렬보다 덜 쓰이는 이유로 <b>알맞지 않은</b> 것은?</p><div class="opts">
+      <button class="opt">비교 횟수가 퀵 정렬보다 많다</button><button class="opt">부모와 자식이 멀리 떨어져 캐시를 잘 쓰지 못한다</button><button class="opt">불안정 정렬이다</button><button class="opt" data-correct>최악의 경우 n²이 된다</button>
+    </div><div class="quiz-exp">힙 정렬은 최악의 경우에도 O(n log n)이 보장된다. 그래서 인트로 정렬이 퀵 정렬의 안전장치로 힙 정렬을 쓴다. 나머지 셋은 모두 실제 이유다.</div></div>
+    <div class="quiz-q"><p>이미 정렬된 배열 100만 개를 Timsort로 정렬하면 비교는 약 몇 번일까?</p><div class="opts">
+      <button class="opt" data-correct>약 100만 번(n − 1)</button><button class="opt">약 2,000만 번(n log₂ n)</button><button class="opt">약 2,800만 번(1.39 n log₂ n)</button><button class="opt">약 5천억 번(n²/2)</button>
+    </div><div class="quiz-exp">Timsort는 먼저 런을 찾는데, 정렬된 배열은 전체가 런 하나다. 런을 찾는 데 이웃 비교 n − 1번이 들고 병합할 것이 없다. n log₂ n은 일반적인 병합 정렬, 1.39 n log₂ n은 퀵 정렬의 평균이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const setLine = (id, ln) => $(id).querySelectorAll(".ln").forEach((el, i) => el.classList.toggle("on", i === ln));
+
+  /* 병합 정렬 단계 */
+  {
+    let seed = 1, arr = [], tr = null, view = null, sp = null;
+    const make = () => { const k = inp(); arr = k === "book" ? [5, 2, 4, 7, 1, 3, 2, 6] : AL.makeArray(12, k, seed); tr = mergeTrace(arr); if (sp) sp.reset(); };
+    const inp = ST.seg("ms-in", make);
+    make();
+    view = ST.canvas("#cv-ms", (ctx, w, h) => {
+      const P = ST.palette(), s = tr.steps[Math.min(sp ? sp.k() : 0, tr.steps.length - 1)], n = arr.length, cw = Math.min(46, (w - 50) / n), x0 = 44, mx = Math.max(...arr);
+      const row = (vals, y, label, hl) => { ST.text(ctx, label, 6, y + 16, { size: 12, bold: true, color: P.dim, mono: true });
+        vals.forEach((v, i) => { const inR = s.lo != null && i >= s.lo && i <= s.hi; const c = hl(i); ST.box(ctx, x0 + i * cw + 1.5, y, cw - 3, 32, { fill: c || P.surface, stroke: inR ? P.c2 : P.border, lw: inR ? 2 : 1, r: 5, text: v == null ? "" : String(v), mono: true, size: cw < 30 ? 11 : 13, bold: !!c, color: c ? P.onAccent : P.text }); }); };
+      row(s.a, 26, "a", (i) => (s.k === i && s.line >= 8 ? P.accent : null));
+      row(s.aux, 86, "aux", (i) => (s.from === i && s.line >= 8 ? P.ok : null));
+      for (let i = 0; i < n; i++) ST.text(ctx, String(i), x0 + i * cw + cw / 2, 14, { align: "center", size: 10, color: P.faint, mono: true });
+      if (s.line >= 8 && s.i != null) [["i", s.i], ["j", s.j]].forEach(([t, p]) => { if (p >= s.lo && p <= s.hi + 1 && p < n + 1) ST.text(ctx, t, x0 + p * cw + cw / 2, 130, { align: "center", size: 12, bold: true, color: P.accent2, mono: true }); });
+      if (s.mid != null && s.line >= 2) { const px = x0 + (s.mid + 1) * cw; ctx.strokeStyle = P.c2; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(px, 20); ctx.lineTo(px, 64); ctx.stroke(); ctx.setLineDash([]); }
+      ST.text(ctx, s.done ? "정렬 끝" : `재귀 깊이 ${s.depth}` + (s.lo != null ? ` · 구간 [${s.lo}, ${s.hi}]` : ""), 6, h - 34, { size: 12, color: s.done ? P.ok : P.dim });
+      for (let d = 0; d < (s.depth || 0); d++) { ctx.fillStyle = P.c2; ctx.globalAlpha = 0.25 + 0.15 * d; ctx.fillRect(6 + d * 22, h - 20, 18, 10); } ctx.globalAlpha = 1;
+      ST.stat("ms-o1", s.cmp + "<small>번</small>"); ST.stat("ms-o2", s.writes + "<small>번</small>"); ST.stat("ms-o3", ST.num(n * Math.log2(n), 1));
+      $("ms-vars").innerHTML = `<span>lo = <b>${s.lo == null ? "—" : s.lo}</b></span><span>mid = <b>${s.mid == null ? "—" : s.mid}</b></span><span>hi = <b>${s.hi == null ? "—" : s.hi}</b></span><span>i = <b>${s.i == null ? "—" : s.i}</b></span><span>j = <b>${s.j == null ? "—" : s.j}</b></span><span>k = <b>${s.k == null ? "—" : s.k}</b></span>`;
+      setLine("ms-code", s.line === 0 ? 0 : s.line === 1 ? 1 : s.line === 2 ? 2 : s.line === 5 ? 5 : s.line >= 8 ? s.line : -1);
+      void mx;
+    }, { height: 200 });
+    sp = ST.stepper("ms-step", { total: () => tr.steps.length - 1, onStep: () => view.redraw(), speed: 4 });
+    $("ms-go").onclick = () => { seed++; inp.set("perm"); };
+  }
+  function mergeTrace(input) {
+    // 하향식 병합 정렬을 실행하며 단계마다 상태를 남긴다. line은 의사 코드 줄 번호(0부터)
+    const a = input.slice(), n = a.length, aux = new Array(n).fill(null), steps = [];
+    let cmp = 0, writes = 0, depth = 0, maxDepth = 0;
+    const snap = (line, o) => steps.push(Object.assign({ line, a: a.slice(), aux: aux.slice(), cmp, writes, depth }, o));
+    const sort = (lo, hi) => {
+      depth++; maxDepth = Math.max(maxDepth, depth);
+      snap(0, { lo, hi });
+      if (hi <= lo) { snap(1, { lo, hi }); depth--; return; }
+      const mid = (lo + hi) >> 1;
+      snap(2, { lo, mid, hi });
+      sort(lo, mid); sort(mid + 1, hi);
+      for (let k = lo; k <= hi; k++) aux[k] = a[k];
+      snap(5, { lo, mid, hi });
+      let i = lo, j = mid + 1;
+      for (let k = lo; k <= hi; k++) {
+        if (i > mid) { a[k] = aux[j]; writes++; snap(8, { lo, mid, hi, i, j, k, from: j }); j++; }
+        else if (j > hi) { a[k] = aux[i]; writes++; snap(9, { lo, mid, hi, i, j, k, from: i }); i++; }
+        else { cmp++; if (aux[j] < aux[i]) { a[k] = aux[j]; writes++; snap(10, { lo, mid, hi, i, j, k, from: j }); j++; } else { a[k] = aux[i]; writes++; snap(11, { lo, mid, hi, i, j, k, from: i }); i++; } }
+      }
+      for (let k = lo; k <= hi; k++) aux[k] = null;
+      depth--;
+    };
+    if (n) sort(0, n - 1);
+    snap(-1, { done: true });
+    return { steps, cmp, writes, out: a, maxDepth };
+  }
+
+  /* 직접 해보기: 병합 */
+  {
+    let seed = 1, g = null, right = 0, tries = 0, hint = null;
+    const msg = (cls, t) => { const el = $("mg-msg"); el.className = "practice-msg" + (cls ? " " + cls : ""); el.textContent = t; };
+    const render = () => {
+      const cellsOf = (L, idx, name) => L.map((v, i) => i === idx ? `<button class="cell${hint === name ? " hot2" : ""}" data-l="${name}">${v}</button>` : `<span class="cell${i < idx ? " used" : ""}">${v}</span>`).join("");
+      $("mg-lists").innerHTML = `<div class="mg-row"><span class="lab">A</span>${cellsOf(g.A, g.ia, "A")}</div><div class="mg-row"><span class="lab">B</span>${cellsOf(g.B, g.ib, "B")}</div><div class="mg-row"><span class="lab">결과</span>${g.out.map((o) => `<span class="cell ok">${o.v}<sub style="font-size:10px;font-weight:400">${o.from}</sub></span>`).join("") || '<span class="t-dim" style="font-size:14px">(비어 있음)</span>'}</div>`;
+      ST.stat("mg-o1", `${right} / ${tries}`); ST.stat("mg-o2", g.cmp + "<small>번</small>"); ST.stat("mg-o3", (g.A.length + g.B.length - 1) + "<small>번</small>");
+    };
+    const fresh = () => { seed++; const r = AL.rng(seed * 17); const A = AL.sorted(AL.range(5, () => 1 + r.int(12))), B = AL.sorted(AL.range(5, () => 1 + r.int(12))); g = { A, B, ia: 0, ib: 0, out: [], cmp: 0 }; hint = null; msg("", "두 머리 중 어느 것을 먼저 내보낼까?"); render(); };
+    $("mg-lists").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-l]"); if (!b) return;
+      const want = mergePick(g.A, g.B, g.ia, g.ib), pick = b.dataset.l, both = g.ia < g.A.length && g.ib < g.B.length; tries++; hint = null;
+      if (pick === want) { right++; if (both) g.cmp++; const v = pick === "A" ? g.A[g.ia++] : g.B[g.ib++]; g.out.push({ v, from: pick });
+        const left = mergePick(g.A, g.B, g.ia, g.ib);
+        msg("ok", left === "done" ? `끝! 비교 ${g.cmp}번으로 ${g.out.length}개를 병합했다.` : !(g.ia < g.A.length && g.ib < g.B.length) ? `맞다. 한쪽이 바닥났으니 나머지는 비교 없이 차례로 내보낸다.` : `맞다. ${v}을(를) 내보냈다.`); }
+      else { const a = g.A[g.ia], bb = g.B[g.ib]; msg("bad", a === bb ? `두 머리가 ${a}로 같다. 같으면 A(왼쪽 절반)를 먼저 내보내야 원래 순서가 지켜진다(안정 정렬).` : `${pick === "A" ? a : bb}보다 ${pick === "A" ? bb : a}이(가) 작다. 작은 머리를 먼저 내보내야 결과가 정렬된다.`); }
+      render();
+    });
+    $("mg-hint").onclick = () => { const w = mergePick(g.A, g.B, g.ia, g.ib); if (w === "done") return; hint = w; msg("", `${w}의 머리 ${w === "A" ? g.A[g.ia] : g.B[g.ib]}을(를) 내보낼 차례다.`); render(); };
+    $("mg-new").onclick = fresh;
+    fresh();
+  }
+  function mergePick(A, B, ia, ib) {
+    // 병합의 다음 원소: 두 머리 중 작은 쪽. 같으면 A(왼쪽)를 먼저 내보내야 안정 정렬이 된다
+    if (ia >= A.length && ib >= B.length) return "done";
+    if (ia >= A.length) return "B";
+    if (ib >= B.length) return "A";
+    return B[ib] < A[ia] ? "B" : "A";
+  }
+
+  /* 분할 한 번 */
+  {
+    const CODE = {
+      lomuto: ["p ← a[hi]; i ← lo", "for j ← lo … hi − 1:", "  if a[j] < p:", "    swap(a[i], a[j]); i ← i + 1", "swap(a[i], a[hi]); return i"],
+      hoare: ["p ← a[lo]; i ← lo − 1; j ← hi + 1", "loop:", "  do i ← i + 1 while a[i] < p", "  do j ← j − 1 while a[j] > p", "  if i ≥ j: return j", "  swap(a[i], a[j])"],
+    };
+    let seed = 1, arr = [], tr = null, view = null, sp = null;
+    const make = () => { const k = inp(); arr = k === "few" ? AL.makeArray(12, "few", seed, { max: 4 }) : AL.makeArray(12, k, seed); tr = partitionTrace(arr, sch()); if (sp) sp.reset(); };
+    const sch = ST.seg("pt-sch", make), inp = ST.seg("pt-in", make);
+    make();
+    view = ST.canvas("#cv-pt", (ctx, w, h) => {
+      const P = ST.palette(), s = tr.steps[Math.min(sp ? sp.k() : 0, tr.steps.length - 1)], n = arr.length, bw = (w - 20) / n, base = h - 46, mx = Math.max(...arr), lom = sch() === "lomuto";
+      s.a.forEach((v, i) => {
+        let c = P.faint, al = 0.5;
+        if (lom) { if (i === s.pi) { c = P.accent; al = 0.95; } else if (s.done || s.line === 4) { c = i < s.i ? P.ok : P.warn; al = 0.85; } else if (i < s.i) { c = P.ok; al = 0.85; } else if (s.j != null && i <= s.j && s.line >= 2) { c = P.warn; al = 0.85; } }
+        else { if (s.v === undefined && v === s.p && i === 0 && !s.done && s.line === 0) { c = P.accent; al = 0.95; } else if (s.done) { c = i <= s.split ? P.ok : P.warn; al = 0.85; } else if (i < s.i) { c = P.ok; al = 0.85; } else if (i > s.j) { c = P.warn; al = 0.85; } }
+        const bh = (v / mx) * (h - 90); ctx.fillStyle = c; ctx.globalAlpha = al; ctx.fillRect(10 + i * bw + 2, base - bh, bw - 4, bh); ctx.globalAlpha = 1;
+        ST.text(ctx, String(v), 10 + i * bw + bw / 2, base - bh - 8, { align: "center", size: 11, color: P.dim, mono: true });
+      });
+      const mark = (p, t, row) => { if (p == null || p < 0 || p >= n) return; ST.text(ctx, t, 10 + p * bw + bw / 2, base + 14 + row * 15, { align: "center", size: 12, bold: true, color: P.accent2, mono: true }); };
+      mark(s.i, "i", 0); mark(s.j, "j", 1);
+      ctx.strokeStyle = P.accent; ctx.setLineDash([4, 4]); const py = base - (s.p / mx) * (h - 90); ctx.beginPath(); ctx.moveTo(10, py); ctx.lineTo(w - 10, py); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, `피벗 p = ${s.p}` + (s.done ? ` · 분할 끝: [${lom ? `0, ${s.split - 1}] p [${s.split + 1}, ${n - 1}` : `0, ${s.split}] [${s.split + 1}, ${n - 1}`}]` : ""), 10, 14, { size: 12.5, bold: true, color: s.done ? P.ok : P.text });
+      $("pt-code").innerHTML = CODE[sch()].map((l, i) => `<span class="ln${i === s.line ? " on" : ""}">${esc(l)}</span>`).join("");
+      $("pt-vars").innerHTML = `<span>p = <b>${s.p}</b></span><span>i = <b>${s.i == null ? "—" : s.i}</b></span><span>j = <b>${s.j == null ? "—" : s.j}</b></span>`;
+      ST.stat("pt-o1", s.cmp + "<small>번</small>"); ST.stat("pt-o2", s.swaps + "<small>번</small>");
+      ST.stat("pt-o3", s.done ? (lom ? `${s.split} : ${n - 1 - s.split}` : `${s.split + 1} : ${n - 1 - s.split}`) : "—");
+    }, { height: 230 });
+    sp = ST.stepper("pt-step", { total: () => tr.steps.length - 1, onStep: () => view.redraw(), speed: 3 });
+    $("pt-go").onclick = () => { seed++; make(); };
+  }
+  function partitionTrace(input, scheme) {
+    // 배열 전체를 한 번 분할한다. 로무토: 피벗 = 마지막 원소, 호어: 피벗 = 첫 원소(AL.sortTrace의 두 방식과 같다)
+    const a = input.slice(), n = a.length, steps = [];
+    let cmp = 0, swaps = 0;
+    const snap = (line, o) => steps.push(Object.assign({ line, a: a.slice(), cmp, swaps }, o));
+    const sw = (x, y) => { if (x !== y) { const t = a[x]; a[x] = a[y]; a[y] = t; swaps++; } };
+    if (n < 2) { snap(-1, { done: true, split: 0, p: n ? a[0] : 0 }); return { steps, out: a, cmp, swaps, split: 0 }; }
+    let split;
+    if (scheme === "hoare") {
+      const p = a[0]; let i = -1, j = n;
+      snap(0, { i: null, j: null, p });
+      for (;;) {
+        do { i++; cmp++; snap(2, { i, j: j < n ? j : null, p }); } while (a[i] < p);
+        do { j--; cmp++; snap(3, { i, j, p }); } while (a[j] > p);
+        if (i >= j) { split = j; snap(4, { i, j, p }); break; }
+        sw(i, j); snap(5, { i, j, p });
+      }
+      snap(-1, { i, j, p, done: true, split });
+    } else {
+      const hi = n - 1, p = a[hi]; let i = 0;
+      snap(0, { i, j: null, p, pi: hi });
+      for (let j = 0; j < hi; j++) { cmp++; snap(2, { i, j, p, pi: hi }); if (a[j] < p) { sw(i, j); i++; snap(3, { i, j, p, pi: hi }); } }
+      sw(i, hi); split = i; snap(4, { i, j: null, p, pi: i });
+      snap(-1, { i, p, done: true, split, pi: i });
+    }
+    return { steps, out: a, cmp, swaps, split };
+  }
+
+  /* 피벗 전략 */
+  {
+    const NS = [100, 300, 1000, 3000, 5000], PV = ["first", "last", "middle", "random", "median3"];
+    let seed = 1, tab = null, view = null;
+    const calc = () => { tab = pivotTable(NS[ni()], shape(), seed); if (view) view.redraw(); };
+    const shape = ST.seg("pv-shape", calc), ni = ST.range("pv-n", (i) => ST.num(NS[i]), calc);
+    calc();
+    view = ST.canvas("#cv-pv", (ctx, w, h) => {
+      const P = ST.palette(), n = NS[ni()], col = [P.c1, P.c2, P.c3, P.c4, P.c5], H = (h - 40) / 2 - 30;
+      const panel = (y, key, top, label, ref, refLabel) => {
+        const yt = []; for (let v = 1; v <= top * 1.01; v *= 10) yt.push(v);
+        const ch = ST.chart(ctx, { x: 58, y, w: w - 76, h: H }, { x: [0, 5], y: [1, top], logY: true, xTicks: [], yTicks: yt, yFmt: (v) => ST.kn(v), yLabel: label, hlines: ref });
+        ST.bars(ctx, ch, tab.map((t, i) => [i + 0.15, i + 0.85, Math.max(1, t[key])]), { color: (i) => col[i], alpha: 0.85, base: 1 });
+        tab.forEach((t, i) => ST.text(ctx, ST.kn(t[key]), ch.X(i + 0.5), Math.max(y + 8, ch.Y(Math.max(1, t[key])) - 8), { align: "center", size: w < 480 ? 9.5 : 11, mono: true, color: P.text }));
+      };
+      panel(16, "cmp", Math.pow(10, Math.ceil(Math.log10((n * n) / 2 + 1))), "비교(로그)", [{ y: n * Math.log2(n), color: P.dim, label: "n log₂ n" }, { y: (n * (n - 1)) / 2, color: P.bad, dash: [], label: "n(n−1)/2" }]);
+      panel(16 + H + 40, "depth", Math.pow(10, Math.ceil(Math.log10(n + 1))), "재귀 깊이(로그)", [{ y: Math.log2(n), color: P.dim, label: "log₂ n" }, { y: n, color: P.bad, dash: [], label: "n" }]);
+      const names = w < 480 ? ["처음", "마지막", "가운데", "무작위", "중앙값"] : ["처음", "마지막", "가운데", "무작위", "세 값의 중앙값"];
+      names.forEach((t, i) => ST.text(ctx, t, 58 + ((w - 76) * (i + 0.5)) / 5, h - 14, { align: "center", size: w < 480 ? 10 : 12, color: col[i], bold: true }));
+      ST.stat("pv-o1", ST.num(n * Math.log2(n))); ST.stat("pv-o2", ST.num((n * (n - 1)) / 2)); ST.stat("pv-o3", ST.num(Math.log2(n), 1));
+    }, { aspect: 0.7, minHeight: 380, maxHeight: 480 });
+    $("pv-go").onclick = () => { seed++; calc(); };
+  }
+  function pivotTable(n, shape, seed) {
+    // 피벗 전략마다 퀵 정렬(로무토)의 비교 수와 재귀 깊이
+    const arr = shape === "few" ? AL.makeArray(n, "few", seed) : AL.makeArray(n, shape, seed);
+    return ["first", "last", "middle", "random", "median3"].map((p) => { const t = AL.sortTrace(arr, "quick", { pivot: p, seed, record: false }); return { pivot: p, cmp: t.cmp, depth: t.maxDepth, swaps: t.swaps }; });
+  }
+
+  /* 비교 수의 분포 */
+  {
+    let n = 1000, xs = [], r = AL.rng(1), view = null, run = 1;
+    const reset = () => { n = +nsel(); xs = []; run++; r = AL.rng(run); loop.start(); };
+    const nsel = ST.seg("ds-n", reset);
+    view = ST.canvas("#cv-ds", (ctx, w, h) => {
+      const P = ST.palette(), e = quickExpected(n), lnT = 2 * n * Math.log(n), nl = n * Math.log2(n);
+      const lo = Math.floor((0.7 * e) / 100) * 100, hi = Math.ceil((Math.max(1.45 * e, lnT * 1.05)) / 100) * 100, bins = 60, bwid = (hi - lo) / bins, cnt = new Array(bins).fill(0);
+      xs.forEach((x) => { const b = Math.floor((x - lo) / bwid); if (b >= 0 && b < bins) cnt[b]++; });
+      const top = Math.max(5, ...cnt) * 1.15;
+      const ch = ST.chart(ctx, null, { x: [lo, hi], y: [0, top], xLabel: "비교 횟수", yLabel: "순열 수", xFmt: (v) => ST.kn(v), vlines: [{ x: e, color: P.accent, dash: [], label: "평균(정확)" }, { x: lnT, color: P.c2, label: "2n ln n" }].concat(nl > lo ? [{ x: nl, color: P.faint, label: "n log₂ n" }] : []) });
+      ST.bars(ctx, ch, cnt.map((c, i) => [lo + i * bwid, lo + (i + 1) * bwid, c]), { color: P.c1, gap: 0.5 });
+      if (xs.length) { const m = AL.mean(xs), sd = Math.sqrt(AL.mean(xs.map((x) => (x - m) * (x - m)))); ST.stat("ds-o2", `${ST.num(m)} · ${ST.num(sd)}`); ST.stat("ds-o3", `${ST.num(AL.max(xs))} · ${(AL.max(xs) / m).toFixed(2)}배`); }
+      ST.stat("ds-o1", ST.num(xs.length) + "<small>개</small>");
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+    const loop = ST.loop($("sim-dist"), () => { if (xs.length >= 4000) { loop.stop(); return; } const add = n >= 3000 ? 20 : n >= 1000 ? 60 : 200; xs.push(...quickSamples(r, n, Math.min(add, 4000 - xs.length))); view.redraw(); });
+    $("ds-go").onclick = reset;
+  }
+  function quickExpected(n) {
+    // 서로 다른 n개 무작위 순열에서 로무토 퀵 정렬의 평균 비교 수: C(n) = n − 1 + (2/n)ΣC(k)의 해 2(n+1)Hₙ − 4n
+    let h = 0; for (let i = 1; i <= n; i++) h += 1 / i;
+    return n < 1 ? 0 : 2 * (n + 1) * h - 4 * n;
+  }
+  function quickSamples(r, n, trials) {
+    // 난수 생성기 r로 1..n의 무작위 순열을 trials개 만들어 퀵 정렬(마지막 피벗)의 비교 수를 잰다
+    const out = [], base = AL.range(n, (i) => i + 1);
+    for (let t = 0; t < trials; t++) out.push(AL.sortTrace(r.shuffle(base), "quick", { record: false }).cmp);
+    return out;
+  }
+
+  /* 2-way vs 3-way */
+  {
+    const KS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+    const rows = KS.map((k) => dupCounts(2000, k, 1)); let view = null;
+    const met = ST.seg("tw-met", () => view && view.redraw()), ki = ST.range("tw-k", (i) => String(KS[i]), () => view && view.redraw());
+    view = ST.canvas("#cv-3w", (ctx, w, h) => {
+      const P = ST.palette(), m = met(), i = ki(), keys = ["lomuto", "hoare", "three", "merge"], col = [P.c1, P.c2, P.c3, P.c4];
+      const top = m === "cmp" ? 1e7 : 1e4;
+      ST.chart(ctx, null, { x: [1, 2048], y: [1, top], logX: true, logY: true, xTicks: w < 480 ? [1, 16, 256, 2048] : KS, yTicks: m === "cmp" ? [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7] : [1, 10, 100, 1e3, 1e4], yFmt: (v) => ST.kn(v), xLabel: "서로 다른 값의 수 k(로그)", yLabel: (m === "cmp" ? "비교" : "재귀 깊이") + "(로그)",
+        series: keys.filter((k) => !(m === "maxDepth" && k === "merge")).map((k) => ({ data: rows.map((r, j) => [KS[j], Math.max(1, r[k][m])]), color: col[keys.indexOf(k)], width: 2.4, dash: k === "merge" ? [5, 4] : [] })),
+        vlines: [{ x: KS[i], color: P.dim }], points: keys.slice(0, 3).map((k, j) => ({ x: KS[i], y: Math.max(1, rows[i][k][m]), color: col[j], r: 4.5 })) });
+      const ids = ["tw-o1", "tw-o2", "tw-o3"]; keys.slice(0, 3).forEach((k, j) => ST.stat(ids[j], ST.num(rows[i][k][m]) + "<small>" + (m === "cmp" ? "번" : "") + "</small>"));
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 420 });
+  }
+  function threeWayCount(input) {
+    // 3-way 분할 퀵 정렬 전체(피벗 = 구간의 첫 원소). 비교는 작다·크다를 따로 센다
+    const a = input.slice(); let cmp = 0, swaps = 0, depth = 0, maxDepth = 0;
+    const sw = (x, y) => { if (x !== y) { const t = a[x]; a[x] = a[y]; a[y] = t; swaps++; } };
+    const sort = (lo, hi) => {
+      if (hi <= lo) return;
+      depth++; maxDepth = Math.max(maxDepth, depth);
+      const v = a[lo]; let lt = lo, i = lo + 1, gt = hi;
+      while (i <= gt) { cmp++; if (a[i] < v) { sw(lt, i); lt++; i++; continue; } cmp++; if (a[i] > v) { sw(i, gt); gt--; } else i++; }
+      sort(lo, lt - 1); sort(gt + 1, hi);
+      depth--;
+    };
+    sort(0, a.length - 1);
+    return { cmp, swaps, maxDepth, out: a };
+  }
+  function dupCounts(n, k, seed) {
+    const arr = AL.makeArray(n, "random", seed, { max: k }), o = {};
+    const L = AL.sortTrace(arr, "quick", { record: false }), H = AL.sortTrace(arr, "quick", { record: false, scheme: "hoare", pivot: "first" }), M = AL.sortTrace(arr, "merge", { record: false });
+    o.lomuto = { cmp: L.cmp, maxDepth: L.maxDepth }; o.hoare = { cmp: H.cmp, maxDepth: H.maxDepth }; o.merge = { cmp: M.cmp, maxDepth: M.maxDepth };
+    const t = threeWayCount(arr); o.three = { cmp: t.cmp, maxDepth: t.maxDepth };
+    return o;
+  }
+
+  /* 힙 정렬 */
+  {
+    let seed = 1, arr = [], tr = null, view = null, sp = null;
+    const make = () => { const k = inp(); arr = k === "book" ? [5, 2, 4, 7, 1, 3, 2, 6] : AL.makeArray(15, k, seed); tr = AL.sortTrace(arr, "heap"); if (sp) sp.reset(); };
+    const inp = ST.seg("hp-in", make);
+    make();
+    view = ST.canvas("#cv-hp", (ctx, w, h) => {
+      const P = ST.palette(), k = sp ? sp.k() : 0, st = heapView(arr, tr.ops, k), n = arr.length, last = st.last, depthN = Math.floor(Math.log2(n)) + 1;
+      const treeH = h - 80, pos = (i) => { const d = Math.floor(Math.log2(i + 1)), j = i - (2 ** d - 1), c = 2 ** d; return [20 + ((j + 0.5) * (w - 40)) / c, 22 + (d * (treeH - 40)) / Math.max(1, depthN - 1)]; };
+      const hot = (i) => last && (last[0] === "c" || last[0] === "s") && (last[1] === i || last[2] === i);
+      const colOf = (i) => (st.sorted.has(i) || k >= tr.ops.length ? P.ok : hot(i) ? P.accent : i < st.size ? P.c2 : P.faint);
+      for (let i = 1; i < n; i++) { const p = (i - 1) >> 1, a = pos(p), b = pos(i); ctx.strokeStyle = i < st.size ? P.border : P.grid; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+      const r = Math.min(16, (w - 40) / (2 ** (depthN - 1)) / 2 - 2);
+      for (let i = 0; i < n; i++) { const [x, y] = pos(i); ctx.fillStyle = colOf(i); ctx.globalAlpha = i < st.size || st.sorted.has(i) || k >= tr.ops.length ? 0.9 : 0.4; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.globalAlpha = 1; ST.text(ctx, String(st.a[i]), x, y + 0.5, { align: "center", size: r < 12 ? 10 : 12.5, bold: true, color: P.onAccent }); }
+      const cw = Math.min(40, (w - 20) / n), x0 = (w - cw * n) / 2, y = h - 50;
+      st.a.forEach((v, i) => { ST.box(ctx, x0 + i * cw + 1, y, cw - 2, 28, { fill: colOf(i), stroke: false, r: 4, text: String(v), mono: true, size: cw < 26 ? 10.5 : 12.5, bold: true, color: P.onAccent }); ST.text(ctx, String(i), x0 + i * cw + cw / 2, y + 40, { align: "center", size: 9.5, color: P.faint, mono: true }); });
+      let c = 0, s = 0; tr.ops.slice(0, k).forEach((o) => { if (o[0] === "c") c++; else if (o[0] === "s") s++; });
+      $("hp-vars").innerHTML = `<span>단계 <b>${k >= tr.ops.length ? "끝" : st.phase === "build" ? "1: 힙 만들기" : "2: 정렬"}</b></span><span>힙 크기 <b>${st.size}</b></span><span>비교 <b>${c}</b></span><span>교환 <b>${s}</b></span>`;
+      setLine("hp-code", k >= tr.ops.length ? -1 : st.line);
+    }, { height: 300 });
+    sp = ST.stepper("hp-step", { total: () => tr.ops.length, onStep: () => view.redraw(), speed: 3 });
+    $("hp-go").onclick = () => { seed++; inp.set("perm"); };
+  }
+  function heapView(input, ops, k) {
+    // AL.sortTrace(…, "heap")의 기록을 k번째까지 재생한다. 첫 확정("d") 바로 앞의 교환부터 정렬 단계다.
+    // line: 1(힙 만들기의 내리기), 3(루트와 끝 교환·확정), 4(정렬 단계의 내리기). size: 아직 힙 안에 있는 칸 수
+    const st = AL.replay(input, ops, k), n = input.length, firstD = ops.findIndex((o) => o[0] === "d");
+    const sortStart = firstD < 0 ? ops.length : firstD - 1, t = k - 1, o = k > 0 ? ops[t] : null;
+    const phase = t < sortStart ? "build" : "sort";
+    let line = 0;
+    if (o) line = phase === "build" ? 1 : o[0] === "d" || (o[0] === "s" && ops[t + 1] && ops[t + 1][0] === "d") ? 3 : 4;
+    return { a: st.a, sorted: st.sorted, last: o, phase, line, size: n - st.sorted.size };
+  }
+
+  /* 하이브리드 cutoff */
+  {
+    const KS = AL.range(33, (i) => 2 * i); const cache = {}; let view = null;
+    const data = () => { const n = +nsel(); return cache[n] || (cache[n] = KS.map((k) => hybridCount(AL.makeArray(n, "perm", 1), k))); };
+    const csel = ST.seg("hy-c", () => view && view.redraw()), nsel = ST.seg("hy-n", () => view && view.redraw());
+    view = ST.canvas("#cv-hy", (ctx, w, h) => {
+      const P = ST.palette(), c = +csel(), d = data(), cost = d.map((x) => x.cmp + x.swaps + c * x.calls);
+      let best = 0; cost.forEach((v, i) => { if (v < cost[best]) best = i; });
+      const top = Math.max(...cost) * 1.1;
+      ST.chart(ctx, null, { x: [0, 64], y: [0, top], xLabel: "cutoff k(이 길이 이하 구간은 삽입 정렬)", yLabel: "가정한 비용", yFmt: (v) => ST.kn(v), xTicks: [0, 8, 16, 24, 32, 40, 48, 56, 64],
+        series: [{ data: d.map((x, i) => [KS[i], x.cmp]), color: P.c1, width: 1.8 }, { data: d.map((x, i) => [KS[i], x.swaps]), color: P.c2, width: 1.8 }, { data: d.map((x, i) => [KS[i], c * x.calls]), color: P.c3, width: 1.8 }, { data: cost.map((v, i) => [KS[i], v]), color: P.accent, width: 3 }],
+        vlines: [{ x: KS[best], color: P.accent, label: "k = " + KS[best] }], points: [{ x: KS[best], y: cost[best], color: P.accent, r: 5 }] });
+      ST.stat("hy-o1", String(KS[best])); ST.stat("hy-o2", ST.num(cost[0])); ST.stat("hy-o3", ST.num(cost[best]) + `<small> (${Math.round((1 - cost[best] / cost[0]) * 100)}% ↓)</small>`);
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 420 });
+  }
+  function hybridCount(input, cutoff) {
+    // 퀵 정렬(로무토, 마지막 피벗) + 길이 cutoff 이하 구간은 삽입 정렬. AL.sortTrace(…, "quick", {cutoff})와 같은 순서로 센다
+    const a = input.slice(); let cmp = 0, swaps = 0, calls = 0;
+    const sw = (x, y) => { if (x !== y) { const t = a[x]; a[x] = a[y]; a[y] = t; swaps++; } };
+    const gt = (x, y) => { cmp++; return a[x] > a[y]; };
+    const sort = (lo, hi) => {
+      calls++;
+      if (hi <= lo) return;
+      if (hi - lo + 1 <= cutoff) { for (let i = lo + 1; i <= hi; i++) for (let j = i; j > lo && gt(j - 1, j); j--) sw(j - 1, j); return; }
+      let i = lo; for (let j = lo; j < hi; j++) if (gt(hi, j)) { sw(i, j); i++; }
+      sw(i, hi); sort(lo, i - 1); sort(i + 1, hi);
+    };
+    sort(0, a.length - 1);
+    return { cmp, swaps, calls, out: a };
+  }
+})();
+</script>
+</body>
+</html>

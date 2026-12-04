@@ -1,0 +1,764 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>해시 테이블 · AlgoBook</title>
+<meta name="description" content="해시 함수의 분포, 생일 문제, 체이닝과 개방 주소법, 적재율에 따른 탐사 수, 재해싱과 묘비, 해시 공격, 블룸 필터의 거짓 양성률을 직접 돌려 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+.hs-input { width: 100%; font-family: var(--mono); }
+.hs-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.hs-eq { padding: 8px 14px; font-family: var(--mono); font-size: 14px; border-top: 1px solid var(--border); color: var(--text-dim); }
+.hs-eq b { color: var(--text); }
+table.hs-tab { border-collapse: collapse; margin: 16px 0; font-size: 14px; width: 100%; }
+table.hs-tab th, table.hs-tab td { border: 1px solid var(--border); padding: 6px 8px; text-align: center; }
+table.hs-tab th { background: var(--surface); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="hash">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 09</div>
+    <h1>해시 테이블</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)에 가게가 100만 곳 있고, 손님이 가게 이름을 칠 때마다 그 가게의 정보를 꺼내야 한다. 이름순으로 정렬해 두면 이분 탐색으로 20번 남짓 비교하면 된다. 해시 테이블은 여기서 한 걸음 더 나간다. 이름을 계산으로 <b>배열의 칸 번호</b>로 바꿔, 평균적으로 몇 번 만에 찾는다. 대가는 두 가지다. 서로 다른 키가 같은 칸으로 가는 충돌을 처리해야 하고, “평균 O(1)”은 해시 함수가 고르게 퍼뜨리고 테이블이 너무 차지 않는다는 가정 위에서만 성립한다. 이 장은 그 가정이 언제 지켜지고 언제 깨지는지를 숫자로 본다.</p>
+    <ul class="objectives">
+      <li>해시 함수의 조건(결정적, 고른 분포, 빠른 계산)을 알고, 나눗셈법·곱셈법·문자열 다항식 해시가 어떤 키에서 잘 또는 잘못 퍼뜨리는지 설명한다.</li>
+      <li>생일 문제로 충돌이 생각보다 훨씬 일찍 생긴다는 것을 계산한다.</li>
+      <li>체이닝과 개방 주소법(선형 탐사, 이차 탐사, 이중 해싱)으로 키를 넣고 찾는 과정을 손으로 따라간다.</li>
+      <li>적재율에 따른 성공·실패 탐색의 기대 탐사 수를 이론식과 실험으로 비교하고, 선형 탐사의 군집이 왜 생기는지 설명한다.</li>
+      <li>재해싱의 분할 상환 비용, 개방 주소법에서 삭제에 묘비가 필요한 이유, 해시 공격과 그 대책을 안다.</li>
+      <li>해시 집합으로 중복 찾기와 두 수의 합을 풀고, 블룸 필터의 거짓 양성률을 계산한다.</li>
+    </ul>
+  </header>
+
+  <section id="idea">
+    <h2>키를 칸 번호로</h2>
+    <p>키가 0부터 999까지의 정수라면 가장 빠른 방법은 길이 1,000인 배열을 만들고 키 k의 정보를 k번 칸에 넣는 것이다. 이를 <span class="term">직접 주소 테이블</span><span class="en">(direct-address table)</span>이라 한다. 넣기·찾기·지우기가 모두 O(1)이다. 하지만 키가 가게 이름이라면 가능한 키의 수가 사실상 끝이 없고, 실제로 쓰는 키는 100만 개뿐이다. 그래서 키 전체의 집합을 m개의 칸 번호 0, 1, …, m − 1로 줄이는 함수 h를 둔다. 이 h가 <span class="term">해시 함수</span><span class="en">(hash function)</span>이고, h(k)번 칸에 키 k를 두는 배열이 <span class="term">해시 테이블</span><span class="en">(hash table)</span>이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 330" style="min-width:560px" role="img" aria-label="가게 이름 다섯 개가 해시 함수를 거쳐 여덟 칸짜리 테이블의 칸으로 가고, 두 이름이 같은 칸으로 간다">
+<text x="380" y="24" class="t-dim" text-anchor="middle">h(s) = 다항식 해시(b = 31) mod 8</text><rect x="560" y="38" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="59" class="t-dim" style="font-size:12px">0번</text><rect x="560" y="76" width="120" height="32" rx="4" class="f-acc-soft s-line"/><text x="692" y="97" class="t-dim" style="font-size:12px">1번</text><rect x="560" y="114" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="135" class="t-dim" style="font-size:12px">2번</text><rect x="560" y="152" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="173" class="t-dim" style="font-size:12px">3번</text><rect x="560" y="190" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="211" class="t-dim" style="font-size:12px">4번</text><rect x="560" y="228" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="249" class="t-dim" style="font-size:12px">5번</text><rect x="560" y="266" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="287" class="t-dim" style="font-size:12px">6번</text><rect x="560" y="304" width="120" height="32" rx="4" class="f-surface s-line"/><text x="692" y="325" class="t-dim" style="font-size:12px">7번</text><rect x="20" y="42" width="150" height="34" rx="6" class="f-acc2-soft s-line"/><text x="95" y="64" class="t" text-anchor="middle">골목국수</text><path d="M170 60C340 60 380 206 552 206m-8 -6l8 6l-8 6" fill="none" class="s-line"/><rect x="20" y="94" width="150" height="34" rx="6" class="f-acc2-soft s-line"/><text x="95" y="116" class="t" text-anchor="middle">골목제과</text><path d="M170 112C340 112 380 92 552 92m-8 -6l8 6l-8 6" fill="none" class="s-acc"/><rect x="20" y="146" width="150" height="34" rx="6" class="f-acc2-soft s-line"/><text x="95" y="168" class="t" text-anchor="middle">골목커피</text><path d="M170 164C340 164 380 92 552 92m-8 -6l8 6l-8 6" fill="none" class="s-acc"/><rect x="20" y="198" width="150" height="34" rx="6" class="f-acc2-soft s-line"/><text x="95" y="220" class="t" text-anchor="middle">골목분식</text><path d="M170 216C340 216 380 130 552 130m-8 -6l8 6l-8 6" fill="none" class="s-line"/><rect x="20" y="250" width="150" height="34" rx="6" class="f-acc2-soft s-line"/><text x="95" y="272" class="t" text-anchor="middle">골목꽃집</text><path d="M170 268C340 268 380 320 552 320m-8 -6l8 6l-8 6" fill="none" class="s-line"/><text x="620" y="97" class="t" text-anchor="middle" style="font-size:12px">2개</text><text x="620" y="135" class="t" text-anchor="middle" style="font-size:12px">골목분식</text><text x="620" y="211" class="t" text-anchor="middle" style="font-size:12px">골목국수</text><text x="620" y="325" class="t" text-anchor="middle" style="font-size:12px">골목꽃집</text>
+      </svg></div>
+      <figcaption><b>그림 9-1.</b> 가게 이름을 문자열 다항식 해시(b = 31)로 칸 m = 8개에 보낸 결과. “골목제과”와 “골목커피”는 둘 다 1번 칸으로 간다. 이렇게 서로 다른 키가 같은 칸에 가는 것이 <span class="term">충돌</span><span class="en">(collision)</span>이다(가게 이름은 지어낸 것이다).</figcaption>
+    </figure>
+    <p>칸이 키보다 적으면 충돌은 피할 수 없으므로(비둘기집 원리), 좋은 해시 함수에 바라는 것은 충돌을 없애는 것이 아니라 다음 세 가지다. 첫째, <b>결정적</b>이다. 같은 키는 언제나 같은 칸으로 가야 나중에 찾을 수 있다. 둘째, <b>고르게 퍼뜨린다</b>. 실제로 들어오는 키들이 m칸에 거의 같은 수로 나뉘어야 한다. 셋째, <b>빨리 계산된다</b>. 해시 계산이 비교 20번보다 느리면 이분 탐색을 쓰는 편이 낫다.</p>
+    <p>정수 키에 쓰는 대표적인 방법이 둘 있다. <span class="term">나눗셈법</span><span class="en">(division method)</span>은 h(k) = k mod m이다. 계산은 가장 싸지만 m을 고르는 데 조심해야 한다. m = 2ᵖ이면 k mod m은 k의 아래 p비트일 뿐이어서, 키들의 아래 비트가 고르지 않으면 그대로 몰린다. 그래서 2의 거듭제곱에서 멀리 떨어진 소수를 m으로 고르라고 흔히 권한다. <span class="term">곱셈법</span><span class="en">(multiplication method)</span>은 0과 1 사이의 상수 A를 정해 h(k) = ⌊m · (kA의 소수 부분)⌋로 계산한다. kA의 소수 부분에는 k의 모든 자리가 섞여 들어가므로 m을 2의 거듭제곱으로 잡아도 된다. 크누스는 A ≈ (√5 − 1)/2 ≈ 0.618을 권했다.</p>
+    <p>문자열 키는 글자들을 수로 섞어야 한다. 글자 코드를 그냥 더하면 “골목국수”와 “국수골목”처럼 글자 순서만 다른 키가 늘 충돌하고, 짧은 문자열의 합은 좁은 범위에 몰린다. 대신 글자 s₀s₁…sₗ₋₁을 b진법의 자리처럼 보고 <span class="term">다항식 해시</span><span class="en">(polynomial hash)</span> h(s) = (s₀·bˡ⁻¹ + s₁·bˡ⁻² + ⋯ + sₗ₋₁) mod m을 쓴다. 왼쪽부터 h ← (h·b + sᵢ) mod m을 반복하면 곱셈 l번으로 계산된다. 자바의 <code>String.hashCode</code>도 b = 31인 이 꼴이다. 문자열의 한 구간을 밀며 해시를 이어 계산하는 롤링 해시는 <a href="string.html">21장</a>에서 다룬다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">메모리 주소처럼 8의 배수인 키 8, 16, 24, …, 4,000(500개)을 칸 64개짜리 테이블에 h(k) = k mod 64로 넣는다. 500개가 쓰는 칸은 몇 개일까?</p><p class="wi-hint">아래 시뮬레이터에서 키를 ‘8의 배수’, 방법을 ‘나눗셈’, m을 64로 맞춰 확인하자.</p>
+      <div class="opts"><button class="opt">64칸 모두</button><button class="opt">약 40칸(나머지는 우연히 빈다)</button><button class="opt" data-correct>8칸</button></div>
+      <div class="quiz-exp">8의 배수를 64로 나눈 나머지는 0, 8, 16, …, 56의 8가지뿐이다. 500개가 8칸에 62~63개씩 몰리고 56칸은 빈다. m을 소수 61로 바꾸면 8과 61이 서로소라서 61칸이 모두 쓰이고, 곱셈법으로 바꾸면 m = 64 그대로도 64칸이 모두 쓰인다. 키에 숨은 규칙(정렬된 주소, 같은 접미사)과 m이 공약수를 가지면 나눗셈법은 무너진다.</div></div>
+
+    <div class="sim" id="sim-dist">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>해시 함수에 따른 칸 분포</h3></div>
+      <div class="sim-view"><canvas id="cv-dist"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>칸마다 들어간 키 수</span><span><i style="background:var(--accent)"></i>고르게 퍼졌을 때의 평균 n/m</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>키</span><div class="seg" id="dist-keys"><button data-value="seq" class="on">연속 번호</button><button data-value="mul8">8의 배수</button><button data-value="rand">무작위 번호</button><button data-value="name">가게 이름</button></div></div>
+        <div class="ctrl"><span>해시 함수</span><div class="seg" id="dist-meth"><button data-value="div" class="on">나눗셈</button><button data-value="mul">곱셈법</button><button data-value="sum">글자 코드 합</button><button data-value="poly">다항식(b=31)</button></div></div>
+        <div class="ctrl"><span>칸 수 m</span><div class="seg" id="dist-m"><button data-value="61">61</button><button data-value="64" class="on">64</button><button data-value="97">97</button><button data-value="128">128</button></div></div>
+        <label class="ctrl"><span>키 수 n <output id="dist-n-out"></output></span><input type="range" id="dist-n" min="10" max="500" step="10" value="500"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">쓰인 칸</span><span class="v" id="dist-o1">—</span></div>
+        <div class="stat"><span class="k">빈 칸(무작위면)</span><span class="v" id="dist-o2">—</span></div>
+        <div class="stat"><span class="k">가장 많이 든 칸</span><span class="v" id="dist-o3">—</span></div>
+        <div class="stat"><span class="k">같은 칸 쌍(무작위면)</span><span class="v" id="dist-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘8의 배수’와 ‘나눗셈’에서 m을 64와 61로 바꿔 본다. ② 같은 키로 ‘곱셈법’을 고르면 m = 64에서도 고르게 퍼진다. ③ ‘연속 번호’(1001, 1002, …)를 글자로 보고 ‘글자 코드 합’을 쓰면 m = 128에서 22칸만 쓰인다. 네 자리 숫자의 글자 코드 합은 좁은 범위에 몰리기 때문이다. ④ ‘가게 이름’(지어낸 이름 144개)은 n이 최대 144다. 괄호 안의 기대값은 키가 칸을 무작위로 고른다고 할 때의 값이다: 빈 칸 m(1 − 1/m)ⁿ, 같은 칸에 든 키 쌍 n(n − 1)/(2m). 실제 값이 이 근처면 “무작위처럼 퍼졌다”고 볼 수 있다. ‘연속 번호’를 ‘나눗셈’으로 넣으면 오히려 무작위보다 고르다.</div>
+    </div>
+  </section>
+
+  <section id="birthday">
+    <h2>충돌은 생각보다 일찍 온다: 생일 문제</h2>
+    <p>해시 함수가 이상적으로 고르다고 해도 충돌은 금방 생긴다. 사람 23명이 모이면 생일이 같은 두 사람이 있을 확률이 절반을 넘는다는 <span class="term">생일 문제</span><span class="en">(birthday problem)</span>가 바로 이 이야기다. 키 n개가 칸 m개를 각각 무작위로 고를 때 모두 다른 칸에 갈 확률은 (1 − 1/m)(1 − 2/m)⋯(1 − (n−1)/m)이다. m = 365, n = 23이면 충돌 확률은 50.7%, n = 50이면 97.0%다. 칸 수의 6%만 채웠는데도 충돌을 거의 피할 수 없다.</p>
+    <p>이유는 쌍의 수에 있다. 키가 n개면 쌍은 n(n − 1)/2개이고, 쌍 하나가 같은 칸일 확률은 1/m이다. 쌍의 수가 m과 비슷해지는 n ≈ √m 근처에서 충돌이 생기기 시작한다. 정확히는 확률이 절반이 되는 n이 약 √(2 ln 2 · m) ≈ 1.18√m이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">칸이 100만 개인 테이블에 키를 무작위로 넣는다. 충돌이 한 번이라도 생길 확률이 50%를 넘는 것은 키를 몇 개 넣었을 때일까?</p><p class="wi-hint">아래 시뮬레이터에서 m을 1,000,000으로 맞추자.</p>
+      <div class="opts"><button class="opt" data-correct>약 1,200개</button><button class="opt">약 5만 개</button><button class="opt">약 50만 개</button></div>
+      <div class="quiz-exp">1,178개다. 칸의 0.12%만 찼을 때다. √(2 ln 2 · 1,000,000) ≈ 1,177로 어림해도 거의 맞다. 그래서 해시 테이블은 충돌을 “드문 예외”가 아니라 늘 일어나는 일로 보고 설계한다.</div></div>
+
+    <div class="sim" id="sim-bday">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>생일 문제: 이론과 실험</h3></div>
+      <div class="sim-view"><canvas id="cv-bday"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>이론: 1 − ∏(1 − i/m)</span><span><i style="background:var(--c2)"></i>실험: 400번 해 본 비율</span><span><i style="background:var(--accent)"></i>지금 고른 n</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>칸 수 m</span><div class="seg" id="bday-m"><button data-value="365" class="on">365</button><button data-value="1000">1,000</button><button data-value="10000">10,000</button><button data-value="1000000">1,000,000</button></div></div>
+        <label class="ctrl"><span>키 수 n <output id="bday-n-out"></output></span><input type="range" id="bday-n" min="1" max="100" value="23"></label>
+        <button class="btn" id="bday-go">다시 실험</button>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">충돌 확률(이론)</span><span class="v" id="bday-o1">—</span></div>
+        <div class="stat"><span class="k">실험(400번)</span><span class="v" id="bday-o2">—</span></div>
+        <div class="stat"><span class="k">50%가 되는 n</span><span class="v" id="bday-o3">—</span></div>
+        <div class="stat"><span class="k">1.18√m</span><span class="v" id="bday-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① m = 365에서 n을 23에 두면 이론 50.7%다. ② m을 100배씩 키워도 50%가 되는 n은 10배씩만 는다(√m). ③ 실험 점은 매번 400번 시행한 비율이라 이론 곡선 둘레에서 조금씩 흔들린다. ‘다시 실험’은 시드를 바꾼다. n 슬라이더의 끝은 50%가 되는 n의 약 3배다.</div>
+    </div>
+  </section>
+
+  <section id="chain">
+    <h2>체이닝: 같은 칸이면 줄을 선다</h2>
+    <p>충돌을 다루는 첫 번째 방법은 <span class="term">체이닝</span><span class="en">(chaining)</span>이다. 칸마다 연결 리스트(<a href="linear.html">8장</a>)를 두고, 같은 칸에 온 키들을 그 리스트에 모은다. 넣을 때는 h(k)번 리스트를 훑어 이미 있는지 보고, 없으면 붙인다. 찾을 때는 h(k)번 리스트만 훑는다. 키 n개를 칸 m개에 넣었을 때 칸 하나에 평균 몇 개가 드는지를 <span class="term">적재율</span><span class="en">(load factor)</span> α = n/m이라고 한다.</p>
+    <p>키가 칸을 고르게(서로 독립으로) 고른다고 가정하는 것을 <span class="term">단순 균일 해싱</span><span class="en">(simple uniform hashing)</span> 가정이라고 한다. 이 가정 아래에서 없는 키를 찾으면 길이 평균 α인 리스트 하나를 끝까지 훑으므로 키를 평균 α번 비교한다. 있는 키를 찾으면 그 키보다 먼저 같은 리스트에 들어간 키들을 지나야 하는데, 평균하면 1 + (n − 1)/(2m) ≈ 1 + α/2번이다. α를 상수로 묶어 두면 둘 다 평균 O(1)이다. 하지만 키가 모두 한 칸으로 가면 리스트 하나에 n개가 늘어서 찾기가 O(n)이 된다.</p>
+
+    <div class="sim" id="sim-chain">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>체이닝을 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-chain"></canvas></div>
+        <pre class="codebox trace" id="ch-code"><span class="ln">CHAIN-INSERT(k):</span><span class="ln">  i ← h(k) = k mod m</span><span class="ln">  T[i]의 키마다 k와 비교(같으면 끝)</span><span class="ln">  T[i] 끝에 k를 붙인다</span><span class="ln">CHAIN-SEARCH(k):</span><span class="ln">  i ← h(k)</span><span class="ln">  T[i]의 키마다 k와 비교(같으면 찾음)</span><span class="ln">  없음</span></pre>
+      </div>
+      <div class="vars" id="ch-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 비교하는 키</span><span><i style="background:var(--c2)"></i>방금 붙인 키</span><span><i style="background:var(--ok)"></i>찾은 키</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>키 묶음</span><div class="seg" id="ch-pre"><button data-value="0" class="on">보통</button><button data-value="1">공격(모두 m의 배수)</button></div></div>
+        <label class="ctrl"><span>넣을 키(최대 16개)</span><input type="text" class="hs-input" id="ch-in" value="15 8 23 42 4 16 30 11 27" spellcheck="false"></label>
+        <label class="ctrl"><span>칸 수 m <output id="ch-m-out"></output></span><input type="range" id="ch-m" min="3" max="11" value="7"></label>
+        <label class="ctrl"><span>찾을 키</span><input type="text" class="hs-input" id="ch-q" value="30" spellcheck="false"></label>
+        <div class="stepper" id="ch-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">방금 한 일</span><span class="v" id="ch-o1" style="font-size:15px">—</span></div>
+        <div class="stat"><span class="k">비교 누계</span><span class="v" id="ch-o2">—</span></div>
+        <div class="stat"><span class="k">가장 긴 리스트 / α</span><span class="v" id="ch-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본 키 9개를 m = 7에 넣으면 α ≈ 1.29이고 리스트는 길어야 3이다. ② ‘공격’을 고르면 모든 키가 m의 배수라 0번 칸 하나에 늘어서고, 넣을 때마다 앞의 키를 모두 비교한다. 키 16개면 넣기만으로 0 + 1 + ⋯ + 15 = 120번을 비교한다. ③ m을 바꾸면 공격 키도 다시 퍼진다. 공격자는 해시 함수와 m을 알아야 한다는 뜻이다(아래 해시 공격). 넣을 때는 중복 검사를 위해 리스트를 끝까지 훑은 뒤 끝에 붙인다.</div>
+    </div>
+  </section>
+
+  <section id="open">
+    <h2>개방 주소법: 빈 칸을 찾아 옮겨 간다</h2>
+    <p>두 번째 방법인 <span class="term">개방 주소법</span><span class="en">(open addressing)</span>은 리스트 없이 배열 칸에 키를 직접 넣는다. h(k)번 칸이 차 있으면 정해진 순서로 다른 칸을 차례로 들여다보다가 빈 칸에 넣는다. 들여다보는 칸의 순서를 <span class="term">탐사 순서</span><span class="en">(probe sequence)</span>라 하고, i번째(0부터) 탐사 칸을 h(k, i)로 쓴다. 찾을 때도 같은 순서로 보다가 키를 만나면 성공, <b>빈 칸</b>을 만나면 실패다. 빈 칸에서 멈출 수 있는 이유는, 키가 있었다면 넣을 때 그 빈 칸이나 그보다 앞에 들어갔을 것이기 때문이다. 포인터가 없어 메모리가 연속되고 캐시에 유리하지만, 테이블이 다 차면 더 넣을 수 없으므로 α < 1이어야 한다.</p>
+    <ul>
+      <li><span class="term">선형 탐사</span><span class="en">(linear probing)</span>: h(k, i) = (h(k) + i) mod m. 바로 옆 칸으로 한 칸씩 간다.</li>
+      <li><span class="term">이차 탐사</span><span class="en">(quadratic probing)</span>: 건너뛰는 폭을 i에 따라 키운다. 이 장의 시뮬레이터는 h(k, i) = (h(k) + i(i + 1)/2) mod m을 쓴다. m이 2의 거듭제곱이면 이 순서가 m칸을 모두 한 번씩 지난다.</li>
+      <li><span class="term">이중 해싱</span><span class="en">(double hashing)</span>: h(k, i) = (h₁(k) + i · h₂(k)) mod m. 건너뛰는 폭 h₂(k)도 키마다 다르다. h₂(k)가 m과 서로소여야 모든 칸을 지나므로, m을 소수로 잡고 h₂(k) = 1 + (k mod (m − 2))처럼 쓰거나 m을 2의 거듭제곱으로 잡고 h₂를 홀수로 만든다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="키 10, 22, 31, 4, 15, 28, 17, 88, 59를 칸 11개에 체이닝과 선형 탐사로 넣은 결과">
+<text x="20" y="22" class="t" style="font-weight:700">체이닝</text><rect x="40" y="34" width="60" height="32" class="f-surface s-line"/><text x="70" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">0</text><path d="M70 68V78" class="s-line"/><rect x="46" y="80" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="70" y="98" class="t-mono" text-anchor="middle">22</text><path d="M70 102V112" class="s-line"/><rect x="46" y="114" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="70" y="132" class="t-mono" text-anchor="middle">88</text><rect x="108" y="34" width="60" height="32" class="f-surface s-line"/><text x="138" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">1</text><rect x="176" y="34" width="60" height="32" class="f-surface s-line"/><text x="206" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">2</text><rect x="244" y="34" width="60" height="32" class="f-surface s-line"/><text x="274" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">3</text><rect x="312" y="34" width="60" height="32" class="f-surface s-line"/><text x="342" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">4</text><path d="M342 68V78" class="s-line"/><rect x="318" y="80" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="342" y="98" class="t-mono" text-anchor="middle">4</text><path d="M342 102V112" class="s-line"/><rect x="318" y="114" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="342" y="132" class="t-mono" text-anchor="middle">15</text><path d="M342 136V146" class="s-line"/><rect x="318" y="148" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="342" y="166" class="t-mono" text-anchor="middle">59</text><rect x="380" y="34" width="60" height="32" class="f-surface s-line"/><text x="410" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">5</text><rect x="448" y="34" width="60" height="32" class="f-surface s-line"/><text x="478" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">6</text><path d="M478 68V78" class="s-line"/><rect x="454" y="80" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="478" y="98" class="t-mono" text-anchor="middle">28</text><path d="M478 102V112" class="s-line"/><rect x="454" y="114" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="478" y="132" class="t-mono" text-anchor="middle">17</text><rect x="516" y="34" width="60" height="32" class="f-surface s-line"/><text x="546" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">7</text><rect x="584" y="34" width="60" height="32" class="f-surface s-line"/><text x="614" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">8</text><rect x="652" y="34" width="60" height="32" class="f-surface s-line"/><text x="682" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">9</text><path d="M682 68V78" class="s-line"/><rect x="658" y="80" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="682" y="98" class="t-mono" text-anchor="middle">31</text><rect x="720" y="34" width="60" height="32" class="f-surface s-line"/><text x="750" y="55" class="t-dim" text-anchor="middle" style="font-size:12px">10</text><path d="M750 68V78" class="s-line"/><rect x="726" y="80" width="48" height="26" rx="5" class="f-acc2-soft s-line"/><text x="750" y="98" class="t-mono" text-anchor="middle">10</text><text x="20" y="222" class="t" style="font-weight:700">선형 탐사</text><text x="70" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">0</text><rect x="40" y="252" width="60" height="38" class="f-acc2-soft s-line"/><text x="70" y="276" class="t-mono" text-anchor="middle">22</text><text x="70" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 1</text><text x="138" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">1</text><rect x="108" y="252" width="60" height="38" class="f-warn-soft s-line"/><text x="138" y="276" class="t-mono" text-anchor="middle">88</text><text x="138" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 2</text><text x="206" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">2</text><rect x="176" y="252" width="60" height="38" class="f-surface s-line"/><text x="274" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">3</text><rect x="244" y="252" width="60" height="38" class="f-surface s-line"/><text x="342" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">4</text><rect x="312" y="252" width="60" height="38" class="f-acc2-soft s-line"/><text x="342" y="276" class="t-mono" text-anchor="middle">4</text><text x="342" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 1</text><text x="410" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">5</text><rect x="380" y="252" width="60" height="38" class="f-warn-soft s-line"/><text x="410" y="276" class="t-mono" text-anchor="middle">15</text><text x="410" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 2</text><text x="478" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">6</text><rect x="448" y="252" width="60" height="38" class="f-acc2-soft s-line"/><text x="478" y="276" class="t-mono" text-anchor="middle">28</text><text x="478" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 1</text><text x="546" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">7</text><rect x="516" y="252" width="60" height="38" class="f-warn-soft s-line"/><text x="546" y="276" class="t-mono" text-anchor="middle">17</text><text x="546" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 2</text><text x="614" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">8</text><rect x="584" y="252" width="60" height="38" class="f-warn-soft s-line"/><text x="614" y="276" class="t-mono" text-anchor="middle">59</text><text x="614" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 5</text><text x="682" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">9</text><rect x="652" y="252" width="60" height="38" class="f-acc2-soft s-line"/><text x="682" y="276" class="t-mono" text-anchor="middle">31</text><text x="682" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 1</text><text x="750" y="244" class="t-dim" text-anchor="middle" style="font-size:12px">10</text><rect x="720" y="252" width="60" height="38" class="f-acc2-soft s-line"/><text x="750" y="276" class="t-mono" text-anchor="middle">10</text><text x="750" y="310" class="t-dim" text-anchor="middle" style="font-size:11px">탐사 1</text>
+      </svg></div>
+      <figcaption><b>그림 9-2.</b> 키 10, 22, 31, 4, 15, 28, 17, 88, 59를 h(k) = k mod 11로 넣은 결과. 위는 체이닝, 아래는 선형 탐사다. 선형 탐사에서 59는 4번 칸에서 시작해 4, 5, 6, 7, 8번 칸을 차례로 보고 8번 칸에 들어간다(탐사 5번). 키 9개를 넣는 데 든 탐사는 모두 16번이다. 4~10번 칸이 한 덩어리로 이어진 것이 보인다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-probe">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>탐사 순서대로 칸 누르기</h3></div>
+      <div class="sim-view"><canvas id="cv-probe"></canvas></div>
+      <div class="hs-eq" id="pr-eq"></div>
+      <div class="practice-msg" id="pr-msg">새 키가 들여다볼 칸을 순서대로 누르자.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>탐사 방법</span><div class="seg" id="pr-meth"><button data-value="linear" class="on">선형 탐사</button><button data-value="double">이중 해싱</button></div></div>
+        <div class="ctrl"><span>&nbsp;</span><div style="display:flex;gap:6px"><button class="btn" id="pr-hint">힌트</button><button class="btn" id="pr-new">새 문제</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞게 누른 수 / 누른 수</span><span class="v" id="pr-o1">—</span></div>
+        <div class="stat"><span class="k">넣은 키</span><span class="v" id="pr-o2">—</span></div>
+        <div class="stat"><span class="k">이번 키의 탐사</span><span class="v" id="pr-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 칸은 m = 13개, 기본 해시는 h₁(k) = k mod 13, 이중 해싱의 폭은 h₂(k) = 1 + (k mod 11)이다. 키마다 첫 탐사 칸부터 빈 칸에 닿을 때까지 들여다보는 칸을 차례로 누른다. 틀리면 왜 틀렸는지 알려 주고, 빈 칸까지 맞게 누르면 키가 들어가고 다음 키가 나온다. 테이블이 차 갈수록 선형 탐사의 덩어리가 길어지는 것을 손으로 느껴 보자. ‘새 문제’는 처음 채워 둔 키와 넣을 키 순서를 바꾼다.</div>
+    </div>
+
+    <p>손으로 해 보면 선형 탐사의 약점이 보인다. 차 있는 칸들이 이어진 덩어리가 생기면, 그 덩어리 어디에 떨어진 키든 덩어리 끝에 붙어 덩어리를 한 칸 더 늘린다. 길이 L인 덩어리는 다음 키를 (L + 2)/m 정도의 확률로 받아 더 길어지므로, 긴 덩어리가 더 빨리 자란다. 이를 <span class="term">1차 군집</span><span class="en">(primary clustering)</span>이라고 한다. 이차 탐사는 옆 칸이 아니라 점점 멀리 건너뛰어 이 문제를 줄이지만, 첫 칸이 같은 키끼리는 탐사 순서가 똑같다(<span class="term">2차 군집</span><span class="en">(secondary clustering)</span>). 이중 해싱은 첫 칸이 같아도 폭이 달라서 키마다 순서가 거의 다르다.</p>
+
+    <div class="sim" id="sim-oa">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선형·이차·이중 해싱의 군집</h3></div>
+      <div class="sim-view"><canvas id="cv-oa"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>탐사 1~2번에 들어간 키</span><span><i style="background:var(--warn)"></i>3~7번</span><span><i style="background:var(--bad)"></i>8번 이상</span><span><i style="background:var(--surface)"></i>빈 칸</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>탐사 방법</span><div class="seg" id="oa-meth"><button data-value="linear" class="on">선형</button><button data-value="quad">이차</button><button data-value="double">이중 해싱</button></div></div>
+        <label class="ctrl"><span>적재율 α <output id="oa-a-out"></output></span><input type="range" id="oa-a" min="5" max="95" step="5" value="80"></label>
+        <button class="btn" id="oa-go">새 키</button>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">성공 탐색 평균 탐사</span><span class="v" id="oa-o1">—</span></div>
+        <div class="stat"><span class="k">실패 탐색 평균 탐사</span><span class="v" id="oa-o2">—</span></div>
+        <div class="stat"><span class="k">가장 긴 덩어리</span><span class="v" id="oa-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① α = 0.8에서 세 방법을 번갈아 본다. 같은 키(같은 h₁, h₂)를 같은 순서로 넣었는데 선형 탐사에서만 찬 칸이 길게 이어지고 주황·빨강 칸(탐사가 많았던 키)이 많다. ② 실패 탐색 평균이 성공 탐색보다 훨씬 크다. 빈 칸에 닿아야 끝나기 때문이다. ③ α를 0.95로 올리면 선형 탐사의 실패 탐색이 급격히 늘어난다. 칸 m = 128을 16 × 8로 그렸고 왼쪽 위에서 오른쪽으로, 줄이 바뀌면 다음 줄로 이어진다(마지막 칸 다음은 0번 칸). h₁은 0~127, h₂는 홀수에서 고르게 뽑는다. 실패 탐색 평균은 가능한 모든 (h₁, h₂)에 대해 정확히 평균한 값이다.</div>
+    </div>
+  </section>
+
+  <section id="load">
+    <h2>적재율과 탐사 수</h2>
+    <p>탐사 수는 적재율 α에 따라 정해진다. 개방 주소법을 분석할 때는 키마다 탐사 순서가 m칸의 무작위 순열이라는 이상적인 가정(<span class="term">균일 해싱</span><span class="en">(uniform hashing)</span>)을 두는데, 이중 해싱이 이 가정에 가깝게 움직인다. 선형 탐사는 크누스가 정확한 기대값을 구했다. 아래 표는 m이 클 때의 값이다. 탐사 수는 들여다본 칸의 수(찾은 칸이나 마지막 빈 칸 포함)이고, 체이닝은 비교한 키의 수다.</p>
+    <table class="hs-tab">
+      <tr><th>방법</th><th>성공 탐색</th><th>실패 탐색</th><th>α = 0.5</th><th>α = 0.9</th></tr>
+      <tr><td>체이닝</td><td>1 + α/2</td><td>α</td><td>1.25 / 0.5</td><td>1.45 / 0.9</td></tr>
+      <tr><td>균일 해싱(이중 해싱)</td><td>(1/α) ln (1/(1 − α))</td><td>1/(1 − α)</td><td>1.39 / 2</td><td>2.56 / 10</td></tr>
+      <tr><td>선형 탐사</td><td>½(1 + 1/(1 − α))</td><td>½(1 + 1/(1 − α)²)</td><td>1.5 / 2.5</td><td>5.5 / 50.5</td></tr>
+    </table>
+    <p>α = 0.5에서는 세 방법 모두 몇 번이면 끝나므로 차이가 작다. 차이는 α가 1에 다가갈 때 벌어진다. 선형 탐사의 실패 탐색은 1/(1 − α)²에 비례해 자라므로 α = 0.75에서 8.5번이다. 그래서 개방 주소법 테이블은 대개 α를 절반에서 3/4 정도 아래로 유지하고, 그보다 차면 테이블을 키운다. 체이닝은 α가 1을 넘어도 동작하며 비용이 α에 비례해 천천히 는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">칸이 아주 많은 선형 탐사 테이블이 90% 찼다(α = 0.9). 테이블에 없는 키를 찾으면 평균 몇 칸을 들여다볼까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘실패 탐색’을 고르고 α = 0.9의 선형 탐사 점을 보자.</p>
+      <div class="opts"><button class="opt">약 10칸: 1/(1 − 0.9)</button><button class="opt">약 5칸</button><button class="opt" data-correct>약 50칸</button></div>
+      <div class="quiz-exp">½(1 + 1/0.1²) = 50.5칸이다. 1/(1 − α) = 10은 군집이 없는 균일 해싱의 값이다. 선형 탐사는 덩어리가 길게 뭉쳐서 빈 칸을 찾기까지 그 다섯 배를 간다. 칸 4,096개로 실험하면 50 근처가 나온다.</div></div>
+
+    <div class="sim" id="sim-alpha">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>적재율과 탐사 수: 이론 vs 실험</h3></div>
+      <div class="sim-view"><canvas id="cv-alpha"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>체이닝</span><span><i style="background:var(--c2)"></i>이중 해싱(균일 해싱 이론)</span><span><i style="background:var(--c3)"></i>선형 탐사</span><span>선 = 이론, 점 = 실험</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>탐색</span><div class="seg" id="al-kind"><button data-value="succ">성공(있는 키)</button><button data-value="fail" class="on">실패(없는 키)</button></div></div>
+        <div class="ctrl"><span>칸 수 m</span><div class="seg" id="al-m"><button data-value="256">256</button><button data-value="1024">1,024</button><button data-value="4096" class="on">4,096</button></div></div>
+        <label class="ctrl"><span>읽을 α <output id="al-a-out"></output></span><input type="range" id="al-a" min="5" max="95" step="5" value="90"></label>
+        <button class="btn" id="al-go">다시 실험</button>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">체이닝 이론 / 실험</span><span class="v" id="al-o1">—</span></div>
+        <div class="stat"><span class="k">이중 해싱 이론 / 실험</span><span class="v" id="al-o2">—</span></div>
+        <div class="stat"><span class="k">선형 탐사 이론 / 실험</span><span class="v" id="al-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 세로축은 로그 눈금이다. 실패 탐색에서 α가 0.7을 넘으면 선형 탐사가 따로 치솟는다. ② m을 1,024나 256으로 줄이면 α가 클 때 선형 탐사의 실험 점이 이론보다 낮아진다. 이론식은 m이 클 때의 값이기 때문이다. ③ ‘성공’으로 바꾸면 차이가 훨씬 작다. 있는 키는 대부분 덩어리가 짧을 때 들어갔기 때문이다. 실험은 해시값을 난수로 뽑아(이상적인 해시 함수) 키 αm개를 넣고, 성공은 넣은 키 전부의 평균, 실패는 무작위 해시값 4,000개의 평균이다.</div>
+    </div>
+  </section>
+
+  <section id="rehash">
+    <h2>재해싱과 삭제</h2>
+    <p>키 수를 미리 모르면 적재율이 정해 둔 한계를 넘을 때 테이블을 키운다. 칸 수를 두 배로 늘린 새 배열을 만들고, 모든 키의 해시를 새 m으로 다시 계산해 옮긴다. 이것이 <span class="term">재해싱</span><span class="en">(rehashing)</span>이다. 동적 배열(<a href="linear.html">8장</a>)과 같은 논리로, 옮기는 비용은 가끔 크지만 넣기 하나당 분할 상환 O(1)이다. 예를 들어 칸 8개에서 시작해 α가 0.75를 넘을 때마다 두 배로 키우며 키 1,000개를 넣으면, 재해싱으로 옮긴 키는 모두 1,530개, 넣기 하나에 평균 2.53번의 일이다. 가장 비싼 넣기 한 번은 키 768개를 옮기느라 769번의 일을 한다. 자바의 <code>HashMap</code>은 기본 적재율 한계로 0.75를 쓴다.</p>
+    <p>개방 주소법에서는 지우기가 까다롭다. 키를 지운 칸을 그냥 비우면, 그 칸을 지나 더 뒤에 들어간 키를 찾을 때 탐사가 그 빈 칸에서 멈춰 버린다. 그래서 지운 칸에는 “여기 있던 키는 지워졌다, 지나가라”는 표시인 <span class="term">묘비</span><span class="en">(tombstone)</span>를 둔다. 찾기는 묘비를 지나가고, 넣기는 묘비 칸을 다시 쓸 수 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 270" style="min-width:560px" role="img" aria-label="13, 24, 35가 모두 2번 칸에서 시작해 2, 3, 4번 칸에 있을 때 24를 지우는 두 방법">
+        <g class="t-dim" text-anchor="middle" style="font-size:12px"><text x="185" y="40">1</text><text x="255" y="40">2</text><text x="325" y="40">3</text><text x="395" y="40">4</text><text x="465" y="40">5</text></g>
+        <text x="20" y="76" class="t" style="font-weight:700">지우기 전</text>
+        <g class="s-line"><rect x="155" y="52" width="60" height="40" class="f-surface"/><rect x="225" y="52" width="60" height="40" class="f-acc2-soft"/><rect x="295" y="52" width="60" height="40" class="f-acc2-soft"/><rect x="365" y="52" width="60" height="40" class="f-acc2-soft"/><rect x="435" y="52" width="60" height="40" class="f-surface"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="255" y="78">13</text><text x="325" y="78">24</text><text x="395" y="78">35</text></g>
+        <text x="520" y="78" class="t-dim" style="font-size:13px">셋 다 h(k) = k mod 11 = 2</text>
+        <text x="20" y="146" class="t" style="font-weight:700">그냥 비우기</text>
+        <g class="s-line"><rect x="155" y="122" width="60" height="40" class="f-surface"/><rect x="225" y="122" width="60" height="40" class="f-acc2-soft"/><rect x="295" y="122" width="60" height="40" class="f-surface"/><rect x="365" y="122" width="60" height="40" class="f-acc2-soft"/><rect x="435" y="122" width="60" height="40" class="f-surface"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="255" y="148">13</text><text x="395" y="148">35</text></g>
+        <text x="520" y="140" class="t" style="font-size:13px;font-weight:700;fill:var(--bad)">35 찾기: 2 → 3(빈 칸)에서 멈춤</text>
+        <text x="520" y="160" class="t-dim" style="font-size:13px">있는 키를 “없다”고 답한다</text>
+        <text x="20" y="216" class="t" style="font-weight:700">묘비 두기</text>
+        <g class="s-line"><rect x="155" y="192" width="60" height="40" class="f-surface"/><rect x="225" y="192" width="60" height="40" class="f-acc2-soft"/><rect x="295" y="192" width="60" height="40" class="f-acc-soft"/><rect x="365" y="192" width="60" height="40" class="f-acc2-soft"/><rect x="435" y="192" width="60" height="40" class="f-surface"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="255" y="218">13</text><text x="325" y="218">†</text><text x="395" y="218">35</text></g>
+        <text x="520" y="210" class="t-acc" style="font-size:13px;font-weight:700">35 찾기: 2 → 3(묘비, 지나감) → 4 찾음</text>
+        <text x="520" y="230" class="t-dim" style="font-size:13px">탐사 3번</text>
+      </svg></div>
+      <figcaption><b>그림 9-3.</b> 선형 탐사 테이블(m = 11)에서 13, 24, 35는 모두 2번 칸에서 시작해 2, 3, 4번 칸에 들어갔다. 24를 지울 때 칸을 그냥 비우면 35를 찾는 탐사가 3번 칸에서 멈춘다. 묘비(†)를 두면 찾기가 묘비를 지나 4번 칸에서 35를 찾는다.</figcaption>
+    </figure>
+    <p>묘비에도 대가가 있다. 묘비는 빈 칸이 아니므로 실패 탐색은 묘비를 지나 진짜 빈 칸까지 가야 한다. 넣고 지우기를 오래 반복하면 살아 있는 키는 그대로인데 묘비가 쌓여 빈 칸이 사라지고, 결국 모든 실패 탐색이 테이블 전체를 돈다. 그래서 묘비가 일정 수를 넘으면 살아 있는 키만 새 배열에 다시 넣어(재해싱) 묘비를 치운다.</p>
+
+    <div class="sim" id="sim-tomb">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>재해싱의 비용과 묘비의 누적</h3></div>
+      <div class="sim-view"><canvas id="cv-tomb"></canvas></div>
+      <div class="legend" id="tb-legend"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>보기</span><div class="seg" id="tb-view"><button data-value="rehash" class="on">재해싱 비용</button><button data-value="tomb">삭제와 묘비</button></div></div>
+        <label class="ctrl"><span>적재율 한계 τ(재해싱 비용) <output id="tb-tau-out"></output></span><input type="range" id="tb-tau" min="50" max="90" value="75" step="5"></label>
+        <div class="ctrl"><span>삭제 방식(삭제와 묘비)</span><div class="seg" id="tb-mode"><button data-value="empty">그냥 비우기</button><button data-value="keep" class="on">묘비</button><button data-value="reuse">묘비 + 다시 쓰기</button><button data-value="rehash">묘비 + 재해싱</button></div></div>
+        <label class="ctrl"><span>지우고 넣기 횟수 <output id="tb-t-out"></output></span><input type="range" id="tb-t" min="1" max="20" value="10"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k" id="tb-k1">—</span><span class="v" id="tb-o1">—</span></div>
+        <div class="stat"><span class="k" id="tb-k2">—</span><span class="v" id="tb-o2">—</span></div>
+        <div class="stat"><span class="k" id="tb-k3">—</span><span class="v" id="tb-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘재해싱 비용’에서 키 1,000개를 넣는다. 막대는 넣기마다 한 일(넣기 1 + 옮긴 키 수)이고, 선은 지금까지의 평균이다. 가끔 솟는 막대에도 평균은 3 아래에 머문다. τ를 바꾸면 솟는 시점이 바뀐다. ② ‘삭제와 묘비’는 칸 256개에 키 128개(α = 0.5)를 넣은 선형 탐사 테이블에서 무작위 키 하나를 지우고 새 키 하나를 넣기를 되풀이한다. ‘묘비’는 실패 탐색이 점점 길어져 결국 257칸(테이블 전체 + 1)에 닿는다. ‘다시 쓰기’는 늦출 뿐 막지 못하고, ‘재해싱’(묘비가 32개를 넘으면 정리)만 처음 수준을 지킨다. ‘그냥 비우기’는 지우려던 키를 찾지 못한 횟수를 센다. 못 지운 키는 테이블에 쓰레기로 남아 결국 테이블을 채운다.</div>
+    </div>
+  </section>
+
+  <section id="attack">
+    <h2>최악의 경우와 해시 공격, 그리고 쓰임</h2>
+    <p>“해시 테이블 찾기는 O(1)”은 좋은 해시 함수와 적재율 제한을 가정한 <b>평균</b>이고, 최악은 O(n)이다. 문제는 그 최악을 누군가 일부러 만들 수 있다는 것이다. 해시 함수가 공개되어 있고 고정되어 있으면, 공격자는 모두 같은 칸으로 가는 키를 미리 계산해 보낼 수 있다. 칸 10,000개짜리 체이닝 테이블에 키 10,000개를 넣을 때, 고르게 퍼지면 중복 검사 비교가 모두 약 5,000번(n(n − 1)/(2m))이지만, 모두 한 칸으로 가면 0 + 1 + ⋯ + 9,999 = 49,995,000번이다. 웹 서버가 요청의 매개 변수 이름을 해시 테이블에 넣는다는 점을 노린 이런 <span class="term">해시 공격</span><span class="en">(hash flooding)</span>이 실제로 보고되었다.</p>
+    <p>대책은 공격자가 해시값을 예측하지 못하게 하는 것이다. 프로그램이 시작할 때 비밀 난수(시드)를 정해 해시 함수에 섞으면, 같은 키라도 실행마다 칸이 달라진다. 파이썬은 3.4부터 문자열 해시에 시드를 섞은 SipHash를 쓴다. 자바 8의 <code>HashMap</code>은 다른 길을 택해, 한 칸의 리스트가 길어지면(기본 8개, 테이블이 충분히 클 때) 그 칸을 균형 탐색 트리로 바꿔 최악을 O(log n)으로 막는다.</p>
+    <p>해시 테이블은 대개 <span class="term">집합</span><span class="en">(set)</span>과 <span class="term">사전</span><span class="en">(dictionary)</span>으로 쓴다. 집합은 키만, 사전은 키와 값의 쌍을 담는다. 두 가지 대표 문제를 보자.</p>
+    <ul>
+      <li><b>중복 찾기.</b> 골목지도의 리뷰 100만 건에서 같은 문장이 두 번 올라온 것을 찾는다. 모든 쌍을 비교하면 약 5,000억 번이고, 정렬하면 O(n log n)이다. 해시 집합에 하나씩 넣으며 “이미 있나?”를 물으면 평균 O(n)이다.</li>
+      <li><b>두 수의 합.</b> 배열에서 합이 t인 두 수를 찾는다. 왼쪽부터 x를 볼 때마다 집합에 t − x가 있는지 묻고, 없으면 x를 넣는다. [3, 9, 14, 5, 11]에서 t = 16이면 14를 볼 때 집합 {3, 9}에 2가 없고, 5를 볼 때 11이 없고, 11을 볼 때 5가 있어 (5, 11)을 찾는다. 평균 O(n)이다.</li>
+    </ul>
+    <ol class="steps-box">
+      <li>키로 넣고 찾고 지우기만 한다 → 해시 테이블. 평균 O(1)이고 상수도 작다.</li>
+      <li>키의 순서가 필요하다(최솟값, 범위 질의, 다음으로 큰 키, 정렬된 순회) → 균형 탐색 트리(<a href="tree.html">11장</a>). 해시는 순서를 지운다.</li>
+      <li>최악의 시간을 보장해야 하거나 외부 입력이 키가 된다 → 시드 해시를 쓰거나 트리를 쓴다.</li>
+      <li>메모리가 빠듯하고 “확실히 없다”만 빨리 알면 된다 → 블룸 필터(아래).</li>
+    </ol>
+  </section>
+
+  <section id="bloom">
+    <h2>블룸 필터: 틀릴 수 있지만 작은 집합</h2>
+    <p>골목지도가 “이 가게 이름이 이미 등록되어 있나?”를 디스크의 데이터베이스에 묻기 전에, 메모리에서 “확실히 없다”를 빨리 걸러 내고 싶다고 하자. 1970년 버턴 블룸(Burton H. Bloom)이 제안한 <span class="term">블룸 필터</span><span class="en">(Bloom filter)</span>는 키를 저장하지 않고 비트 m개와 해시 함수 k개만 쓴다. 넣을 때는 k개의 해시가 가리키는 비트를 모두 1로 켠다. 물을 때는 그 k개 비트가 모두 1이면 “있을 수 있다”, 하나라도 0이면 “확실히 없다”라고 답한다. 넣은 키는 언제나 “있을 수 있다”가 나오므로 거짓 음성은 없다. 하지만 다른 키들이 켜 놓은 비트가 우연히 모두 겹치면, 넣지 않은 키에도 “있을 수 있다”가 나온다. 이것이 <span class="term">거짓 양성</span><span class="en">(false positive)</span>이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="비트 16개짜리 블룸 필터에 가게 이름 세 개를 넣고 두 이름을 묻는 그림">
+<rect x="80" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="98" y="154" class="t-mono" text-anchor="middle">0</text><text x="98" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">0</text><rect x="120" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="138" y="154" class="t-mono" text-anchor="middle">1</text><text x="138" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">1</text><rect x="160" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="178" y="154" class="t-mono" text-anchor="middle">1</text><text x="178" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">2</text><rect x="200" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="218" y="154" class="t-mono" text-anchor="middle">0</text><text x="218" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">3</text><rect x="240" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="258" y="154" class="t-mono" text-anchor="middle">1</text><text x="258" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">4</text><rect x="280" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="298" y="154" class="t-mono" text-anchor="middle">0</text><text x="298" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">5</text><rect x="320" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="338" y="154" class="t-mono" text-anchor="middle">0</text><text x="338" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">6</text><rect x="360" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="378" y="154" class="t-mono" text-anchor="middle">1</text><text x="378" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">7</text><rect x="400" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="418" y="154" class="t-mono" text-anchor="middle">0</text><text x="418" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">8</text><rect x="440" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="458" y="154" class="t-mono" text-anchor="middle">0</text><text x="458" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">9</text><rect x="480" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="498" y="154" class="t-mono" text-anchor="middle">1</text><text x="498" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">10</text><rect x="520" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="538" y="154" class="t-mono" text-anchor="middle">1</text><text x="538" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">11</text><rect x="560" y="130" width="36" height="36" rx="4" class="f-acc2-soft s-line"/><text x="578" y="154" class="t-mono" text-anchor="middle">1</text><text x="578" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">12</text><rect x="600" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="618" y="154" class="t-mono" text-anchor="middle">0</text><text x="618" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">13</text><rect x="640" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="658" y="154" class="t-mono" text-anchor="middle">0</text><text x="658" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">14</text><rect x="680" y="130" width="36" height="36" rx="4" class="f-surface s-line"/><text x="698" y="154" class="t-mono" text-anchor="middle">0</text><text x="698" y="182" class="t-dim" text-anchor="middle" style="font-size:11px">15</text><text x="140" y="34" class="t" text-anchor="middle" style="font-weight:700">골목국수</text><path d="M140 42L378 126" class="s-line" fill="none"/><path d="M140 42L258 126" class="s-line" fill="none"/><path d="M140 42L138 126" class="s-line" fill="none"/><text x="380" y="34" class="t" text-anchor="middle" style="font-weight:700">골목제과</text><path d="M380 42L498 126" class="s-line" fill="none"/><path d="M380 42L538 126" class="s-line" fill="none"/><path d="M380 42L578 126" class="s-line" fill="none"/><text x="620" y="34" class="t" text-anchor="middle" style="font-weight:700">골목커피</text><path d="M620 42L178 126" class="s-line" fill="none"/><path d="M620 42L538 126" class="s-line" fill="none"/><path d="M620 42L258 126" class="s-line" fill="none"/><text x="260" y="262" class="t" text-anchor="middle" style="font-weight:700">골목식당?</text><text x="260" y="284" class="t-dim" text-anchor="middle" style="font-size:12px">확실히 없다</text><path d="M260 246L258 192" class="s-line" fill="none" stroke-dasharray="0"/><path d="M260 246L138 192" class="s-line" fill="none" stroke-dasharray="0"/><path d="M260 246L658 192" class="s-line" fill="none" stroke-dasharray="4 3"/><text x="560" y="262" class="t-acc" text-anchor="middle" style="font-weight:700">햇살서점?</text><text x="560" y="284" class="t-dim" text-anchor="middle" style="font-size:12px">있을 수 있다(거짓 양성)</text><path d="M560 246L498 192" class="s-acc" fill="none" stroke-dasharray="0"/><path d="M560 246L538 192" class="s-acc" fill="none" stroke-dasharray="0"/><path d="M560 246L578 192" class="s-acc" fill="none" stroke-dasharray="0"/>
+      </svg></div>
+      <figcaption><b>그림 9-4.</b> 비트 m = 16개, 해시 k = 3개인 블룸 필터에 가게 이름 세 개를 넣었다. 넣은 이름: 골목국수, 골목제과, 골목커피(비트 7개가 켜짐). “골목식당”은 14번 비트가 0이라 확실히 없다. “햇살서점”은 넣지 않았지만 세 비트(10, 11, 12번)가 모두 다른 이름들이 켜 놓은 1이라 “있을 수 있다”가 나온다(거짓 양성).</figcaption>
+    </figure>
+    <p>키 n개를 넣은 뒤 어떤 비트가 아직 0일 확률은 (1 − 1/m)ᵏⁿ ≈ e^(−kn/m)이다. 넣지 않은 키의 k비트가 모두 1일 확률, 곧 거짓 양성률은 약 (1 − e^(−kn/m))ᵏ이다. k가 작으면 확인하는 비트가 적어 잘 겹치고, k가 크면 비트가 너무 많이 켜진다. 이 식을 가장 작게 만드는 k는 (m/n) ln 2이고, 그때 비트의 절반쯤이 켜져 있다. 키 하나에 10비트(m/n = 10)를 쓰면 최적 k는 6.93이고, k = 7일 때 거짓 양성률은 0.82%다. 거짓 양성률 1%를 원하면 키 하나에 약 9.6비트, 키 100만 개면 약 1.2MB면 된다. 가게 이름 자체를 담는 해시 집합보다 훨씬 작다. 대신 키를 꺼낼 수 없고, 비트를 끄면 다른 키가 사라지므로 기본 블룸 필터는 지우기를 하지 못한다.</p>
+
+    <div class="sim" id="sim-bloom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>블룸 필터의 거짓 양성</h3></div>
+      <div class="sim-view"><canvas id="cv-bloom"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>이론 (1 − e^(−kn/m))ᵏ</span><span><i style="background:var(--c2)"></i>실험: 넣지 않은 키 5,000개에 물은 비율</span><span><i style="background:var(--accent)"></i>지금 고른 k</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>키 수 n <output id="bl-n-out"></output></span><input type="range" id="bl-n" min="1" max="20" value="10"></label>
+        <label class="ctrl"><span>키 하나당 비트 m/n <output id="bl-b-out"></output></span><input type="range" id="bl-b" min="2" max="16" value="10"></label>
+        <label class="ctrl"><span>해시 수 k <output id="bl-k-out"></output></span><input type="range" id="bl-k" min="1" max="12" value="7"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">거짓 양성률(이론)</span><span class="v" id="bl-o1">—</span></div>
+        <div class="stat"><span class="k">실험</span><span class="v" id="bl-o2">—</span></div>
+        <div class="stat"><span class="k">최적 k = (m/n) ln 2</span><span class="v" id="bl-o3">—</span></div>
+        <div class="stat"><span class="k">켜진 비트</span><span class="v" id="bl-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① m/n = 10에서 k를 1부터 12까지 옮기면 거짓 양성률이 줄었다가 다시 는다. 가장 낮은 곳이 k ≈ 7이고, 그때 켜진 비트가 50% 근처다. ② m/n을 1비트 늘릴 때마다 최적 거짓 양성률이 약 0.62배씩 준다(최적 k에서 0.6185^(m/n)). ③ n을 바꿔도 m/n이 같으면 곡선은 거의 그대로다. 실험은 키 “가게-0”, “가게-1”, …을 넣고 “손님-0”, “손님-1”, … 5,000개를 묻는다. k개의 비트 번호는 해시 두 개로 h₁ + i·h₂ (mod m)처럼 만든다(h₁은 FNV-1a, h₂는 다항식 해시).</div>
+    </div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>해시 테이블은 해시 함수로 키를 칸 번호로 바꿔 평균 O(1)에 넣고 찾는다. 해시 함수는 결정적이고, 실제 키를 고르게 퍼뜨리고, 빨라야 한다.</li>
+    <li>나눗셈법은 m과 키의 규칙이 공약수를 가지면 몰린다(2의 거듭제곱 m은 아래 비트만 본다). 곱셈법과 다항식 해시는 키의 모든 자리를 섞는다.</li>
+    <li>충돌은 n ≈ 1.18√m에서 이미 50%다. 충돌 처리는 해시 테이블 설계의 기본이다.</li>
+    <li>체이닝은 칸마다 리스트를 두어 실패 α, 성공 1 + α/2번 비교한다. 개방 주소법은 탐사 순서를 따라 빈 칸에 넣고, 빈 칸을 만나면 실패로 끝낸다.</li>
+    <li>선형 탐사는 1차 군집 때문에 α가 1에 다가가면 실패 탐색이 ½(1 + 1/(1 − α)²)으로 치솟는다(α = 0.9에서 50.5). 이중 해싱은 1/(1 − α)에 가깝다.</li>
+    <li>적재율이 한계를 넘으면 두 배로 키워 재해싱한다(분할 상환 O(1)). 개방 주소법의 삭제는 묘비로 하고, 쌓인 묘비는 재해싱으로 치운다.</li>
+    <li>최악은 O(n)이고 공격자가 만들 수 있으므로, 외부 입력에는 시드를 섞은 해시를 쓴다. 블룸 필터는 비트 m개와 해시 k개로 거짓 음성 없이 약 (1 − e^(−kn/m))ᵏ의 거짓 양성만 허용한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>16의 배수인 키 수백 개를 칸 64개짜리 테이블에 h(k) = k mod 64로 넣는다. 쓰이는 칸은 몇 개인가?</p><div class="opts">
+      <button class="opt">64개</button><button class="opt">16개</button><button class="opt" data-correct>4개</button><button class="opt">1개</button>
+    </div><div class="quiz-exp">16의 배수를 64로 나눈 나머지는 0, 16, 32, 48의 네 가지뿐이다. 64 = 2⁶이라 나눗셈법은 키의 아래 6비트만 보는데, 16의 배수는 아래 4비트가 늘 0이라 위 2비트만 남는다.</div></div>
+    <div class="quiz-q"><p>체이닝 테이블에 칸 1,000개, 키 2,000개가 고르게 들어 있다. 없는 키를 찾을 때 평균 몇 개의 키와 비교할까?</p><div class="opts">
+      <button class="opt" data-correct>2개</button><button class="opt">1개</button><button class="opt">1,000개</button><button class="opt">11개(log₂ 2,000)</button>
+    </div><div class="quiz-exp">적재율 α = 2,000/1,000 = 2다. 없는 키는 h(k)번 리스트를 끝까지 훑어야 하고, 리스트 길이의 평균이 α이므로 2번 비교한다. 체이닝은 α가 1을 넘어도 동작한다.</div></div>
+    <div class="quiz-q"><p>칸 10,000개에 키를 무작위로 넣을 때 충돌 확률이 처음으로 50%를 넘는 키 수에 가장 가까운 것은?</p><div class="opts">
+      <button class="opt">약 5,000개</button><button class="opt">약 1,000개</button><button class="opt">약 30개</button><button class="opt" data-correct>약 120개</button>
+    </div><div class="quiz-exp">1.18 × √10,000 ≈ 118로 어림한다. 정확히 계산하면 118개에서 49.99%, 119개에서 50.6%다. 쌍의 수 n(n − 1)/2가 m과 비슷해지는 곳에서 충돌이 시작된다.</div></div>
+    <div class="quiz-q"><p>선형 탐사에서 1차 군집이 점점 심해지는 이유로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt">해시 함수가 결정적이어서</button><button class="opt" data-correct>긴 덩어리일수록 새 키가 그 안에 떨어질 확률이 커지고, 떨어진 키는 덩어리 끝에 붙어 덩어리를 더 늘리기 때문에</button><button class="opt">m이 소수가 아니어서</button><button class="opt">탐사 폭이 키마다 달라서</button>
+    </div><div class="quiz-exp">길이 L인 덩어리 어디에 떨어진 키든 덩어리 바로 뒤의 빈 칸에 들어간다. 그래서 덩어리는 길수록 더 빨리 자라고, 이웃 덩어리와 이어지기도 한다. 폭이 키마다 다른 것은 이중 해싱의 성질로, 오히려 군집을 줄인다.</div></div>
+    <div class="quiz-q"><p>개방 주소법 테이블에서 키를 지울 때 칸을 그냥 비우면 생기는 문제는?</p><div class="opts">
+      <button class="opt">테이블이 더 빨리 찬다</button><button class="opt">해시 함수를 다시 계산해야 한다</button><button class="opt">아무 문제가 없다</button><button class="opt" data-correct>그 칸을 지나서 들어간 다른 키를 찾을 때 탐사가 빈 칸에서 멈춰 “없다”고 답한다</button>
+    </div><div class="quiz-exp">찾기는 빈 칸을 만나면 실패로 끝낸다. 지운 칸 뒤쪽에 같은 탐사 순서로 밀려 들어간 키가 있으면 찾지 못하게 된다. 그래서 묘비를 두어 찾기는 지나가고 넣기는 다시 쓰게 한다.</div></div>
+    <div class="quiz-q"><p>블룸 필터가 어떤 키에 대해 “확실히 없다”고 답했다. 이 답은?</p><div class="opts">
+      <button class="opt">거짓 양성률만큼 틀릴 수 있다</button><button class="opt" data-correct>언제나 맞다. 넣은 키의 비트는 모두 1이므로, 0인 비트가 있으면 넣은 적이 없다</button><button class="opt">k가 작을 때만 맞다</button><button class="opt">지우기를 한 뒤에는 언제나 틀린다</button>
+    </div><div class="quiz-exp">기본 블룸 필터는 비트를 켜기만 하므로 넣은 키의 k비트는 늘 1이다. 그래서 거짓 음성은 없고, 틀릴 수 있는 쪽은 “있을 수 있다”는 답(거짓 양성)뿐이다.</div></div>
+    <div class="quiz-q"><p>칸 m = 12인 테이블에서 이중 해싱의 폭 h₂(k) = 4인 키는 탐사 순서에서 서로 다른 칸을 몇 개 지나는가?</p><div class="opts">
+      <button class="opt">12개</button><button class="opt">4개</button><button class="opt" data-correct>3개</button><button class="opt">6개</button>
+    </div><div class="quiz-exp">h₁ + 4i (mod 12)는 12/gcd(4, 12) = 3칸만 돌아다닌다. 그 세 칸이 차 있으면 빈 칸이 남아 있어도 넣을 수 없다. 그래서 h₂는 m과 서로소여야 하고, m을 소수로 잡거나 m = 2ᵖ에 홀수 h₂를 쓴다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  /* ===== 계산 함수(검사 스크립트가 꺼내 쓴다) ===== */
+  function hashOf(method, key, m) {
+    if (method === "div") return ((Number(key) % m) + m) % m;
+    if (method === "mul") { const A = (Math.sqrt(5) - 1) / 2, x = Number(key) * A; return Math.floor(m * (x - Math.floor(x))); }
+    const s = String(key);
+    let h = 0;
+    if (method === "sum") { for (let i = 0; i < s.length; i++) h = (h + s.charCodeAt(i)) % m; return h; }
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % m;
+    return h;
+  }
+  function storeNames() {
+    const P = ["골목", "달빛", "햇살", "바람", "소나무", "은행", "별빛", "초록", "하늘", "노을", "마루", "들꽃"], S = ["국수", "제과", "커피", "분식", "꽃집", "서점", "식당", "약국", "철물점", "세탁소", "문구", "정육점"];
+    const out = [];
+    for (const p of P) for (const s of S) out.push(p + s);
+    return out;
+  }
+  function keySet(kind, n, seed) {
+    if (kind === "seq") return AL.range(n, (i) => 1001 + i);
+    if (kind === "mul8") return AL.range(n, (i) => 8 * (i + 1));
+    if (kind === "name") return AL.rng(seed).shuffle(storeNames()).slice(0, n);
+    const r = AL.rng(seed), seen = new Set(), out = [];
+    while (out.length < n) { const v = 100000 + r.int(900000); if (!seen.has(v)) { seen.add(v); out.push(v); } }
+    return out;
+  }
+  function bucketStats(keys, method, m) {
+    const cnt = new Array(m).fill(0);
+    keys.forEach((k) => cnt[hashOf(method, k, m)]++);
+    const n = keys.length;
+    let empty = 0, max = 0, pairs = 0;
+    cnt.forEach((c) => { if (!c) empty++; if (c > max) max = c; pairs += (c * (c - 1)) / 2; });
+    return { cnt, empty, max, pairs, expEmpty: m * Math.pow(1 - 1 / m, n), expPairs: (n * (n - 1)) / 2 / m };
+  }
+  function birthdayP(n, m) {
+    if (n > m) return 1;
+    let lg = 0;
+    for (let i = 1; i < n; i++) lg += Math.log1p(-i / m);
+    return 1 - Math.exp(lg);
+  }
+  function birthdayN(m, p) {
+    let lg = 0, n = 1;
+    while (1 - Math.exp(lg) < p) { lg += Math.log1p(-n / m); n++; }
+    return n;
+  }
+  function birthdaySim(n, m, trials, seed) {
+    const r = AL.rng(seed);
+    let hit = 0;
+    for (let t = 0; t < trials; t++) {
+      const seen = new Set();
+      for (let i = 0; i < n; i++) { const v = r.int(m); if (seen.has(v)) { hit++; break; } seen.add(v); }
+    }
+    return hit / trials;
+  }
+  function chainTrace(m, keys, query) {
+    const T = AL.range(m, () => []), steps = [];
+    let cmp = 0;
+    const snap = (o) => steps.push(Object.assign({ T: T.map((l) => l.slice()), cmp }, o));
+    for (const k of keys) {
+      const i = hashOf("div", k, m);
+      snap({ key: k, slot: i, at: -1, line: 1, note: `h(${k}) = ${k} mod ${m} = ${i}` });
+      let dup = false;
+      for (let j = 0; j < T[i].length; j++) { cmp++; snap({ key: k, slot: i, at: j, line: 2, note: `비교: ${T[i][j]} = ${k}?` }); if (T[i][j] === k) { dup = true; break; } }
+      if (dup) { snap({ key: k, slot: i, at: -1, line: 2, note: `이미 있다: ${k}` }); continue; }
+      T[i].push(k);
+      snap({ key: k, slot: i, at: T[i].length - 1, line: 3, note: `${i}번 칸 끝에 붙인다: ${k}`, added: true });
+    }
+    if (query != null) {
+      const i = hashOf("div", query, m);
+      snap({ key: query, slot: i, at: -1, line: 5, note: `찾기: h(${query}) = ${i}`, q: true });
+      let found = false;
+      for (let j = 0; j < T[i].length; j++) { cmp++; const eq = T[i][j] === query; snap({ key: query, slot: i, at: j, line: 6, note: `비교: ${T[i][j]} = ${query}?${eq ? " 찾았다" : ""}`, q: true, found: eq }); if (eq) { found = true; break; } }
+      if (!found) snap({ key: query, slot: i, at: -1, line: 7, note: `${i}번 칸 목록 끝: 없다`, q: true });
+    }
+    return steps;
+  }
+  function probeAt(method, h1, h2, i, m) {
+    if (method === "linear") return (h1 + i) % m;
+    if (method === "quad") return (h1 + (i * (i + 1)) / 2) % m;
+    return (h1 + i * h2) % m;
+  }
+  function probeSeq(table, k, method, m) {
+    const h1 = k % m, h2 = 1 + (k % (m - 2)), seq = [];
+    for (let i = 0; i < m; i++) { const s = probeAt(method, h1, h2, i, m); seq.push(s); if (table[s] == null || table[s] === k) break; }
+    return { h1, h2, seq };
+  }
+  function oaBuild(hs, m, method) {
+    const T = new Array(m).fill(-1), probes = [];
+    hs.forEach(([h1, h2], idx) => {
+      for (let i = 0; i < m; i++) { const s = probeAt(method, h1, h2, i, m); if (T[s] < 0) { T[s] = idx; probes.push(i + 1); return; } }
+      probes.push(-1);
+    });
+    return { T, probes };
+  }
+  function oaStats(T, probes, m, method) {
+    const ok = probes.filter((p) => p > 0), succ = ok.length ? AL.mean(ok) : 0;
+    const miss = (h1, h2) => { for (let i = 0; i < m; i++) if (T[probeAt(method, h1, h2, i, m)] < 0) return i + 1; return m; };
+    let tot = 0, cnt = 0;
+    for (let h1 = 0; h1 < m; h1++) {
+      if (method === "double") for (let j = 0; j < m / 2; j++) { tot += miss(h1, 2 * j + 1); cnt++; }
+      else { tot += miss(h1, 1); cnt++; }
+    }
+    let run = 0, best = 0;
+    for (let s = 0; s < 2 * m; s++) { if (T[s % m] >= 0) { run++; best = Math.max(best, Math.min(run, m)); } else run = 0; }
+    return { succ, fail: tot / cnt, longest: best };
+  }
+  function oaHashes(n, m, seed) { const r = AL.rng(seed); return AL.range(n, () => [r.int(m), 1 + 2 * r.int(m / 2)]); }
+  function theoryProbes(scheme, kind, a) {
+    if (scheme === "chain") return kind === "succ" ? 1 + a / 2 : a;
+    if (scheme === "linear") return kind === "succ" ? 0.5 * (1 + 1 / (1 - a)) : 0.5 * (1 + 1 / ((1 - a) * (1 - a)));
+    return kind === "succ" ? (a > 0 ? Math.log(1 / (1 - a)) / a : 1) : 1 / (1 - a);
+  }
+  function alphaSim(scheme, kind, a, m, seed) {
+    const n = Math.round(a * m), r = AL.rng(seed);
+    if (scheme === "chain") {
+      const len = new Array(m).fill(0);
+      let s = 0;
+      for (let i = 0; i < n; i++) { const h = r.int(m); len[h]++; s += len[h]; }
+      return kind === "succ" ? (n ? s / n : 1) : n / m;
+    }
+    const method = scheme === "linear" ? "linear" : "double", hs = AL.range(n, () => [r.int(m), 1 + 2 * r.int(m / 2)]), B = oaBuild(hs, m, method);
+    if (kind === "succ") return n ? AL.mean(B.probes) : 1;
+    let tot = 0;
+    const Q = 4000;
+    for (let q = 0; q < Q; q++) { const h1 = r.int(m), h2 = 1 + 2 * r.int(m / 2); for (let i = 0; i < m; i++) if (B.T[probeAt(method, h1, h2, i, m)] < 0) { tot += i + 1; break; } }
+    return tot / Q;
+  }
+  function rehashSim(n, tau, m0) {
+    let m = m0, size = 0, moves = 0;
+    const cost = [], cap = [];
+    for (let i = 0; i < n; i++) {
+      let c = 1;
+      if ((size + 1) / m > tau) { c += size; moves += size; m *= 2; }
+      size++; cost.push(c); cap.push(m);
+    }
+    return { cost, cap, moves, total: moves + n };
+  }
+  function tombSim(mode, m, live, T, seed) {
+    const r = AL.rng(seed), tab = new Array(m).fill(null);
+    const keys = [];
+    let next = 1, tombs = 0, lost = 0, rehashes = 0;
+    const h = (k) => { const x = Math.imul(k, 2654435761) >>> 0; return ((x ^ (x >>> 15)) >>> 0) % m; };
+    const find = (k) => { for (let i = 0; i < m; i++) { const s = (h(k) + i) % m; if (tab[s] === null) return -1; if (tab[s] === k) return s; } return -1; };
+    const insert = (k) => { let firstTomb = -1; for (let i = 0; i < m; i++) { const s = (h(k) + i) % m; if (tab[s] === "T") { if (firstTomb < 0) firstTomb = s; continue; } if (tab[s] === null) { const at = mode === "reuse" && firstTomb >= 0 ? firstTomb : s; if (tab[at] === "T") tombs--; tab[at] = k; return; } } if (firstTomb >= 0) { tombs--; tab[firstTomb] = k; } };
+    const missAvg = () => { let t = 0; for (let s0 = 0; s0 < m; s0++) { let i = 0; while (i < m && tab[(s0 + i) % m] !== null) i++; t += i + 1; } return t / m; };
+    for (let i = 0; i < live; i++) { keys.push(next); insert(next++); }
+    const series = [missAvg()], tseries = [0];
+    for (let t = 1; t <= T; t++) {
+      const j = r.int(keys.length), k = keys[j];
+      const s = find(k);
+      if (mode === "empty") { if (s >= 0) tab[s] = null; else lost++; } else if (s >= 0) { tab[s] = "T"; tombs++; }
+      keys[j] = next; insert(next++);
+      if (mode === "rehash" && tombs > m / 8) { const all = tab.filter((v) => v !== null && v !== "T"); tab.fill(null); tombs = 0; all.forEach(insert); rehashes++; }
+      if (t % 10 === 0 || t === T) { series.push(missAvg()); tseries.push(tombs); }
+    }
+    return { series, tseries, tombs, lost, rehashes };
+  }
+  function fnv1a(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h >>> 0; }
+  function bloomIdx(s, k, m) {
+    const h1 = fnv1a(s), h2 = (hashOf("poly", s, 4294967291) | 1) >>> 0, out = [];
+    for (let i = 0; i < k; i++) out.push((h1 + i * (h2 % m)) % m);
+    return out;
+  }
+  function bloomTheory(n, m, k) { return Math.pow(1 - Math.exp((-k * n) / m), k); }
+  function bloomExp(n, m, k, q) {
+    const bits = new Uint8Array(m);
+    for (let i = 0; i < n; i++) bloomIdx("가게-" + i, k, m).forEach((b) => (bits[b] = 1));
+    let fp = 0;
+    for (let j = 0; j < q; j++) if (bloomIdx("손님-" + j, k, m).every((b) => bits[b])) fp++;
+    let ones = 0; bits.forEach((b) => (ones += b));
+    return { fp: fp / q, fill: ones / m };
+  }
+  /* ===== 화면 ===== */
+  const parseInts = (str, lo, hi, max) => (String(str).match(/\d+/g) || []).map(Number).filter((v) => v >= lo && v <= hi).slice(0, max);
+  const setLines = (codeId, on) => { [...$(codeId).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", on.includes(i))); };
+  const f2 = (x) => (isFinite(x) ? x.toFixed(2) : "—");
+  const vars = (id, obj) => { $(id).innerHTML = Object.entries(obj).map(([k, v]) => `<span>${k} = <b>${v}</b></span>`).join(""); };
+  const setRange = (el, max) => { el.max = String(max); if (+el.value > max) el.value = String(max); el.style.setProperty("--fill", ((+el.value - +el.min) / Math.max(1, max - +el.min)) * 100 + "%"); };
+
+  /* 해시 함수에 따른 칸 분포 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const nEl = $("dist-n");
+    const kv = ST.seg("dist-keys", () => { setRange(nEl, kv() === "name" ? 140 : 500); $("dist-n-out").textContent = nEl.value; draw(); });
+    const mv = ST.seg("dist-meth", draw), mm = ST.seg("dist-m", draw), nv = ST.range("dist-n", (v) => String(v), draw);
+    view = ST.canvas("#cv-dist", (ctx, w, h) => {
+      const P = ST.palette(), m = +mm(), n = nv(), keys = keySet(kv(), n, 7), S = bucketStats(keys, mv(), m);
+      const top = Math.max(4, S.max) * 1.12;
+      const ch = ST.chart(ctx, null, { x: [0, m], y: [0, top], xLabel: "칸 번호", yLabel: "키 수", hlines: [{ y: n / m, color: P.accent, label: "n/m = " + f2(n / m), dash: [5, 4] }] });
+      ST.bars(ctx, ch, S.cnt.map((c, i) => [i, i + 1, c]), { color: P.c1, gap: m > 100 ? 0 : 1 });
+      ST.stat("dist-o1", `${m - S.empty}<small> / ${m}</small>`);
+      ST.stat("dist-o2", `${S.empty}<small> (${ST.fmt(S.expEmpty, 1)})</small>`);
+      ST.stat("dist-o3", String(S.max));
+      ST.stat("dist-o4", `${ST.num(S.pairs)}<small> (${ST.num(Math.round(S.expPairs))})</small>`);
+    }, { aspect: 0.42, minHeight: 240, maxHeight: 340 });
+  }
+
+  /* 생일 문제 */
+  {
+    let seed = 1, view = null;
+    const draw = () => view && view.redraw();
+    const nEl = $("bday-n");
+    const fitN = () => { const m = +mv(), n50 = birthdayN(m, 0.5), max = Math.max(10, Math.round(n50 * 3)); nEl.max = String(max); nEl.value = String(n50); setRange(nEl, max); $("bday-n-out").textContent = ST.num(+nEl.value); };
+    const mv = ST.seg("bday-m", () => { fitN(); draw(); });
+    const nv = ST.range("bday-n", (v) => ST.num(v), draw);
+    $("bday-go").onclick = () => { seed++; draw(); };
+    view = ST.canvas("#cv-bday", (ctx, w, h) => {
+      const P = ST.palette(), m = +mv(), N = +nEl.max, n = nv(), n50 = birthdayN(m, 0.5);
+      const xs = AL.range(121, (i) => Math.round((i / 120) * N));
+      const pts = AL.range(12, (i) => Math.max(1, Math.round(((i + 1) / 12) * N)));
+      const ch = ST.chart(ctx, null, { x: [0, N], y: [0, 1], xLabel: "키 수 n", yLabel: "충돌이 생길 확률", yFmt: (v) => Math.round(v * 100) + "%",
+        series: [{ data: xs.map((x) => [x, birthdayP(x, m)]), color: P.c1, width: 2.4 }],
+        hlines: [{ y: 0.5, color: P.faint, dash: [4, 4] }], vlines: [{ x: n, color: P.accent, label: "n = " + ST.num(n) }],
+        points: pts.map((x, i) => ({ x, y: birthdaySim(x, m, 400, seed * 100 + i), color: P.c2, r: 4 })) });
+      void ch;
+      ST.stat("bday-o1", ST.pct(birthdayP(n, m), 1)); ST.stat("bday-o2", ST.pct(birthdaySim(n, m, 400, seed * 977 + n), 1));
+      ST.stat("bday-o3", ST.num(n50)); ST.stat("bday-o4", ST.num(Math.round(1.1774 * Math.sqrt(m))));
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+    fitN(); nEl.value = "23"; setRange(nEl, +nEl.max); $("bday-n-out").textContent = "23";
+  }
+
+  /* 체이닝 */
+  {
+    let keys = [], m = 7, q = null, steps = [], step = 0, view = null, sp = null;
+    const inp = $("ch-in"), qin = $("ch-q");
+    const pre = ST.seg("ch-pre", (v) => { if (v === "1") inp.value = AL.range(16, (i) => m * (i + 1)).join(" "); else inp.value = "15 8 23 42 4 16 30 11 27"; qin.value = v === "1" ? String(m * 16) : "30"; rebuild(); });
+    const mv = ST.range("ch-m", (v) => String(v), () => rebuild());
+    function rebuild() {
+      m = mv(); keys = parseInts(inp.value, 0, 999, 16); const qq = parseInts(qin.value, 0, 999, 1); q = qq.length ? qq[0] : null;
+      steps = chainTrace(m, keys, q); if (sp) sp.reset();
+    }
+    inp.addEventListener("change", () => { rebuild(); inp.value = keys.join(" "); });
+    qin.addEventListener("change", () => { rebuild(); qin.value = q == null ? "" : String(q); });
+    void pre;
+    rebuild();
+    view = ST.canvas("#cv-chain", (ctx, w, h) => {
+      const P = ST.palette(), st = steps[Math.max(0, step - 1)], T = step && st ? st.T : AL.range(m, () => []), small = w < 420;
+      const rh = Math.min(32, (h - 16) / m), bw = small ? 34 : 42, x0 = 50;
+      for (let i = 0; i < m; i++) {
+        const y = 8 + i * rh, on = step && st && st.slot === i;
+        ST.box(ctx, 8, y + 2, 34, rh - 4, { fill: on ? P.accent + "33" : P.surface, stroke: on ? P.accent : P.border, text: String(i), size: 12, color: P.dim, r: 4 });
+        const L = T[i], maxShow = Math.floor((w - x0 - 30) / (bw + 12));
+        L.slice(0, maxShow).forEach((k, j) => {
+          const x = x0 + 8 + j * (bw + 12), cmp = on && st.at === j, isNew = on && st.added && j === L.length - 1, found = on && st.found && j === st.at;
+          ST.arrow(ctx, x - 12, y + rh / 2, x - 2, y + rh / 2, { color: P.faint, lw: 1.2 });
+          ST.box(ctx, x, y + 3, bw, rh - 6, { fill: found ? P.ok + "44" : isNew ? P.c2 + "33" : cmp ? P.accent + "33" : P.surface, stroke: found ? P.ok : isNew ? P.c2 : cmp ? P.accent : P.border, text: String(k), mono: true, size: Math.min(14, rh - 12), r: 4, bold: cmp || isNew || found });
+        });
+        if (L.length > maxShow) ST.text(ctx, "+" + (L.length - maxShow), x0 + 8 + maxShow * (bw + 12), y + rh / 2, { size: 12, color: P.dim });
+      }
+      if (step && st) ST.text(ctx, (st.q ? "찾기 " : "넣기 ") + st.key, w - 10, h - 12, { align: "right", size: 13, bold: true, color: P.accent });
+    }, { aspect: 0.55, minHeight: 240, maxHeight: 340 });
+    sp = ST.stepper("ch-step", { total: () => steps.length, speed: 3, onStep: (t) => {
+      step = t; view.redraw();
+      const st = steps[t - 1];
+      setLines("ch-code", st ? [st.line] : []);
+      const T = st ? st.T : AL.range(m, () => []), n = T.reduce((a, l) => a + l.length, 0);
+      vars("ch-vars", st ? { k: st.key, "h(k)": st.slot, m } : { m, "넣을 키": keys.length + "개" });
+      ST.stat("ch-o1", st ? st.note : "시작 전"); ST.stat("ch-o2", String(st ? st.cmp : 0));
+      ST.stat("ch-o3", `${Math.max(0, ...T.map((l) => l.length))}<small> / ${f2(n / m)}</small>`);
+    } });
+  }
+
+  /* 탐사 순서대로 칸 누르기(직접 해보기) */
+  {
+    const M = 13;
+    let seed = 3, table = [], queue = [], cur = null, seq = null, at = 0, hits = 0, tries = 0, placed = 0, hint = -1, wrong = -1, view = null;
+    const msg = $("pr-msg"), cv = $("cv-probe");
+    const say = (cls, html) => { msg.className = "practice-msg" + (cls ? " " + cls : ""); msg.innerHTML = html; };
+    const meth = ST.seg("pr-meth", () => setup());
+    function setup() {
+      const r = AL.rng(seed), pool = r.shuffle(AL.range(90, (i) => 10 + i));
+      table = new Array(M).fill(null);
+      pool.slice(0, 4).forEach((k) => { const p = probeSeq(table, k, meth(), M); table[p.seq[p.seq.length - 1]] = k; });
+      queue = pool.slice(4, 11); placed = 0; nextKey();
+    }
+    function nextKey() {
+      hint = -1; wrong = -1;
+      if (!queue.length || table.every((v) => v != null)) { cur = null; seq = null; say("ok", "준비한 키를 모두 넣었다. ‘새 문제’로 다시 해 보자."); render(); return; }
+      cur = queue.shift(); seq = probeSeq(table, cur, meth(), M); at = 0;
+      say("", `넣을 키: <b>${cur}</b>. 들여다볼 칸을 순서대로 누르자.`); render();
+    }
+    function eq() {
+      if (cur == null) return "—";
+      const lin = meth() === "linear";
+      return lin ? `h(k, i) = (k mod 13 + i) mod 13 &nbsp; k = <b>${cur}</b>` : `h(k, i) = (k mod 13 + i·h₂(k)) mod 13, &nbsp;h₂(k) = 1 + (k mod 11) &nbsp; k = <b>${cur}</b>`;
+    }
+    function render() {
+      $("pr-eq").innerHTML = eq();
+      ST.stat("pr-o1", hits + "<small> / " + tries + "</small>"); ST.stat("pr-o2", String(placed)); ST.stat("pr-o3", cur == null ? "—" : String(at));
+      if (view) view.redraw();
+    }
+    function click(i) {
+      if (cur == null) return;
+      tries++;
+      const want = seq.seq[at];
+      if (i === want) {
+        hits++; hint = -1; wrong = -1; at++;
+        if (at === seq.seq.length) { table[i] = cur; placed++; say("ok", `맞았다. 키 ${cur}: ${i}번 칸에 넣었다(탐사 ${at}번). 잠시 뒤 다음 키가 나온다.`); const done = cur; cur = null; render(); setTimeout(() => { if (cur == null) { nextKey(); if (cur != null) say("", `넣었다: 키 ${done}. 다음 키: <b>${cur}</b>.`); } }, 900); return; }
+        say("ok", `맞았다: ${i}번 칸은 이미 차 있다(키 ${table[i]}). 다음 탐사 칸은?`);
+      } else {
+        wrong = i;
+        const i0 = at, h1 = seq.h1, h2 = seq.h2;
+        const how = meth() === "linear" ? (i0 === 0 ? `첫 칸은 ${cur} mod 13 = ${h1}이다` : `앞 칸 ${seq.seq[i0 - 1]}의 바로 다음 칸(13 다음은 0)이다`) : (i0 === 0 ? `첫 칸은 ${cur} mod 13 = ${h1}이다` : `폭 h₂ = 1 + (${cur} mod 11) = ${h2}만큼 건너뛴다: (${seq.seq[i0 - 1]} + ${h2}) mod 13`);
+        say("bad", `틀렸다. ${i0 + 1}번째 탐사 칸이 아니다. ${how}.`);
+      }
+      render();
+    }
+    $("pr-hint").onclick = () => { if (cur == null) return; tries++; hint = seq.seq[at]; say("", `힌트: 다음 칸은 <b>${hint}</b>번이다. (힌트는 시도로 센다)`); render(); };
+    $("pr-new").onclick = () => { seed++; setup(); };
+    const geo = (w) => { const cw = Math.min(52, (w - 16) / M); return { cw, x0: (w - cw * M) / 2 }; };
+    cv.addEventListener("click", (e) => { const r = cv.getBoundingClientRect(), { cw, x0 } = geo(r.width), x = e.clientX - r.left, y = e.clientY - r.top; const i = Math.floor((x - x0) / cw); if (i >= 0 && i < M && y > 20 && y < 120) click(i); });
+    view = ST.canvas("#cv-probe", (ctx, w, h) => {
+      const P = ST.palette(), { cw, x0 } = geo(w), small = w < 480;
+      const visited = seq ? seq.seq.slice(0, at) : [];
+      for (let i = 0; i < M; i++) {
+        const x = x0 + i * cw, v = table[i], vis = visited.indexOf(i);
+        const fill = i === wrong ? P.bad + "33" : i === hint ? P.accent2 + "44" : vis >= 0 ? P.accent + "33" : v != null ? P.c2 + "22" : P.surface;
+        const stroke = i === wrong ? P.bad : i === hint ? P.accent2 : vis >= 0 ? P.accent : P.border;
+        ST.box(ctx, x + 2, 44, cw - 4, 48, { fill, stroke, text: v == null ? "" : String(v), mono: true, size: small ? 12 : 15, r: 5, bold: vis >= 0 });
+        ST.text(ctx, String(i), x + cw / 2, 32, { align: "center", size: 11, color: P.faint });
+        if (vis >= 0) ST.text(ctx, String(vis + 1), x + cw / 2, 106, { align: "center", size: 12, bold: true, color: P.accent });
+      }
+      ST.text(ctx, cur == null ? "" : "넣을 키: " + cur, w / 2, 14, { align: "center", size: 13, bold: true, color: P.text });
+      ST.text(ctx, "아래 숫자 = 몇 번째 탐사인가", w / 2, 130, { align: "center", size: 11, color: P.dim });
+    }, { height: 142 });
+    setup();
+  }
+
+  /* 선형·이차·이중 해싱의 군집 */
+  {
+    let seed = 5, view = null;
+    const draw = () => view && view.redraw();
+    const mv = ST.seg("oa-meth", draw), av = ST.range("oa-a", (v) => (v / 100).toFixed(2), draw);
+    $("oa-go").onclick = () => { seed++; draw(); };
+    view = ST.canvas("#cv-oa", (ctx, w, h) => {
+      const P = ST.palette(), m = 128, n = Math.round((av() / 100) * m), hs = oaHashes(n, m, seed), B = oaBuild(hs, m, mv()), S = oaStats(B.T, B.probes, m, mv());
+      const cols = 16, rows = 8, cw = Math.min(46, (w - 16) / cols), ch = Math.min(34, (h - 16) / rows), x0 = (w - cw * cols) / 2, y0 = (h - ch * rows) / 2;
+      for (let s = 0; s < m; s++) {
+        const idx = B.T[s], p = idx >= 0 ? B.probes[idx] : 0, x = x0 + (s % cols) * cw, y = y0 + Math.floor(s / cols) * ch;
+        const col = idx < 0 ? P.surface : p <= 2 ? P.c2 : p <= 7 ? P.warn : P.bad;
+        ST.box(ctx, x + 1, y + 1, cw - 2, ch - 2, { fill: idx < 0 ? P.surface : col + "aa", stroke: P.border, r: 3, text: idx >= 0 && cw > 26 ? String(p) : "", size: 10, color: P.text });
+      }
+      ST.stat("oa-o1", f2(S.succ)); ST.stat("oa-o2", f2(S.fail)); ST.stat("oa-o3", S.longest + "<small>칸</small>");
+    }, { aspect: 0.5, minHeight: 200, maxHeight: 300 });
+  }
+
+  /* 적재율과 탐사 수 */
+  {
+    let seed = 1, view = null, cache = {};
+    const draw = () => view && view.redraw();
+    const kv = ST.seg("al-kind", draw), mv = ST.seg("al-m", draw), av = ST.range("al-a", (v) => (v / 100).toFixed(2), draw);
+    $("al-go").onclick = () => { seed++; cache = {}; draw(); };
+    const sim = (sc, k, a, m) => { const key = [sc, k, a, m, seed].join(); if (!(key in cache)) cache[key] = AL.mean([0, 1].map((t) => alphaSim(sc, k, a, m, seed * 10 + t))); return cache[key]; };
+    view = ST.canvas("#cv-alpha", (ctx, w, h) => {
+      const P = ST.palette(), k = kv(), m = +mv(), A = AL.range(19, (i) => (i + 1) * 0.05), cols = { chain: P.c1, double: P.c2, linear: P.c3 };
+      const curve = (sc) => AL.range(95, (i) => { const a = 0.01 + i * 0.01; return [a, theoryProbes(sc, k, a)]; });
+      const pts = [];
+      ["chain", "double", "linear"].forEach((sc) => A.forEach((a) => pts.push({ x: a, y: sim(sc, k, +a.toFixed(2), m), color: cols[sc], r: 3.5 })));
+      ST.chart(ctx, null, { x: [0, 1], y: k === "fail" ? [0.03, 300] : [0.8, 30], logY: true, xLabel: "적재율 α", yLabel: k === "fail" ? "실패 탐색 탐사 수" : "성공 탐색 탐사 수",
+        series: ["chain", "double", "linear"].map((sc) => ({ data: curve(sc), color: cols[sc], width: 2.2 })), points: pts, vlines: [{ x: av() / 100, color: P.accent, dash: [4, 4] }] });
+      const a = +(av() / 100).toFixed(2);
+      [["chain", "al-o1"], ["double", "al-o2"], ["linear", "al-o3"]].forEach(([sc, id]) => ST.stat(id, `${f2(theoryProbes(sc, k, a))}<small> / ${f2(sim(sc, k, a, m))}</small>`));
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* 재해싱 비용과 묘비 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const vv = ST.seg("tb-view", () => { legend(); draw(); }), tv = ST.range("tb-tau", (v) => (v / 100).toFixed(2), draw), md = ST.seg("tb-mode", draw), Tv = ST.range("tb-t", (v) => ST.num(v * 100) + "번", draw);
+    function legend() {
+      $("tb-legend").innerHTML = vv() === "rehash" ? '<span><i style="background:var(--c1)"></i>넣기 한 번의 일(1 + 옮긴 키)</span><span><i style="background:var(--accent)"></i>지금까지의 평균</span>' : '<span><i style="background:var(--c3)"></i>실패 탐색 평균 탐사(왼쪽 축)</span><span><i style="background:var(--c4)"></i>묘비 수(같은 축, 개)</span>';
+    }
+    legend();
+    view = ST.canvas("#cv-tomb", (ctx, w, h) => {
+      const P = ST.palette();
+      if (vv() === "rehash") {
+        const N = 1000, R = rehashSim(N, tv() / 100, 8), mx = Math.max(...R.cost);
+        let run = 0; const avg = R.cost.map((c, i) => [i + 1, (run += c) / (i + 1)]);
+        const ch = ST.chart(ctx, null, { x: [0, N], y: [1, mx * 1.3], logY: true, xLabel: "넣은 키 수", yLabel: "일(로그 눈금)", series: [{ data: avg, color: P.accent, width: 2.4 }] });
+        ctx.fillStyle = P.c1;
+        R.cost.forEach((c, i) => { const x = ch.X(i + 1), y = ch.Y(c), y0 = ch.Y(1); ctx.fillRect(x - 0.5, y, Math.max(1, (w - 80) / N), y0 - y); });
+        $("tb-k1").textContent = "재해싱으로 옮긴 키"; $("tb-k2").textContent = "넣기 하나당 평균 일"; $("tb-k3").textContent = "가장 비싼 넣기";
+        ST.stat("tb-o1", ST.num(R.moves)); ST.stat("tb-o2", f2(R.total / N)); ST.stat("tb-o3", ST.num(mx));
+      } else {
+        const T = Tv() * 100, S = tombSim(md(), 256, 128, T, 1), xs = S.series.map((_, i) => Math.min(T, i * 10));
+        ST.chart(ctx, null, { x: [0, T], y: [0, 270], xLabel: "지우고 넣은 횟수", yLabel: "탐사 수 · 묘비 수",
+          series: [{ data: S.series.map((v, i) => [xs[i], v]), color: P.c3, width: 2.4 }, { data: S.tseries.map((v, i) => [xs[i], v]), color: P.c4, width: 1.8, dash: [5, 4] }],
+          hlines: [{ y: 257, color: P.faint, dash: [3, 4], label: "257 = 테이블 전체 + 1" }] });
+        $("tb-k1").textContent = "처음 → 지금 실패 탐색"; $("tb-k2").textContent = md() === "empty" ? "지우려다 못 찾은 키" : "남은 묘비"; $("tb-k3").textContent = "묘비 정리 재해싱";
+        ST.stat("tb-o1", `${f2(S.series[0])} → ${S.series[S.series.length - 1].toFixed(1)}`); ST.stat("tb-o2", String(md() === "empty" ? S.lost : S.tombs)); ST.stat("tb-o3", String(S.rehashes) + "<small>번</small>");
+      }
+    }, { aspect: 0.48, minHeight: 260, maxHeight: 360 });
+  }
+
+  /* 블룸 필터 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const nv = ST.range("bl-n", (v) => ST.num(v * 100), draw), bv = ST.range("bl-b", (v) => v + "비트", draw), kv = ST.range("bl-k", (v) => String(v), draw);
+    const cache = {};
+    const exp = (n, m, k) => { const key = n + "," + m + "," + k; if (!(key in cache)) cache[key] = bloomExp(n, m, k, 5000); return cache[key]; };
+    view = ST.canvas("#cv-bloom", (ctx, w, h) => {
+      const P = ST.palette(), n = nv() * 100, b = bv(), m = n * b, k = kv();
+      const curve = AL.range(111, (i) => { const kk = 1 + i * 0.1; return [kk, bloomTheory(n, m, kk)]; });
+      const pts = AL.range(12, (i) => { const e = exp(n, m, i + 1).fp; return { x: i + 1, y: Math.max(e, 1e-5), color: P.c2, r: 4 }; });
+      ST.chart(ctx, null, { x: [1, 12], y: [1e-5, 1], logY: true, xLabel: "해시 수 k", yLabel: "거짓 양성률", yFmt: (v) => (v >= 0.01 ? Math.round(v * 100) + "%" : v * 100 + "%"),
+        series: [{ data: curve, color: P.c1, width: 2.4 }], points: pts, vlines: [{ x: k, color: P.accent, label: "k = " + k }] });
+      const E = exp(n, m, k);
+      ST.stat("bl-o1", ST.pct(bloomTheory(n, m, k), 2)); ST.stat("bl-o2", ST.pct(E.fp, 2)); ST.stat("bl-o3", f2(b * Math.LN2)); ST.stat("bl-o4", ST.pct(E.fill, 1));
+    }, { aspect: 0.48, minHeight: 260, maxHeight: 360 });
+  }
+})();
+</script>
+</body>
+</html>

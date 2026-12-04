@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>탐욕 알고리즘 · AlgoBook</title>
+<meta name="description" content="회의실 배정의 네 가지 규칙, 거스름돈의 반례, 분할 가능 배낭과 0/1 배낭, 마감 순 스케줄링, 허프만 부호를 직접 돌려 보며 탐욕 알고리즘이 언제 최적이고 왜 맞는지 교환 논증으로 확인한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .hp-btns { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+  .hp-btns .btn { font-family: var(--mono); font-size: 13.5px; }
+  .hp-btns .btn.sel { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .hp-btns .btn.hint { outline: 2px dashed var(--ok); outline-offset: 2px; }
+  .sim-panel td, .sim-panel th { white-space: nowrap; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="greedy">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 17</div>
+    <h1>탐욕 알고리즘</h1>
+    <p class="lead">골목지도(1장의 가상 서비스) 사무실에는 회의실이 하나뿐이다. 내일 쓰겠다는 신청이 열한 건 들어왔고, 시간이 겹치는 회의는 함께 넣을 수 없다. 가장 많은 회의를 넣으려면 어떤 기준으로 골라야 할까? 가장 먼저 시작하는 회의, 가장 짧은 회의, 다른 회의와 덜 겹치는 회의가 모두 그럴듯하다. 그런데 이 셋은 모두 틀릴 수 있고, 맞는 기준은 <b>가장 먼저 끝나는 회의</b> 하나뿐이다. 이 장에서는 매 순간 가장 좋아 보이는 것을 고르는 전략이 언제 최적이고 언제 무너지는지, 그리고 맞는 경우에 왜 맞는지를 직접 확인한다.</p>
+    <ul class="objectives">
+      <li>탐욕 알고리즘의 정의와, 탐욕이 최적이 되는 두 조건(탐욕 선택 속성, 최적 부분 구조)을 설명한다.</li>
+      <li>회의실 배정에서 그럴듯한 규칙들의 반례를 만들고, 끝나는 시각 순 규칙이 최적임을 교환 논증으로 보인다.</li>
+      <li>거스름돈 문제에서 동전 체계에 따라 탐욕이 맞거나 틀리는 이유를 알고, 반례 금액을 찾는다.</li>
+      <li>분할 가능 배낭은 가치 밀도 순 탐욕으로 풀리지만 0/1 배낭은 그렇지 않은 이유를 안다.</li>
+      <li>마감 순 스케줄링이 최대 지연을 최소로 만드는 이유를 이웃 맞바꾸기로 설명한다.</li>
+      <li>허프만 부호를 만들고, 접두사 부호와 고정 길이 부호에 대한 비트 수를 계산한다.</li>
+    </ul>
+  </header>
+
+  <section id="idea">
+    <h2>지금 가장 좋아 보이는 것을 고른다</h2>
+    <p>편의점 계산대에서 760원을 거슬러 줄 때 점원은 고민하지 않는다. 500원짜리를 하나 내고, 남은 260원에서 100원짜리를 둘, 50원짜리를 하나, 10원짜리를 하나 낸다. 매번 <b>남은 금액을 넘지 않는 가장 큰 동전</b>을 고르는 것이다. 동전은 다섯 개다. 다른 조합으로 760원을 네 개 이하로 만들 수 있을까? 원화 동전(10·50·100·500원)으로는 불가능하다. 이 장의 셋째 절에서 그 이유를 보인다.</p>
+    <p>이렇게 단계마다 <b>지금 보기에 가장 좋은 선택</b>을 하고, 한 번 한 선택은 되돌리지 않는 방식을 <span class="term">탐욕 알고리즘</span><span class="en">(greedy algorithm)</span>이라고 한다. 앞으로 어떤 일이 생길지 따지지 않으니 빠르고 코드도 짧다. 문제는 지금 좋아 보이는 선택이 나중에 발목을 잡을 수 있다는 점이다. 동전이 1원, 3원, 4원 세 가지뿐인 나라에서 6원을 거슬러 준다고 하자.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 220" role="img" aria-label="동전 1, 3, 4원으로 6원을 만들 때 탐욕은 4, 1, 1로 3개를 쓰고 최적은 3, 3으로 2개를 쓴다">
+<text x="20" y="60" class="t" style="font-weight:700">탐욕</text><text x="20" y="80" class="t-dim">큰 동전부터</text><circle cx="200" cy="66" r="22" class="f-acc-soft s-acc"/><text x="200" y="71" text-anchor="middle" class="t" style="font-weight:700">4</text><circle cx="260" cy="66" r="22" class="f-acc-soft s-acc"/><text x="260" y="71" text-anchor="middle" class="t" style="font-weight:700">1</text><circle cx="320" cy="66" r="22" class="f-acc-soft s-acc"/><text x="320" y="71" text-anchor="middle" class="t" style="font-weight:700">1</text><text x="390" y="71" class="t">= 6원, 3개</text>
+<text x="20" y="160" class="t" style="font-weight:700">최적</text><text x="20" y="180" class="t-dim">모든 조합 중 최소</text><circle cx="200" cy="166" r="22" class="f-acc-soft s-acc"/><text x="200" y="171" text-anchor="middle" class="t" style="font-weight:700">3</text><circle cx="260" cy="166" r="22" class="f-acc-soft s-acc"/><text x="260" y="171" text-anchor="middle" class="t" style="font-weight:700">3</text><text x="330" y="171" class="t">= 6원, 2개</text>
+      </svg>
+      <figcaption><b>그림 17-1.</b> 동전 {1, 3, 4}로 6원 거슬러 주기. 탐욕은 가장 큰 4원을 먼저 집는 바람에 남은 2원을 1원 두 개로 채워야 한다. 처음에 4원 대신 3원을 골랐다면 동전 두 개로 끝났다.</figcaption>
+    </figure>
+    <p>탐욕이 최적해를 내려면 두 가지가 성립해야 한다.</p>
+    <ul>
+      <li><span class="term">탐욕 선택 속성</span><span class="en">(greedy-choice property)</span>: 첫 선택을 탐욕 규칙대로 해도, 그 선택을 포함하는 최적해가 적어도 하나 있다. 즉 탐욕의 첫걸음이 최적해로 가는 길을 막지 않는다.</li>
+      <li><span class="term">최적 부분 구조</span><span class="en">(optimal substructure)</span>: 첫 선택을 하고 남은 문제의 최적해를 첫 선택과 합치면 전체 문제의 최적해가 된다.</li>
+    </ul>
+    <p>최적 부분 구조는 <a href="dp.html">18장</a>의 동적 계획법에도 필요하다. 차이는 선택하는 방식이다. 동적 계획법은 첫 선택의 모든 후보에 대해 남은 문제를 풀어 보고 가장 좋은 것을 고른다. 탐욕은 후보 하나만 보고 바로 결정한다. 그래서 탐욕이 통하는 문제에서는 훨씬 빠르지만, 탐욕 선택 속성이 없는 문제(동전 {1, 3, 4})에서는 그냥 틀린다.</p>
+    <div class="callout warn"><strong>흔한 오해: “탐욕은 근사해만 준다”</strong><p>탐욕 알고리즘 중 상당수는 최적해를 <b>보장한다</b>. 이 장의 회의실 배정, 분할 가능 배낭, 마감 순 스케줄링, 허프만 부호가 그렇고, <a href="shortest.html">14장</a>의 다익스트라와 <a href="mst.html">15장</a>의 크루스칼·프림도 탐욕이다. 다만 보장하려면 증명이 있어야 한다. 몇 가지 입력에서 잘 돌았다는 것은 증거가 되지 못한다.</p></div>
+    <p>탐욕이 맞다는 것을 보이는 데는 주로 두 가지 논법을 쓴다. 하나는 <span class="term">교환 논증</span><span class="en">(exchange argument)</span>이다. 아무 최적해나 하나 잡고, 그 안의 원소를 탐욕이 고른 원소로 하나씩 바꿔도 손해가 없음을 보인다. 다 바꾸고 나면 최적해가 탐욕의 답이 되어 있다. 다른 하나는 <span class="term">앞서 가기 논증</span><span class="en">(greedy stays ahead)</span>으로, 단계마다 탐욕의 부분해가 어떤 해의 같은 단계보다 뒤지지 않음을 귀납으로 보인다. 이 장에서는 주로 교환 논증을 쓴다.</p>
+  </section>
+
+  <section id="activity">
+    <h2>회의실 배정: 어떤 탐욕을 고를까</h2>
+    <p>회의실 문제를 정확히 적어 보자. 회의 n개가 있고 회의 i는 시각 \(s_i\)에 시작해 \(f_i\)에 끝난다. 회의는 반열린 구간 \([s_i, f_i)\)를 차지하므로, 한 회의가 끝나는 시각에 다음 회의를 시작할 수 있다. 서로 겹치지 않는 회의를 <b>가장 많이</b> 고르는 것이 목표다. 이 문제를 <span class="term">활동 선택 문제</span><span class="en">(activity selection problem)</span>라고 부른다. 회의의 길이나 중요도는 따지지 않고 개수만 센다.</p>
+    <p>탐욕으로 풀려면 “다음에 넣을 회의”를 고르는 규칙이 필요하다. 회의 하나를 넣으면 그와 겹치는 회의는 모두 버리고, 남은 회의에 같은 규칙을 되풀이한다. 후보 규칙은 네 가지가 떠오른다.</p>
+    <ol>
+      <li><b>빨리 시작하는 것</b>: 회의실을 일찍부터 쓰자.</li>
+      <li><b>짧은 것</b>: 시간을 적게 차지하는 회의를 먼저 넣자.</li>
+      <li><b>충돌이 적은 것</b>: 남은 회의 중 다른 회의와 가장 덜 겹치는 것을 넣자.</li>
+      <li><b>빨리 끝나는 것</b>: 회의실을 가장 빨리 비워 주는 회의를 넣자.</li>
+    </ol>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">네 규칙 중 <b>어떤 입력에서도</b> 최대 개수를 고르는 규칙은 무엇일까?</p><p class="wi-hint">아래 그림과 시뮬레이터에서 규칙마다 ‘반례 찾기’를 눌러 보자.</p><div class="opts">
+      <button class="opt">빨리 시작하는 것</button><button class="opt">짧은 것</button><button class="opt">충돌이 적은 것</button><button class="opt" data-correct>빨리 끝나는 것</button>
+    </div><div class="quiz-exp">그림 17-2처럼 앞의 세 규칙에는 모두 반례가 있다. 빨리 시작하는 긴 회의 하나가 짧은 회의 셋을 막고, 짧은 회의 하나가 긴 회의 둘을 막으며, 충돌이 적은 회의 하나가 최적해의 회의 둘을 막을 수 있다. 빨리 끝나는 회의를 고르는 규칙만 언제나 최적이고, 다음 절에서 증명한다.</div></div>
+
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="세 가지 탐욕 규칙의 반례: 빨리 시작, 짧은 것, 충돌 적은 것 규칙이 고른 회의와 최적해">
+<text x="16" y="38" class="t" style="font-weight:700">빨리 시작하는 것</text><text x="16" y="58" class="t-dim">규칙 1개 · 최적 3개</text><rect x="190" y="20" width="578" height="20" rx="4" class="f-acc"/><rect x="248" y="46" width="114" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="422" y="46" width="114" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="596" y="46" width="114" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/>
+<text x="16" y="128" class="t" style="font-weight:700">짧은 것</text><text x="16" y="148" class="t-dim">규칙 1개 · 최적 2개</text><rect x="190" y="110" width="255.8" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="512.2" y="110" width="255.8" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="383.3" y="136" width="191.4" height="20" rx="4" class="f-acc"/>
+<text x="16" y="208" class="t" style="font-weight:700">충돌이 적은 것</text><text x="16" y="228" class="t-dim">규칙 3개 · 최적 4개</text><rect x="190" y="190" width="120.1" height="20" rx="4" class="f-acc" style="stroke:var(--ok);stroke-width:3"/><rect x="342.6" y="190" width="120.1" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="495.3" y="190" width="120.1" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="647.9" y="190" width="120.1" height="20" rx="4" class="f-surface s-line" style="stroke:var(--ok);stroke-width:3"/><rect x="281.6" y="216" width="89.6" height="20" rx="4" class="f-surface s-line"/><rect x="281.6" y="242" width="89.6" height="20" rx="4" class="f-surface s-line"/><rect x="281.6" y="268" width="89.6" height="20" rx="4" class="f-surface s-line"/><rect x="434.2" y="216" width="89.6" height="20" rx="4" class="f-acc"/><rect x="586.8" y="216" width="89.6" height="20" rx="4" class="f-acc"/><rect x="586.8" y="242" width="89.6" height="20" rx="4" class="f-surface s-line"/><rect x="586.8" y="268" width="89.6" height="20" rx="4" class="f-surface s-line"/>
+      </svg></div>
+      <figcaption><b>그림 17-2.</b> 세 규칙의 반례. 채운 막대는 규칙이 고른 회의, 초록 테두리는 최적해다. 셋째 줄에서 위쪽 네 회의가 최적해이고, 그 사이의 이음매마다 회의가 겹쳐 있다(왼쪽과 오른쪽 이음매에는 세 개씩). 가운데 이음매의 회의는 위쪽 두 회의와만 겹쳐 충돌이 가장 적지만, 그것을 고르는 순간 최적해의 가운데 두 회의를 잃는다.</figcaption>
+    </figure>
+    <p>그림의 셋째 반례는 회의 11개가 필요하다. 이렇게 드문 반례는 무작위 시험으로 잘 잡히지 않는다. 시각 0~24 사이에 회의 8개를 무작위로 놓은 입력 2,000개(시드 1~2,000)로 네 규칙을 돌려 보면, 빨리 시작 규칙은 316번, 짧은 것 규칙은 67번 최대보다 적게 고르지만 충돌 적은 것 규칙은 한 번도 틀리지 않는다. 회의를 16개로 늘리고 시각을 0~30으로 넓혀야 시드 557에서 처음 반례가 나온다. <b>시험을 통과했다는 것은 반례를 아직 못 찾았다는 뜻일 뿐이다.</b></p>
+
+    <div class="sim" id="sim-rules">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>회의실 배정: 네 규칙과 반례 찾기</h3></div>
+      <div class="sim-view"><canvas id="cv-ru"></canvas></div>
+      <div class="vars" id="ru-vars"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>빨리 시작</span><span><i style="background:var(--c2)"></i>짧은 것</span><span><i style="background:var(--c3)"></i>충돌 적은 것</span><span><i style="background:var(--c4)"></i>빨리 끝나는 것</span><span><i style="background:var(--ok)"></i>테두리: 최적해 하나</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>규칙</span><div class="seg" id="ru-rule"><button data-value="start" class="on">빨리 시작</button><button data-value="short">짧은 것</button><button data-value="conflict">충돌 적은 것</button><button data-value="finish">빨리 끝나는 것</button></div></div>
+        <div class="ctrl"><span>입력</span><div class="seg" id="ru-set"><button data-value="start" class="on">반례 1</button><button data-value="short">반례 2</button><button data-value="conflict">반례 3</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ru-find">이 규칙의 반례 찾기</button><button class="btn" id="ru-new">무작위 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">규칙이 고른 회의</span><span class="v" id="ru-o1">—</span></div>
+        <div class="stat"><span class="k">최대 개수(DP)</span><span class="v" id="ru-o2">—</span></div>
+        <div class="stat"><span class="k">반례 찾기</span><span class="v" id="ru-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘반례 1~3’에서 규칙을 바꿔 가며 그림 17-2를 확인한다. ② 막대를 좌우로 끌어 회의 시각을 바꾸면 모든 계산이 다시 된다. 직접 반례를 만들어 보자. ③ ‘반례 찾기’는 지금 규칙이 틀리는 무작위 입력을 시드를 올려 가며 찾는다. 빨리 시작은 금방, 짧은 것은 조금 뒤에 찾고, 충돌 적은 것은 회의 16개짜리 입력에서 수백 번을 시도해야 찾는다. 빨리 끝나는 것은 아무리 찾아도 없다. 최대 개수는 탐욕과 무관한 동적 계획법(끝나는 시각 순으로 “넣는다·안 넣는다”를 모두 비교)으로 구한다.</div>
+    </div>
+
+    <p>빨리 끝나는 규칙은 구현도 가장 쉽다. 회의를 끝나는 시각 순으로 정렬해 두고, 마지막으로 넣은 회의가 끝난 뒤에 시작하는 회의를 만날 때마다 넣으면 된다. 정렬에 O(n log n), 훑기에 O(n)이 든다.</p>
+<pre class="codebox"><span class="k">def</span> select(meetings):              <span class="c"># [(시작, 끝), ...]</span>
+    chosen, end = [], float(<span class="s">"-inf"</span>)
+    <span class="k">for</span> s, f <span class="k">in</span> sorted(meetings, key=<span class="k">lambda</span> m: m[<span class="n">1</span>]):
+        <span class="k">if</span> s &gt;= end:                  <span class="c"># 마지막 회의가 끝난 뒤에 시작하면 넣는다</span>
+            chosen.append((s, f))
+            end = f
+    <span class="k">return</span> chosen</pre>
+
+    <div class="sim" id="sim-pick">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>회의를 골라 회의실을 가장 꽉 채워 보자</h3></div>
+      <div class="sim-view"><canvas id="cv-pk"></canvas></div>
+      <div class="practice-msg" id="pk-msg">회의 막대를 눌러 넣고 빼자. 겹치는 회의는 함께 넣을 수 없다.</div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>내가 넣은 회의</span><span><i style="background:var(--ok)"></i>점선: 힌트</span></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="pk-check">제출</button><button class="btn" id="pk-hint">힌트</button><button class="btn" id="pk-clear">모두 빼기</button><button class="btn" id="pk-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">넣은 회의</span><span class="v" id="pk-o1">—</span></div>
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="pk-score">0 / 0</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 먼저 감으로 골라 제출해 보고, 틀리면 ‘힌트’를 누른다. 힌트는 끝나는 시각 순 탐욕이 다음에 넣을 회의를 알려 주고, 그 회의와 겹치는 내 선택이 있으면 무엇을 빼야 하는지 말해 준다. 정답 판정은 탐욕이 아니라 동적 계획법으로 구한 최대 개수와 비교한다. 회의 시각은 9시~21시 사이의 정시다.</div>
+    </div>
+  </section>
+
+  <section id="exchange">
+    <h2>왜 끝나는 시각 순이 맞는가: 교환 논증</h2>
+    <p>탐욕이 고른 회의를 끝나는 시각 순으로 \(g_1, g_2, \dots, g_k\), 아무 최적해 하나를 같은 순서로 \(o_1, o_2, \dots, o_m\)이라고 하자. 최적해이므로 \(m \ge k\)이다. 보일 것은 \(m = k\)다.</p>
+    <p><b>첫걸음.</b> \(g_1\)은 모든 회의 중 가장 먼저 끝난다. 따라서 \(f(g_1) \le f(o_1)\)이다. 최적해에서 \(o_1\)을 빼고 \(g_1\)을 넣어 보자. \(o_2\)는 \(o_1\)이 끝난 뒤에 시작하므로 \(s(o_2) \ge f(o_1) \ge f(g_1)\)이고, 바꾼 해도 겹치는 회의가 없다. 개수는 그대로 m개이니 여전히 최적해다. 이것이 탐욕 선택 속성이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="교환 논증: 최적해의 첫 회의를 탐욕이 고른 첫 회의로 바꿔도 겹치지 않는다">
+<text x="16" y="56" class="t" style="font-weight:700">탐욕 G</text><rect x="150" y="38" width="130" height="28" rx="5" style="fill:var(--c1)"/><text x="215" y="57" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">g₁</text><rect x="330" y="38" width="120" height="28" rx="5" style="fill:var(--c1)"/><text x="390" y="57" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">g₂</text><rect x="520" y="38" width="110" height="28" rx="5" style="fill:var(--c1)"/><text x="575" y="57" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">g₃</text>
+<text x="16" y="136" class="t" style="font-weight:700">최적해 O</text><rect x="110" y="118" width="230" height="28" rx="5" style="fill:var(--c2)"/><text x="225" y="137" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">o₁</text><rect x="360" y="118" width="150" height="28" rx="5" style="fill:var(--c2)"/><text x="435" y="137" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">o₂</text><rect x="560" y="118" width="120" height="28" rx="5" style="fill:var(--c2)"/><text x="620" y="137" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">o₃</text>
+<path d="M280 26V214" class="s-acc" stroke-dasharray="5 4"/><text x="280" y="232" text-anchor="middle" class="t-acc t-mono">f(g₁)</text><path d="M340 100V214" class="s-line" stroke-dasharray="5 4"/><text x="352" y="232" text-anchor="start" class="t-dim t-mono">f(o₁) ≤ s(o₂)</text>
+<text x="16" y="196" class="t" style="font-weight:700">바꾼 해 O′</text><rect x="150" y="178" width="130" height="28" rx="5" style="fill:var(--c1)"/><text x="215" y="197" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">g₁</text><rect x="360" y="178" width="150" height="28" rx="5" style="fill:var(--c2)"/><text x="435" y="197" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">o₂</text><rect x="560" y="178" width="120" height="28" rx="5" style="fill:var(--c2)"/><text x="620" y="197" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">o₃</text>
+      </svg></div>
+      <figcaption><b>그림 17-3.</b> 교환 논증의 한 걸음. g₁은 가장 먼저 끝나므로 f(g₁) ≤ f(o₁) ≤ s(o₂)다. 최적해의 o₁을 g₁로 바꿔도 o₂와 겹치지 않고 개수도 같다. 같은 일을 g₂, g₃, …에 되풀이한다.</figcaption>
+    </figure>
+    <p><b>되풀이.</b> 바꾼 최적해에서 \(g_1\)을 확정하고, \(g_1\)과 겹치지 않는 회의만 남긴 작은 문제를 보자. 탐욕은 이 작은 문제에서 다시 가장 먼저 끝나는 회의 \(g_2\)를 고르고, 같은 논리로 \(o_2\)를 \(g_2\)로 바꿀 수 있다(최적 부분 구조). 귀납하면 최적해의 앞 k개가 \(g_1, \dots, g_k\)로 바뀐다.</p>
+    <p><b>끝.</b> 만약 \(m > k\)라면 바뀐 최적해에 \(o_{k+1}\)이 남아 있고, 이 회의는 \(g_k\)가 끝난 뒤에 시작한다. 그렇다면 탐욕은 \(g_k\) 다음에 멈추지 않고 이 회의(또는 더 먼저 끝나는 회의)를 넣었을 것이다. 모순이므로 \(m = k\)이고, 탐욕의 답은 최적이다.</p>
+    <p>아래 시뮬레이터는 무작위 입력에서 탐욕의 답 G와, 다른 방법(늦게 시작하는 회의부터 거꾸로 고르기)으로 구한 최적해 O를 놓고 이 교환을 한 단계씩 실제로 해 본다.</p>
+
+    <div class="sim" id="sim-exch">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>교환 논증을 한 단계씩: 최적해를 탐욕의 답으로 바꾸기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-ex"></canvas></div>
+        <pre class="codebox trace" id="ex-code"><span class="ln">G ← 끝나는 순 탐욕의 답, O ← 아무 최적해</span><span class="ln">for k = 1, 2, …, |G|:</span><span class="ln">  if gₖ = oₖ: 다음 k로</span><span class="ln">  f(gₖ) ≤ f(oₖ)  # 탐욕은 가장 먼저 끝나는 것</span><span class="ln">  O에서 oₖ를 gₖ로 바꾼다 (여전히 안 겹침)</span><span class="ln">O = G, |O|는 그대로 → G도 최적</span></pre>
+      </div>
+      <div class="vars" id="ex-vars"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>탐욕 G</span><span><i style="background:var(--c2)"></i>최적해 O의 회의</span><span><i style="background:var(--ok)"></i>O에 들어온 G의 회의</span><span><i style="background:var(--accent)"></i>지금 보는 k</span></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="ex-new">다른 입력</button></div>
+        <div class="stepper" id="ex-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">회의 수</span><span class="v" id="ex-o1">—</span></div>
+        <div class="stat"><span class="k">|G| = |O|</span><span class="v" id="ex-o2">—</span></div>
+        <div class="stat"><span class="k">바꾼 횟수</span><span class="v" id="ex-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 단계씩 넘기며 O의 막대가 하나씩 G의 막대로 바뀌는 모습을 본다. 바뀌는 순간 gₖ의 끝(붉은 점선)은 언제나 oₖ의 끝(회색 점선)보다 왼쪽이거나 같고, 바뀐 O에서 겹치는 회의는 생기지 않는다. 위쪽의 옅은 막대는 입력의 모든 회의다. ‘다른 입력’은 두 해가 적어도 두 군데에서 다른 입력만 보여 준다.</div>
+    </div>
+
+    <div class="callout deep"><strong>더 알아보기: 탐욕이 늘 통하는 구조</strong><p>“가장 좋은 원소부터 넣되, 조건을 깨는 원소는 건너뛴다”는 탐욕이 <b>어떤 가중치에서도</b> 최적이 되는 집합 체계를 추상화한 것이 <span class="term">매트로이드</span><span class="en">(matroid)</span>다. 크루스칼 알고리즘이 다루는 “사이클이 없는 간선 집합”이 대표적인 예다. 회의실 배정의 “서로 겹치지 않는 회의 집합”은 매트로이드가 아니어서, 가중치를 붙이면(회의마다 중요도가 다르면) 탐욕이 틀리고 동적 계획법이 필요하다. 이 책에서는 이름만 소개한다.</p></div>
+  </section>
+
+  <section id="coins">
+    <h2>거스름돈: 동전 체계가 답을 정한다</h2>
+    <p>동전 종류 \(c_1 \lt c_2 \lt \dots \lt c_n\)으로 금액 x를 가장 적은 동전으로 만드는 문제를 <span class="term">거스름돈 문제</span><span class="en">(change-making problem)</span>라고 한다. 탐욕은 남은 금액을 넘지 않는 가장 큰 동전을 되풀이해 고른다. 그림 17-1에서 보았듯 동전 체계에 따라 맞기도 하고 틀리기도 한다. 모든 금액에서 탐욕이 최적인 체계를 <span class="term">표준 동전 체계</span><span class="en">(canonical coin system)</span>라고 한다.</p>
+    <p>원화 동전 {10, 50, 100, 500}이 표준 체계인 이유는 간단하다. 최적해에는 10원짜리가 다섯 개 이상 있을 수 없다(다섯 개를 50원 하나로 바꾸면 줄어든다). 같은 이유로 50원짜리는 많아야 하나, 100원짜리는 많아야 넷이다. 그러면 최적해에서 500원 아래 동전들의 합은 많아야 4 × 100 + 50 + 4 × 10 = 490원으로 500원보다 작다. 즉 최적해는 500원짜리를 <b>쓸 수 있는 만큼 다</b> 써야 하고, 이것이 탐욕의 첫 선택과 같다. 남은 금액에 같은 논리를 적용하면 최적해 전체가 탐욕과 일치한다.</p>
+<pre class="codebox"><span class="k">def</span> greedy_change(coins, x):
+    used = []
+    <span class="k">for</span> c <span class="k">in</span> sorted(coins, reverse=<span class="k">True</span>):
+        k, x = divmod(x, c)                <span class="c"># c를 쓸 수 있는 만큼 쓴다</span>
+        used += [c] * k
+    <span class="k">return</span> used <span class="k">if</span> x == <span class="n">0</span> <span class="k">else</span> <span class="k">None</span>       <span class="c"># 1이 없으면 못 만들 수도 있다</span></pre>
+    <p>{1, 3, 4}에서는 이 논리가 무너진다. 4원 하나와 1원 둘(6원)을 3원 둘로 바꾸면 줄어들기 때문에 “큰 동전을 최대한 쓴다”가 성립하지 않는다. 1부터 200까지의 금액 중 {1, 3, 4}에서 탐욕이 틀리는 금액은 6, 10, 14, …로 49개나 된다. 정답(최소 동전 수)은 금액마다 “마지막 동전으로 무엇을 썼나”를 모두 따지는 동적 계획법으로 구하며, <a href="dp.html">18장</a>에서 표를 직접 채워 본다.</p>
+    <p>어떤 체계가 표준인지 확인하려면 모든 금액을 볼 필요는 없다. 1원짜리가 있는 체계에서 탐욕이 틀리는 금액이 있다면, 가장 작은 반례는 가장 큰 두 동전의 합 \(c_n + c_{n-1}\)보다 작다는 것이 알려져 있다(Kozen·Zaks, 1994). {1, 3, 4}라면 7보다 작은 금액만, 원화라면 600원보다 작은 금액만 확인하면 된다. 아래 시뮬레이터가 이 범위의 탐욕과 동적 계획법을 비교한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">동전이 1원, 7원, 10원뿐이다. 탐욕이 <b>처음으로</b> 최소 개수보다 많은 동전을 쓰는 금액은?</p><p class="wi-hint">아래 시뮬레이터에서 {1, 7, 10}을 고르고 ‘첫 반례’를 보자.</p><div class="opts">
+      <button class="opt">8원</button><button class="opt">11원</button><button class="opt" data-correct>14원</button><button class="opt">17원</button>
+    </div><div class="quiz-exp">14원을 탐욕은 10 + 1 + 1 + 1 + 1로 다섯 개에 만들지만 7 + 7이면 두 개다. 8원(7 + 1)과 11원(10 + 1)은 탐욕도 최소인 두 개를 쓰고, 17원(10 + 7)도 두 개로 최적이다. 14는 가장 큰 두 동전의 합 17보다 작으므로 Kozen·Zaks의 범위 안에 있다.</div></div>
+
+    <div class="sim" id="sim-coins">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>동전 체계를 바꾸면 탐욕은 언제 틀릴까</h3></div>
+      <div class="sim-view"><canvas id="cv-co"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>탐욕의 동전 수</span><span><i style="background:var(--c2)"></i>최소 동전 수(DP)</span><span><i style="background:var(--bad)"></i>반례 금액</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>동전 체계</span><div class="seg" id="co-set"><button data-value="1,3,4" class="on">1·3·4</button><button data-value="1,7,10">1·7·10</button><button data-value="1,5,12">1·5·12</button><button data-value="10,50,100,500">원화</button><button data-value="1,2,5,10,20,50">유로 센트</button></div></div>
+        <label class="ctrl"><span>직접 입력(쉼표로, 6개까지)</span><input type="text" id="co-in" value="1, 3, 4" inputmode="numeric"></label>
+        <label class="ctrl"><span>금액 <output id="co-x-out"></output></span><input type="range" id="co-x" min="1" max="60" value="6"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">탐욕</span><span class="v" id="co-o1">—</span></div>
+        <div class="stat"><span class="k">최소</span><span class="v" id="co-o2">—</span></div>
+        <div class="stat"><span class="k">첫 반례</span><span class="v" id="co-o3">—</span></div>
+        <div class="stat"><span class="k">범위 안 반례 수</span><span class="v" id="co-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① {1, 3, 4}에서 금액을 6으로 두고 아래쪽 동전 줄을 비교한다. ② {1, 7, 10}, {1, 5, 12}의 첫 반례를 보고, 그것이 가장 큰 두 동전의 합보다 작은지 확인한다. ③ 직접 입력에 1, 3, 5나 1, 4, 5처럼 넣어 반례가 있는 체계와 없는 체계를 찾아보자. 가로축은 1원부터 가장 큰 두 동전의 합의 두 배(30~1,000 사이)까지다. 1원이 없는 체계에서는 탐욕이 못 만드는 금액도 반례로 센다.</div>
+    </div>
+  </section>
+
+  <section id="knapsack">
+    <h2>배낭: 쪼갤 수 있느냐가 가른다</h2>
+    <p>골목지도 배달 기사의 가방에 무게 50까지 실을 수 있다. 실을 수 있는 물건이 셋 있다. A는 무게 10에 가치 60, B는 무게 20에 가치 100, C는 무게 30에 가치 120이다. 물건을 잘라서 일부만 실어도 되는 <span class="term">분할 가능 배낭 문제</span><span class="en">(fractional knapsack problem)</span>라면 답은 탐욕으로 바로 나온다. 무게 1당 가치, 즉 <span class="term">가치 밀도</span><span class="en">(value density)</span> v/w가 높은 물건부터 담는다. 밀도는 A 6, B 5, C 4다. A와 B를 통째로 담고(무게 30, 가치 160), 남은 무게 20만큼 C의 2/3을 담으면 가치 80이 더해져 모두 240이다.</p>
+    <p>이 탐욕이 최적인 이유도 교환 논증이다. 어떤 해가 밀도가 높은 물건 i를 다 담지 않았는데 밀도가 낮은 물건 j를 조금이라도 담았다면, j에서 무게 ε만큼 덜어 내고 i를 ε만큼 더 담자. 무게는 그대로이고 가치는 \(\varepsilon\,(v_i/w_i - v_j/w_j) \ge 0\)만큼 늘어난다. 이런 맞바꾸기를 더 할 수 없는 해가 밀도 순 탐욕의 해다.</p>
+<pre class="codebox"><span class="k">def</span> fractional_knapsack(items, W):   <span class="c"># [(무게, 가치), ...]</span>
+    total = <span class="n">0.0</span>
+    <span class="k">for</span> w, v <span class="k">in</span> sorted(items, key=<span class="k">lambda</span> it: it[<span class="n">1</span>] / it[<span class="n">0</span>], reverse=<span class="k">True</span>):
+        take = min(w, W)                 <span class="c"># 다 들어가면 다, 아니면 남은 만큼</span>
+        total += v * take / w
+        W -= take
+        <span class="k">if</span> W == <span class="n">0</span>:
+            <span class="k">break</span>
+    <span class="k">return</span> total</pre>
+    <p>물건을 자를 수 없는 <b>0/1 배낭</b>에서 같은 탐욕을 쓰면 어떻게 될까? A와 B를 담고 나면 남은 무게 20에 C(무게 30)가 들어가지 않아 가치 160에서 멈춘다. 그런데 B와 C를 담으면 무게 50에 가치 220이다. 쪼갤 수 없으니 남은 자리 20이 그대로 버려진 것이다. 0/1 배낭은 탐욕 선택 속성이 없고, <a href="dp.html">18장</a>에서 표를 채우는 동적 계획법으로 푼다.</p>
+    <p>밀도 순 탐욕은 0/1 배낭에서 얼마든지 나빠질 수 있다. 무게 1·가치 2인 물건과 무게 50·가치 50인 물건이 있고 가방이 50이면, 밀도가 높은 첫 물건을 담는 순간 둘째 물건이 들어가지 않아 가치 2를 얻는다. 최적은 50이다. 다만 “밀도 순 탐욕의 답”과 “가장 비싼 물건 하나” 중 나은 쪽을 고르면 언제나 최적값의 절반 이상을 얻는다. 근사의 보장은 <a href="hard.html">22장</a>에서 다룬다.</p>
+
+    <div class="sim" id="sim-knap">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>분할 가능 배낭과 0/1 배낭: 같은 탐욕, 다른 결과</h3></div>
+      <div class="sim-view"><canvas id="cv-kn"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A</span><span><i style="background:var(--c2)"></i>B</span><span><i style="background:var(--c3)"></i>C</span><span><i style="background:var(--c4)"></i>D</span><span><i style="background:var(--c5)"></i>E</span><span><i style="background:var(--text-faint)"></i>빈 자리</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>물건</span><div class="seg" id="kn-set"><button data-value="book" class="on">교과서 예</button><button data-value="trap">밀도의 함정</button><button data-value="rand">무작위</button></div></div>
+        <label class="ctrl"><span>물건 목록(무게:가치, 8개까지)</span><input type="text" id="kn-in" value="10:60, 20:100, 30:120"></label>
+        <label class="ctrl"><span>가방 용량 W <output id="kn-w-out"></output></span><input type="range" id="kn-w" min="1" max="150" value="50"></label>
+        <div class="btn-row"><button class="btn" id="kn-new">무작위 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">분할 가능(탐욕)</span><span class="v" id="kn-o1">—</span></div>
+        <div class="stat"><span class="k">0/1 밀도 탐욕</span><span class="v" id="kn-o2">—</span></div>
+        <div class="stat"><span class="k">0/1 최적(DP)</span><span class="v" id="kn-o3">—</span></div>
+        <div class="stat"><span class="k">탐욕 ÷ 최적</span><span class="v" id="kn-o4">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table id="kn-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 교과서 예에서 세 줄을 비교한다. 분할 가능은 240, 0/1 탐욕은 160, 0/1 최적은 220이다. ② 용량을 60으로 올리면 0/1 탐욕도 최적이 된다. 탐욕이 맞는 입력도 있다는 뜻이지 탐욕이 맞다는 뜻은 아니다. ③ ‘밀도의 함정’에서 탐욕 ÷ 최적이 4%까지 떨어지는 것을 본다. 분할 가능 배낭의 값은 언제나 0/1 최적값 이상이다(자르는 것을 허락하면 선택지가 늘 뿐이다).</div>
+    </div>
+  </section>
+
+  <section id="deadline">
+    <h2>마감이 있는 일: 최대 지연 줄이기</h2>
+    <p>골목지도에 등록된 어느 가게의 주방은 한 번에 주문 하나만 조리한다. 주문 i는 조리에 \(t_i\)분이 걸리고, 손님에게 약속한 시각이 \(d_i\)다. 주문을 어떤 순서로 조리하면 끝나는 시각 \(f_i\)가 정해지고, 주문의 <span class="term">지연</span><span class="en">(lateness)</span>은 \(\ell_i = \max(0, f_i - d_i)\)다. 가장 늦은 주문의 지연, 즉 <span class="term">최대 지연</span><span class="en">(maximum lateness)</span> \(\max_i \ell_i\)를 가장 작게 만드는 순서를 찾자.</p>
+    <p>주문 여섯 개(A~F)의 조리 시간이 3, 2, 1, 4, 3, 2분이고 약속 시각이 6, 8, 9, 9, 14, 15분이라고 하자. 짧은 것부터 조리하면 최대 지연이 6분이다. 약속 시각이 이른 것부터 조리하면 최대 지연은 1분이다. 이 규칙을 <span class="term">마감 순 스케줄링</span><span class="en">(earliest deadline first, EDF)</span>이라고 한다. 조리 시간은 아예 보지 않는다는 점이 놀랍다.</p>
+    <p>다른 그럴듯한 규칙들은 반례가 쉽다. 짧은 것 먼저는 (1분, 마감 12)과 (10분, 마감 10) 두 주문에서 긴 주문을 1분 늦게 만들지만, 긴 것을 먼저 하면 둘 다 제시간이다. 여유 시간 \(d_i - t_i\)가 적은 것 먼저는 (1분, 마감 2)와 (10분, 마감 10)에서 여유가 0인 긴 주문을 먼저 해 짧은 주문을 9분 늦게 만든다. 마감 순이면 최대 지연이 1분이다.</p>
+    <p><b>왜 마감 순이 최적인가.</b> 어떤 순서에서 이웃한 두 주문 i, j가 i가 먼저인데 \(d_i \gt d_j\)라면(마감 기준 역순쌍), 둘을 맞바꿔 보자. 다른 주문의 끝나는 시각은 변하지 않는다. j는 더 일찍 끝나니 지연이 늘지 않는다. i는 원래 j가 끝나던 시각 f에 끝나므로 새 지연은 \(f - d_i \lt f - d_j\), 즉 원래 j의 지연보다 작다. 그러니 맞바꿔도 최대 지연은 늘지 않는다. 역순쌍이 있는 동안 이웃 맞바꾸기를 되풀이하면(<a href="sort.html">5장</a>의 버블 정렬처럼 역순쌍이 하나씩 준다) 어떤 최적 순서도 최대 지연을 늘리지 않고 마감 순으로 바뀐다. 따라서 마감 순도 최적이다. 주방이 쉬는 틈이 없어야 한다는 점만 덧붙이면 된다.</p>
+<pre class="codebox"><span class="k">def</span> edf(jobs):                       <span class="c"># [(이름, 조리 시간, 약속 시각), ...]</span>
+    t, worst = <span class="n">0</span>, <span class="n">0</span>
+    <span class="k">for</span> name, dur, due <span class="k">in</span> sorted(jobs, key=<span class="k">lambda</span> j: j[<span class="n">2</span>]):
+        t += dur
+        worst = max(worst, t - due)      <span class="c"># 지연은 0보다 작아지지 않는다</span>
+    <span class="k">return</span> worst</pre>
+
+    <div class="sim" id="sim-edf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>주문 순서를 끌어 바꾸며 최대 지연 줄이기</h3></div>
+      <div class="sim-view"><canvas id="cv-ed"></canvas></div>
+      <div class="legend"><span><i style="background:var(--text-faint)"></i>▼ 약속 시각</span><span><i style="background:var(--bad)"></i>지연된 시간</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>주문</span><div class="seg" id="ed-set"><button data-value="book" class="on">교과서 예</button><button data-value="spt">짧은 것의 반례</button><button data-value="slack">여유의 반례</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ed-edf">마감 순</button><button class="btn" id="ed-spt">짧은 것 먼저</button><button class="btn" id="ed-slack">여유 적은 것 먼저</button><button class="btn" id="ed-mix">섞기</button><button class="btn" id="ed-fix">이웃 역순 하나 바로잡기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최대 지연</span><span class="v" id="ed-o1">—</span></div>
+        <div class="stat"><span class="k">지연의 합</span><span class="v" id="ed-o2">—</span></div>
+        <div class="stat"><span class="k">마감 기준 역순쌍</span><span class="v" id="ed-o3">—</span></div>
+        <div class="stat"><span class="k">마지막 바로잡기</span><span class="v" id="ed-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 위쪽 주방 줄의 블록을 좌우로 끌어 순서를 바꾼다. 아래쪽 줄마다 약속 시각(▼)과 지연된 시간(붉은 막대)이 다시 계산된다. ② ‘섞기’ 뒤 ‘이웃 역순 하나 바로잡기’를 거듭 눌러 보자. 누를 때마다 역순쌍이 하나 줄고 최대 지연은 결코 늘지 않으며, 역순쌍이 0이 되면 마감 순과 같은 값이 된다. ③ 지연의 합은 바로잡기에서 늘 수도 있다. 이 장의 증명은 <b>최대</b> 지연에 대한 것이다. 시간 단위는 분이다.</div>
+    </div>
+  </section>
+
+  <section id="huffman">
+    <h2>허프만 부호: 자주 나오는 글자에 짧은 부호를</h2>
+    <p>글자 A, B, C, D, R로만 된 글을 비트로 저장하려고 한다. 글자가 다섯 종류이므로 글자마다 3비트를 주면 된다(2비트로는 네 종류뿐이다). 이렇게 모든 글자에 같은 길이를 주는 방식이 <span class="term">고정 길이 부호</span><span class="en">(fixed-length code)</span>다. 일반적으로 k종류면 글자마다 \(\lceil \log_2 k \rceil\)비트가 든다(이 책에서 밑을 적지 않은 로그는 밑이 2다). ABRACADABRA(11글자)는 33비트가 된다. 그런데 이 글에서 A는 다섯 번, C와 D는 한 번씩만 나온다. 자주 나오는 글자에 짧은 부호를 주는 <span class="term">가변 길이 부호</span><span class="en">(variable-length code)</span>를 쓰면 더 줄일 수 있다.</p>
+    <p>가변 길이에는 함정이 있다. A = 0, B = 1, R = 01로 정하면 비트열 01이 AB인지 R인지 알 수 없다. 이런 모호함을 없애는 조건이 <span class="term">접두사 부호</span><span class="en">(prefix code)</span>다. 어떤 부호도 다른 부호의 앞부분(접두사)이 아니면, 비트열을 앞에서부터 읽다가 부호 하나가 완성되는 순간 그 글자로 확정할 수 있다. 접두사 부호는 왼쪽 가지에 0, 오른쪽 가지에 1을 붙인 이진 트리의 잎으로 나타낼 수 있다. 글자의 부호는 뿌리에서 잎까지 가는 길이고, 부호 길이는 잎의 깊이다. 따라서 문제는 <b>빈도 × 깊이의 합이 가장 작은 트리</b>를 찾는 것이 된다.</p>
+    <p>데이비드 허프만이 1952년에 발표한 방법은 놀랍도록 단순한 탐욕이다. 글자마다 빈도를 무게로 한 잎을 만들고, <b>가장 가벼운 두 덩어리를 합치는 일</b>을 하나가 남을 때까지 되풀이한다. 합친 노드의 무게는 두 무게의 합이다. 이렇게 만든 부호가 <span class="term">허프만 부호</span><span class="en">(Huffman code)</span>다. 가장 드문 글자들이 가장 먼저 합쳐지므로 트리의 가장 깊은 곳에 놓인다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:560px" role="img" aria-label="ABRACADABRA의 허프만 트리: A는 부호 0, C는 100, D는 101, B는 110, R은 111">
+<path d="M200 40L130 110" class="s-line"/><text x="156" y="75" text-anchor="middle" class="t-acc t-mono">0</text><path d="M200 40L480 110" class="s-line"/><text x="349" y="75" text-anchor="middle" class="t-acc t-mono">1</text><path d="M480 110L340 180" class="s-line"/><text x="401" y="145" text-anchor="middle" class="t-acc t-mono">0</text><path d="M340 180L270 250" class="s-line"/><text x="296" y="215" text-anchor="middle" class="t-acc t-mono">0</text><path d="M340 180L410 250" class="s-line"/><text x="384" y="215" text-anchor="middle" class="t-acc t-mono">1</text><path d="M480 110L620 180" class="s-line"/><text x="559" y="145" text-anchor="middle" class="t-acc t-mono">1</text><path d="M620 180L550 250" class="s-line"/><text x="576" y="215" text-anchor="middle" class="t-acc t-mono">0</text><path d="M620 180L690 250" class="s-line"/><text x="664" y="215" text-anchor="middle" class="t-acc t-mono">1</text><circle cx="200" cy="40" r="17" class="f-surface s-line"/><text x="200" y="45" text-anchor="middle" class="t-mono">11</text><circle cx="130" cy="110" r="17" class="f-acc-soft s-acc"/><text x="130" y="115" text-anchor="middle" class="t-mono">5</text><text x="130" y="148" text-anchor="middle" class="t" style="font-weight:700">A</text><text x="130" y="166" text-anchor="middle" class="t-mono t-dim">0</text><circle cx="480" cy="110" r="17" class="f-surface s-line"/><text x="480" y="115" text-anchor="middle" class="t-mono">6</text><circle cx="340" cy="180" r="17" class="f-surface s-line"/><text x="340" y="185" text-anchor="middle" class="t-mono">2</text><circle cx="270" cy="250" r="17" class="f-acc-soft s-acc"/><text x="270" y="255" text-anchor="middle" class="t-mono">1</text><text x="270" y="288" text-anchor="middle" class="t" style="font-weight:700">C</text><text x="270" y="306" text-anchor="middle" class="t-mono t-dim">100</text><circle cx="410" cy="250" r="17" class="f-acc-soft s-acc"/><text x="410" y="255" text-anchor="middle" class="t-mono">1</text><text x="410" y="288" text-anchor="middle" class="t" style="font-weight:700">D</text><text x="410" y="306" text-anchor="middle" class="t-mono t-dim">101</text><circle cx="620" cy="180" r="17" class="f-surface s-line"/><text x="620" y="185" text-anchor="middle" class="t-mono">4</text><circle cx="550" cy="250" r="17" class="f-acc-soft s-acc"/><text x="550" y="255" text-anchor="middle" class="t-mono">2</text><text x="550" y="288" text-anchor="middle" class="t" style="font-weight:700">B</text><text x="550" y="306" text-anchor="middle" class="t-mono t-dim">110</text><circle cx="690" cy="250" r="17" class="f-acc-soft s-acc"/><text x="690" y="255" text-anchor="middle" class="t-mono">2</text><text x="690" y="288" text-anchor="middle" class="t" style="font-weight:700">R</text><text x="690" y="306" text-anchor="middle" class="t-mono t-dim">111</text>
+      </svg></div>
+      <figcaption><b>그림 17-4.</b> ABRACADABRA(A 5, B 2, R 2, C 1, D 1)의 허프만 트리. 노드 안의 수는 무게(빈도), 잎 아래는 글자와 부호다. C와 D(1 + 1 = 2)를 먼저 합치고, 무게가 같은 2짜리 중 먼저 만든 B와 R을 합쳐 4, 이어서 2와 4를 합쳐 6, 마지막으로 A(5)와 합친다. 비트 수는 5 × 1 + (2 + 2 + 1 + 1) × 3 = 23이다.</figcaption>
+    </figure>
+    <p><b>왜 최적인가.</b> 두 단계로 보인다. ① 가장 드문 두 글자 x, y가 가장 깊은 곳에서 형제인 최적 트리가 있다. 어떤 최적 트리에서 가장 깊은 형제 잎 a, b를 x, y와 맞바꾸면, 더 잦은 글자가 얕아지고 더 드문 글자가 깊어지므로 비용이 늘지 않는다(교환 논증). ② x와 y를 무게 x.w + y.w인 글자 하나로 합친 문제의 트리를 생각하면, 원래 트리의 비용은 언제나 합친 문제의 비용에 x.w + y.w를 더한 값이다. 이 더하는 값은 트리 모양과 관계없이 고정이므로, 합친 문제의 최적 트리가 원래 문제의 최적 트리를 준다(최적 부분 구조). 합친 노드들의 무게를 모두 더하면 총 비트 수가 된다는 것도 이 관찰에서 나온다.</p>
+    <p>가장 가벼운 둘을 꺼내고 합친 것을 넣는 일은 <a href="heap.html">10장</a>의 최소 힙이 잘하는 일이다. 글자가 k종류면 꺼내기와 넣기를 O(k)번 하므로 O(k log k)에 끝난다.</p>
+<pre class="codebox"><span class="k">import</span> heapq
+<span class="k">from</span> collections <span class="k">import</span> Counter
+
+<span class="k">def</span> huffman(text):
+    heap = [(w, i, ch) <span class="k">for</span> i, (ch, w) <span class="k">in</span> enumerate(Counter(text).items())]
+    heapq.heapify(heap)                  <span class="c"># 무게가 같으면 먼저 만든 것(i가 작은 것)이 먼저</span>
+    <span class="k">if</span> len(heap) == <span class="n">1</span>:
+        <span class="k">return</span> {heap[<span class="n">0</span>][<span class="n">2</span>]: <span class="s">"0"</span>}
+    nxt = len(heap)
+    <span class="k">while</span> len(heap) &gt; <span class="n">1</span>:
+        w1, _, a = heapq.heappop(heap)
+        w2, _, b = heapq.heappop(heap)
+        heapq.heappush(heap, (w1 + w2, nxt, (a, b)))
+        nxt += <span class="n">1</span>
+    codes = {}
+    <span class="k">def</span> walk(node, code):
+        <span class="k">if</span> isinstance(node, tuple):
+            walk(node[<span class="n">0</span>], code + <span class="s">"0"</span>)
+            walk(node[<span class="n">1</span>], code + <span class="s">"1"</span>)
+        <span class="k">else</span>:
+            codes[node] = code
+    walk(heap[<span class="n">0</span>][<span class="n">2</span>], <span class="s">""</span>)
+    <span class="k">return</span> codes</pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">“간장 공장 공장장은 강 공장장이고 된장 공장 공장장은 장 공장장이다”는 띄어쓰기를 포함해 37글자, 10종류다. 고정 길이 부호(글자마다 4비트)로는 148비트가 든다. 허프만 부호로는 몇 비트가 될까?</p><p class="wi-hint">아래 시뮬레이터를 끝까지 돌려 보자.</p><div class="opts">
+      <button class="opt">약 140비트</button><button class="opt">약 120비트</button><button class="opt" data-correct>약 100비트</button><button class="opt">약 40비트</button>
+    </div><div class="quiz-exp">99비트다. ‘장’이 13번, 띄어쓰기가 9번, ‘공’이 6번 나와 이 셋이 2비트 부호를 받는다. 한 번씩 나오는 글자들은 5비트를 받지만 드물어서 손해가 작다. 고정 길이보다 약 33% 줄었다. 글자마다 적어도 1비트는 들므로 37비트보다 줄 수는 없다.</div></div>
+
+    <div class="sim" id="sim-huff">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>허프만 트리를 한 단계씩 합치기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-hf"></canvas></div>
+        <pre class="codebox trace" id="hf-code"><span class="ln">글자마다 빈도를 무게로 한 잎 → 최소 힙</span><span class="ln">while 힙에 둘 이상:</span><span class="ln">  x ← 꺼내기, y ← 꺼내기  # 가장 가벼운 둘</span><span class="ln">  z ← 새 노드(x, y), z.w = x.w + y.w</span><span class="ln">  z를 힙에 넣기</span><span class="ln">남은 하나가 부호 트리: 왼쪽 0, 오른쪽 1</span></pre>
+      </div>
+      <div class="vars" id="hf-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 꺼낸 둘 · 새 노드</span><span><i style="background:var(--c2)"></i>힙에 남은 덩어리</span><span><i style="background:var(--ok)"></i>완성된 트리</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예문</span><div class="seg" id="hf-set"><button data-value="gj" class="on">간장 공장</button><button data-value="abra">ABRACADABRA</button><button data-value="even">고른 빈도</button><button data-value="fib">피보나치 빈도</button></div></div>
+        <label class="ctrl"><span>글(120자까지)</span><input type="text" id="hf-text" value="간장 공장 공장장은 강 공장장이고 된장 공장 공장장은 장 공장장이다" maxlength="120"></label>
+        <div class="stepper" id="hf-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">글자 수 · 종류</span><span class="v" id="hf-o1">—</span></div>
+        <div class="stat"><span class="k">고정 길이</span><span class="v" id="hf-o2">—</span></div>
+        <div class="stat"><span class="k">허프만</span><span class="v" id="hf-o3">—</span></div>
+        <div class="stat"><span class="k">UTF-8</span><span class="v" id="hf-o4">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table id="hf-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 단계씩 넘기며 가장 가벼운 두 덩어리가 꺼내져 합쳐지는 것을 본다. 마지막 단계에서 잎 아래에 부호가 나타난다. ② ‘고른 빈도’(여덟 글자가 한 번씩)는 허프만도 고정 길이와 같은 24비트다. 빈도가 고르면 얻을 것이 없다. ③ ‘피보나치 빈도’(1, 1, 2, 3, 5, 8, 13)는 트리가 한쪽으로 길게 늘어진다. ④ 글을 직접 고쳐 보자. 띄어쓰기는 ␣로 표시한다. UTF-8은 한글 한 글자에 3바이트, 영문자·띄어쓰기에 1바이트를 쓴다. 허프만 비트 수에는 부호표를 저장하는 비용이 빠져 있다.</div>
+    </div>
+
+    <p>허프만 부호는 지금도 쓰인다. gzip·zip·PNG가 쓰는 DEFLATE 압축 형식(RFC 1951)은 반복되는 문자열을 앞선 위치에 대한 참조로 바꾼 뒤, 그 결과를 허프만 부호로 한 번 더 줄인다. 실제 압축에서는 부호표도 함께 저장해야 하므로, 짧은 글에서는 표를 저장하는 비용이 절약분보다 클 수 있다.</p>
+
+    <div class="sim" id="sim-hpick">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>허프만: 다음에 합칠 둘을 골라 보자</h3></div>
+      <div class="sim-view"><canvas id="cv-hp"></canvas></div>
+      <div class="hp-btns" id="hp-btns"></div>
+      <div class="practice-msg" id="hp-msg">덩어리 두 개를 차례로 누르자. 허프만이라면 어떤 둘을 합칠까?</div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="hp-hint">힌트</button><button class="btn" id="hp-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">남은 덩어리</span><span class="v" id="hp-o1">—</span></div>
+        <div class="stat"><span class="k">합친 무게의 합</span><span class="v" id="hp-o2">—</span></div>
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="hp-score">0 / 0</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 버튼에는 덩어리에 든 글자와 무게가 적혀 있다. 무게가 가장 작은 둘을 고르면 합쳐지고, 아니면 왜 틀렸는지 알려 준다. 무게가 같은 덩어리가 여럿이면 그중 아무거나 골라도 정답이다(트리 모양은 달라도 비트 수는 같다). 다 합치면 합친 무게의 합이 곧 총 비트 수이고, 허프만 알고리즘의 결과와 같은지 확인해 준다.</div>
+    </div>
+  </section>
+
+  <section id="when">
+    <h2>탐욕을 믿어도 될 때</h2>
+    <p>지금까지 본 문제를 정리하면, 탐욕이 맞는 문제와 틀리는 문제가 겉보기에는 거의 같다. 회의 <b>개수</b>를 최대로 하면 탐욕이 맞지만 회의마다 중요도가 있으면 틀린다. 동전이 원화면 맞지만 {1, 3, 4}면 틀린다. 물건을 자를 수 있으면 맞지만 자를 수 없으면 틀린다. 차이는 증명이 되느냐다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>문제</th><th>탐욕 규칙</th><th>최적?</th><th>근거 또는 대안</th></tr></thead>
+      <tbody>
+        <tr><td>회의실 배정(개수)</td><td>빨리 끝나는 것</td><td>예</td><td>교환 논증</td></tr>
+        <tr><td>회의실 배정(중요도 합)</td><td>중요한 것 먼저</td><td>아니요</td><td>동적 계획법(<a href="dp.html">18장</a>)</td></tr>
+        <tr><td>거스름돈</td><td>큰 동전부터</td><td>체계에 따라</td><td>c<sub>n</sub> + c<sub>n−1</sub> 아래를 확인, 아니면 DP</td></tr>
+        <tr><td>분할 가능 배낭</td><td>가치 밀도 순</td><td>예</td><td>교환 논증</td></tr>
+        <tr><td>0/1 배낭</td><td>가치 밀도 순</td><td>아니요</td><td>동적 계획법(<a href="dp.html">18장</a>)</td></tr>
+        <tr><td>최대 지연</td><td>마감 순</td><td>예</td><td>이웃 역순 맞바꾸기</td></tr>
+        <tr><td>접두사 부호</td><td>가벼운 둘 합치기</td><td>예</td><td>교환 + 최적 부분 구조</td></tr>
+        <tr><td>최소 신장 트리</td><td>가벼운 간선부터</td><td>예</td><td>컷 성질(<a href="mst.html">15장</a>)</td></tr>
+      </tbody>
+    </table></div>
+    <p>새 문제에 탐욕 규칙이 떠올랐다면 증명부터 하려 들기보다 먼저 깨 보는 편이 빠르다. 반례는 대개 작다. 회의실의 반례는 3~4개, 거스름돈의 반례는 동전 세 종류로 충분했다. 반례가 잘 안 나온다면 그때 교환 논증을 시도한다. “최적해의 첫 원소를 탐욕의 첫 원소로 바꿔도 손해가 없는가?”라는 질문에 답하다 보면, 증명이 되거나 반례의 모양이 보인다.</p>
+    <ol class="steps-box">
+      <li><b>정확한 브루트 포스를 먼저 짠다.</b> n이 10 안팎이면 모든 부분집합이나 순서를 다 보는 느린 풀이가 금방 돈다. 이것이 정답 판정기다.</li>
+      <li><b>작은 무작위 입력 수천 개로 탐욕과 비교한다.</b> 값의 범위를 좁게 잡아 동점과 겹침이 자주 생기게 한다. 반례가 나오면 가장 작은 것으로 줄여 원인을 본다.</li>
+      <li><b>일부러 극단적인 입력을 만든다.</b> 아주 긴 것 하나와 짧은 것 여럿, 아주 무거운 것 하나, 모두 같은 값. 그림 17-2의 반례들이 이런 모양이다.</li>
+      <li><b>반례가 없으면 교환 논증을 쓴다.</b> 최적해와 탐욕해가 처음 갈리는 곳에서 최적해를 탐욕 쪽으로 바꿔도 손해가 없음을 보인다.</li>
+      <li><b>증명이 안 되면 탐욕을 근사나 휴리스틱으로만 쓴다.</b> 정확한 답이 필요하면 동적 계획법(<a href="dp.html">18장</a>)이나 백트래킹(<a href="backtrack.html">20장</a>)으로 간다.</li>
+    </ol>
+    <p>무작위 시험에도 한계가 있다는 것은 회의실의 셋째 규칙에서 보았다. 8개짜리 입력 2,000개에서는 반례가 하나도 없었다. 시험은 탐욕을 <b>버리는</b> 데는 강력하지만 <b>믿게</b> 해 주지는 못한다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>탐욕 알고리즘은 단계마다 지금 가장 좋아 보이는 선택을 하고 되돌리지 않는다. 최적이려면 탐욕 선택 속성과 최적 부분 구조가 함께 성립해야 한다.</li>
+    <li>회의실 배정에서 빨리 시작·짧은 것·충돌 적은 것 규칙은 모두 반례가 있고, 빨리 끝나는 회의를 고르는 규칙만 최적이다. 정렬 때문에 O(n log n)이다.</li>
+    <li>교환 논증은 아무 최적해를 하나씩 탐욕의 선택으로 바꿔도 손해가 없음을 보여 탐욕이 최적임을 증명한다.</li>
+    <li>거스름돈의 탐욕은 원화처럼 표준인 동전 체계에서만 최적이다. {1, 3, 4}의 6원은 탐욕 3개, 최적 2개다. 1원이 있으면 가장 작은 반례는 가장 큰 두 동전의 합보다 작다.</li>
+    <li>분할 가능 배낭은 가치 밀도 순 탐욕이 최적이지만(교과서 예 240), 0/1 배낭에서 같은 탐욕은 160으로 최적 220에 못 미친다.</li>
+    <li>최대 지연을 줄이려면 약속 시각이 이른 것부터 처리한다(EDF). 이웃한 역순쌍을 맞바꿔도 최대 지연이 늘지 않기 때문이다.</li>
+    <li>허프만 부호는 가장 가벼운 두 덩어리를 합치기를 되풀이해 최적의 접두사 부호를 만든다. ABRACADABRA는 고정 길이 33비트에서 23비트로 준다.</li>
+    <li>무작위 시험은 탐욕을 버리는 데 쓰고, 믿으려면 증명한다. 시험 2,000번을 통과한 규칙에도 반례가 있었다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>회의 11개 [1, 4), [3, 5), [0, 6), [5, 7), [3, 9), [5, 9), [6, 10), [8, 11), [8, 12), [2, 14), [12, 16)가 있다. 끝나는 시각 순 탐욕은 몇 개를 고를까?</p><div class="opts">
+      <button class="opt">3개</button><button class="opt" data-correct>4개</button><button class="opt">5개</button><button class="opt">6개</button>
+    </div><div class="quiz-exp">끝나는 순으로 보면 [1, 4)를 넣고, 4 이후에 시작하는 것 중 가장 먼저 끝나는 [5, 7), 7 이후의 [8, 11), 11 이후의 [12, 16)을 넣어 4개다. 5개 이상은 불가능하다는 것이 교환 논증이 보장하는 바다.</div></div>
+    <div class="quiz-q"><p>동전 체계가 {1, 6, 10}이다. 큰 동전부터 고르는 탐욕이 처음으로 최소 개수보다 많은 동전을 쓰는 금액은?</p><div class="opts">
+      <button class="opt">7원</button><button class="opt">11원</button><button class="opt" data-correct>12원</button><button class="opt">16원</button>
+    </div><div class="quiz-exp">12원을 탐욕은 10 + 1 + 1로 3개에 만들지만 6 + 6이면 2개다. 7원(6 + 1)과 11원(10 + 1)은 둘 다 2개로 최적이고, 16원(10 + 6)도 2개로 최적이다. 12는 가장 큰 두 동전의 합 16보다 작다.</div></div>
+    <div class="quiz-q"><p>가방 용량이 8이고 물건이 A(무게 6, 가치 30), B(무게 3, 가치 24), C(무게 4, 가치 20)이다. 물건을 잘라 담을 수 있을 때 얻는 최대 가치는?</p><div class="opts">
+      <button class="opt">30</button><button class="opt">44</button><button class="opt">54</button><button class="opt" data-correct>49</button>
+    </div><div class="quiz-exp">밀도는 B 8, A 5, C 5다. B를 통째로 담고(24) 남은 5를 밀도 5짜리로 채우면 25가 더해져 49다. 44는 자를 수 없을 때의 최적(B + C)이고, 54는 용량을 넘겨 B와 A를 다 담은 값이다.</div></div>
+    <div class="quiz-q"><p>주문 세 개 A(조리 2분, 약속 3분), B(4분, 5분), C(1분, 4분)를 마감 순으로 처리할 때 최대 지연은?</p><div class="opts">
+      <button class="opt">0분</button><button class="opt">1분</button><button class="opt" data-correct>2분</button><button class="opt">3분</button>
+    </div><div class="quiz-exp">마감 순은 A(3), C(4), B(5)다. 끝나는 시각은 2, 3, 7분이고 지연은 0, 0, 2분이다. 총 조리 시간이 7분인데 가장 늦은 약속이 5분이므로 어떤 순서로도 마지막 주문은 2분 이상 늦는다.</div></div>
+    <div class="quiz-q"><p>글자 빈도가 a 4, b 2, c 1, d 1이다. 허프만 부호로 이 8글자를 부호화하면 모두 몇 비트일까?</p><div class="opts">
+      <button class="opt">12비트</button><button class="opt" data-correct>14비트</button><button class="opt">16비트</button><button class="opt">18비트</button>
+    </div><div class="quiz-exp">c와 d를 합쳐 2, 그것과 b(2)를 합쳐 4, 마지막으로 a(4)와 합친다. 부호 길이는 a 1, b 2, c 3, d 3이고 4 + 4 + 3 + 3 = 14비트다. 합친 무게의 합 2 + 4 + 8 = 14로도 같다. 16비트는 고정 길이(2비트 × 8)다.</div></div>
+    <div class="quiz-q"><p>다음 중 접두사 부호인 것은?</p><div class="opts">
+      <button class="opt" data-correct>{0, 10, 110, 111}</button><button class="opt">{0, 01, 11}</button><button class="opt">{1, 10, 100}</button><button class="opt">{00, 01, 0}</button>
+    </div><div class="quiz-exp">첫째 집합은 어떤 부호도 다른 부호의 앞부분이 아니다. 둘째는 0이 01의 접두사, 셋째는 1이 10의 접두사, 넷째는 0이 00과 01의 접두사라서 비트열을 읽다가 어디서 끊을지 모호해진다.</div></div>
+    <div class="quiz-q"><p>동료가 회의실 배정을 다음과 같이 짰다. <code>for s, f in sorted(meetings): if s &gt;= end: chosen.append((s, f)); end = f</code> 무엇이 문제일까?</p><div class="opts">
+      <button class="opt">s &gt;= end 대신 s &gt; end여야 한다</button><button class="opt">end의 처음 값이 0이어야 한다</button><button class="opt" data-correct>튜플을 그대로 정렬하면 시작 시각 순이 되어 ‘빨리 시작’ 규칙이 된다</button><button class="opt">문제없다</button>
+    </div><div class="quiz-exp">튜플은 첫 원소(시작 시각)로 정렬되므로 이 코드는 빨리 시작하는 회의부터 넣는다. 긴 회의 하나가 짧은 회의 여럿을 막는 반례에서 틀린다. key=lambda m: m[1]로 끝나는 시각 순 정렬을 해야 한다. 반열린 구간이므로 s &gt;= end가 맞다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const LET = (i) => String.fromCharCode(65 + (i % 26));
+  const vis = (ch) => (ch === " " ? "␣" : ch);
+  function intervalRule(iv, rule) {
+    const left = iv.map((x, i) => i), chosen = [];
+    const ov = (a, b) => iv[a].s < iv[b].f && iv[b].s < iv[a].f;
+    while (left.length) {
+      let best = -1, key = null;
+      left.forEach((i) => {
+        const x = iv[i];
+        const k = rule === "start" ? [x.s, x.f] : rule === "short" ? [x.f - x.s, x.s] : rule === "conflict" ? [left.filter((j) => j !== i && ov(i, j)).length, x.s] : [x.f, x.s];
+        if (best < 0 || k[0] < key[0] || (k[0] === key[0] && (k[1] < key[1] || (k[1] === key[1] && i < best)))) { best = i; key = k; }
+      });
+      chosen.push(best);
+      for (let t = left.length - 1; t >= 0; t--) if (left[t] === best || ov(left[t], best)) left.splice(t, 1);
+    }
+    return chosen.sort((a, b) => iv[a].s - iv[b].s);
+  }
+  function maxCompatible(iv) {
+    const ord = iv.map((x, i) => i).sort((a, b) => iv[a].f - iv[b].f || iv[a].s - iv[b].s), n = ord.length, dp = new Array(n + 1).fill(0), p = [];
+    for (let k = 0; k < n; k++) { let lo = 0, hi = k; while (lo < hi) { const m = (lo + hi) >> 1; if (iv[ord[m]].f <= iv[ord[k]].s) lo = m + 1; else hi = m; } p.push(lo); dp[k + 1] = Math.max(dp[k], 1 + dp[lo]); }
+    const chosen = []; for (let k = n; k > 0;) { if (dp[k] === dp[k - 1]) k--; else { chosen.push(ord[k - 1]); k = p[k - 1]; } }
+    return { count: dp[n], chosen: chosen.reverse() };
+  }
+  function randIntervals(n, seed, T = 24, L = 6) {
+    const r = AL.rng(seed);
+    return AL.range(n, () => { const len = 1 + r.int(L), s = r.int(T + 1 - len); return { s, f: s + len }; });
+  }
+  function greedyCoins(coins, x) {
+    const used = []; let rest = x;
+    coins.slice().sort((a, b) => b - a).forEach((c) => { while (rest >= c) { used.push(c); rest -= c; } });
+    return rest === 0 ? used : null;
+  }
+  function coinCompare(coins, upTo) {
+    const dp = AL.coinChange(coins, upTo).table, rows = [];
+    for (let x = 1; x <= upTo; x++) { const g = greedyCoins(coins, x); rows.push({ x, greedy: g ? g.length : Infinity, best: dp[x] }); }
+    const bad = rows.filter((r) => r.greedy > r.best);
+    return { rows, bad: bad.map((r) => r.x), first: bad.length ? bad[0].x : null };
+  }
+  function parseCoins(str) {
+    const out = [];
+    String(str).split(/[^0-9]+/).forEach((t) => { const v = parseInt(t, 10); if (v >= 1 && v <= 500 && !out.includes(v) && out.length < 6) out.push(v); });
+    return out.sort((a, b) => a - b);
+  }
+  function fracKnap(items, W) {
+    const ord = items.map((it, i) => i).sort((a, b) => items[b].v / items[b].w - items[a].v / items[a].w || a - b), take = items.map(() => 0);
+    let cap = W, value = 0;
+    ord.forEach((i) => { if (cap <= 0) return; const t = Math.min(items[i].w, cap); take[i] = t / items[i].w; value += (items[i].v * t) / items[i].w; cap -= t; });
+    return { value, take, order: ord };
+  }
+  function greedyKnap01(items, W) {
+    const ord = items.map((it, i) => i).sort((a, b) => items[b].v / items[b].w - items[a].v / items[a].w || a - b), chosen = [];
+    let cap = W, value = 0;
+    ord.forEach((i) => { if (items[i].w <= cap) { chosen.push(i); cap -= items[i].w; value += items[i].v; } });
+    return { value, chosen: chosen.sort((a, b) => a - b) };
+  }
+  function lateness(jobs, order) {
+    let t = 0; const rows = order.map((i) => { const s = t; t += jobs[i].t; return { i, s, f: t, late: Math.max(0, t - jobs[i].d) }; });
+    return { rows, max: rows.reduce((m, r) => Math.max(m, r.late), 0), sum: rows.reduce((m, r) => m + r.late, 0) };
+  }
+  function jobOrder(jobs, rule) {
+    const key = rule === "edf" ? (j) => j.d : rule === "spt" ? (j) => j.t : (j) => j.d - j.t;
+    return jobs.map((j, i) => i).sort((a, b) => key(jobs[a]) - key(jobs[b]) || a - b);
+  }
+  function charFreq(text) {
+    const f = {};
+    for (const ch of String(text)) f[ch] = (f[ch] || 0) + 1;
+    return f;
+  }
+  function huffSteps(freqs) {
+    let id = 0; const q = Object.keys(freqs).map((ch) => ({ w: freqs[ch], ch, id: id++ })), leaves = q.slice(), steps = [];
+    const cmp = (x, y) => x.w - y.w || x.id - y.id;
+    while (q.length > 1) {
+      q.sort(cmp);
+      const l = q.shift(), r = q.shift(), nd = { w: l.w + r.w, l, r, id: id++ };
+      q.push(nd); steps.push({ l, r, node: nd, forest: q.slice().sort(cmp) });
+    }
+    return { leaves, steps };
+  }
+  function huffCodes(root) {
+    const codes = {};
+    if (!root) return codes;
+    if (root.ch != null) { codes[root.ch] = "0"; return codes; }
+    const walk = (nd, s) => { if (nd.ch != null) { codes[nd.ch] = s; return; } walk(nd.l, s + "0"); walk(nd.r, s + "1"); };
+    walk(root, "");
+    return codes;
+  }
+  function fixedBits(k, n) {
+    return n * Math.max(1, Math.ceil(Math.log2(Math.max(1, k)) - 1e-9));
+  }
+  function packRows(iv) {
+    const ord = iv.map((x, i) => i).sort((a, b) => iv[a].s - iv[b].s || iv[a].f - iv[b].f || a - b), ends = [], row = new Array(iv.length).fill(0);
+    ord.forEach((i) => { let r = ends.findIndex((e) => e <= iv[i].s); if (r < 0) { r = ends.length; ends.push(0); } ends[r] = iv[i].f; row[i] = r; });
+    return { row, rows: Math.max(1, ends.length) };
+  }
+  function latestStart(iv) {
+    const ord = iv.map((x, i) => i).sort((a, b) => iv[b].s - iv[a].s || iv[b].f - iv[a].f || a - b), out = [];
+    let lim = Infinity;
+    ord.forEach((i) => { if (iv[i].f <= lim) { out.push(i); lim = iv[i].s; } });
+    return out.reverse();
+  }
+  function exchangeTrace(iv) {
+    const G = intervalRule(iv, "finish"), O = latestStart(iv), ev = [{ type: "init", k: 0, O: O.slice() }];
+    G.forEach((g, k) => {
+      const o = O[k], same = g === o;
+      ev.push({ type: same ? "same" : "cmp", k, g, o, O: O.slice() });
+      if (!same) { O[k] = g; ev.push({ type: "swap", k, g, o, O: O.slice() }); }
+    });
+    ev.push({ type: "end", k: G.length, O: O.slice() });
+    return { G, O0: latestStart(iv), ev, swaps: ev.filter((e) => e.type === "swap").length };
+  }
+  function exchangeInstance(seed) {
+    for (let s = seed; ; s++) { const iv = randIntervals(9, s, 20, 5), t = exchangeTrace(iv); if (t.swaps >= 2) return { iv, seed: s, t }; }
+  }
+  function judgePick(iv, sel) {
+    const ov = (a, b) => iv[a].s < iv[b].f && iv[b].s < iv[a].f;
+    for (let a = 0; a < sel.length; a++) for (let b = a + 1; b < sel.length; b++) if (ov(sel[a], sel[b])) return { valid: false, conflict: [sel[a], sel[b]], count: sel.length, best: maxCompatible(iv).count };
+    const best = maxCompatible(iv).count;
+    return { valid: true, conflict: null, count: sel.length, best, ok: sel.length === best };
+  }
+  function huffJudge(roots, a, b) {
+    if (a === b || !roots[a] || !roots[b]) return false;
+    const ws = roots.map((r) => r.w).sort((x, y) => x - y), pick = [roots[a].w, roots[b].w].sort((x, y) => x - y);
+    return pick[0] === ws[0] && pick[1] === ws[1];
+  }
+  function invByDeadline(jobs, order) {
+    let n = 0;
+    for (let p = 0; p < order.length; p++) for (let q = p + 1; q < order.length; q++) if (jobs[order[p]].d > jobs[order[q]].d) n++;
+    return n;
+  }
+  function fixOneInversion(jobs, order) {
+    const o = order.slice();
+    for (let p = 0; p + 1 < o.length; p++) if (jobs[o[p]].d > jobs[o[p + 1]].d) { const t = o[p]; o[p] = o[p + 1]; o[p + 1] = t; return { order: o, at: p }; }
+    return { order: o, at: -1 };
+  }
+
+  /* 공통: 시각 축 눈금 */
+  const timeAxis = (ctx, X, T, y0, y1, small, fmt) => {
+    const P = ST.palette(), step = T > 24 ? (small ? 10 : 5) : T > 12 ? (small ? 4 : 2) : (small ? 2 : 1);
+    ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+    for (let t = 0; t <= T + 1e-9; t += step) { ctx.beginPath(); ctx.moveTo(X(t), y0); ctx.lineTo(X(t), y1); ctx.stroke(); ST.text(ctx, fmt ? fmt(t) : String(t), X(t), y1 + 10, { align: "center", size: 10.5, color: P.dim, mono: true }); }
+  };
+
+  /* 회의실: 네 규칙 */
+  {
+    const RULES = ["start", "short", "conflict", "finish"], NAME = { start: "빨리 시작", short: "짧은 것", conflict: "충돌 적은 것", finish: "빨리 끝나는 것" };
+    const PRE = { start: [[0, 10], [1, 3], [4, 6], [7, 9]], short: [[0, 4], [5, 9], [3, 6]], conflict: [[0, 4], [5, 9], [10, 14], [15, 19], [3, 6], [3, 6], [3, 6], [8, 11], [13, 16], [13, 16], [13, 16]] };
+    let iv = [], seed = 1, view = null, geo = [], Tcur = 12;
+    const opt = { height: 160 };
+    const info = () => {
+      const r = rule(), pick = intervalRule(iv, r), best = maxCompatible(iv).count;
+      ST.stat("ru-o1", `${pick.length}<small>개</small>`);
+      ST.stat("ru-o2", `${best}<small>개</small>`);
+      $("ru-vars").innerHTML = RULES.map((k) => { const n = intervalRule(iv, k).length; return `${NAME[k]} <b>${n}</b>${n < best ? " ✗" : " ✓"}`; }).join(" · ") + ` · 회의 <b>${iv.length}</b>개`;
+    };
+    const refit = () => {
+      const h = 64 + packRows(iv).rows * 30, grow = h !== opt.height;
+      opt.height = h;
+      if (view) { if (grow) view.resize(); else view.redraw(); }
+      info();
+    };
+    const load = (v) => { iv = v === "rand" ? randIntervals(8, seed) : PRE[v].map(([s, f]) => ({ s, f })); refit(); };
+    const rule = ST.seg("ru-rule", () => { refit(); ST.stat("ru-o3", "—"); });
+    const set = ST.seg("ru-set", load);
+    load(set());
+    view = ST.canvas("#cv-ru", (ctx, w, h) => {
+      const P = ST.palette(), T = (Tcur = Math.max(12, ...iv.map((x) => x.f))), x0 = 16, x1 = w - 14, X = (t) => x0 + ((x1 - x0) * t) / T;
+      const pk = packRows(iv), r = rule(), pick = intervalRule(iv, r), best = maxCompatible(iv).chosen, col = P["c" + (RULES.indexOf(r) + 1)];
+      timeAxis(ctx, X, T, 8, h - 26, w < 480);
+      geo = iv.map((x, i) => {
+        const y = 12 + pk.row[i] * 30, a = X(x.s), b = X(x.f) - 2, on = pick.includes(i);
+        ST.rrect(ctx, a, y, Math.max(3, b - a), 22, 5); ctx.fillStyle = on ? col : P.surface; ctx.fill();
+        if (best.includes(i)) { ctx.strokeStyle = P.ok; ctx.lineWidth = 3; ctx.stroke(); } else { ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke(); }
+        if (b - a > 14) ST.text(ctx, LET(i), (a + b) / 2, y + 11, { align: "center", size: 11.5, bold: true, color: on ? P.onAccent : P.text });
+        return { a, b, y };
+      });
+      ST.text(ctx, "시각", x1, h - 6, { align: "right", size: 10.5, color: P.dim });
+    }, opt);
+    const tAt = (x) => ((x - 16) * Tcur) / Math.max(1, view.w - 30);
+    ST.drag("#cv-ru", {
+      hit: (x, y) => { const i = geo.findIndex((g) => x >= g.a - 3 && x <= g.b + 3 && y >= g.y && y <= g.y + 22); return i < 0 ? null : { i, off: tAt(x) - iv[i].s, T: Tcur }; },
+      move: (g, x) => { const len = iv[g.i].f - iv[g.i].s, s = ST.clamp(Math.round(tAt(x) - g.off), 0, g.T - len); if (s !== iv[g.i].s) { iv[g.i] = { s, f: s + len }; refit(); ST.stat("ru-o3", "직접 바꿈"); } },
+    });
+    $("ru-new").onclick = () => { seed++; set.set("rand"); ST.stat("ru-o3", "—"); };
+    $("ru-find").onclick = () => {
+      const r = rule();
+      if (r === "finish") { ST.stat("ru-o3", "반례 없음(증명은 다음 절)"); return; }
+      const big = r === "conflict", t0 = performance.now();
+      let s = seed;
+      for (let k = 1; k <= 40000 && performance.now() - t0 < 600; k++) {
+        s++;
+        const cand = big ? randIntervals(16, s, 30, 6) : randIntervals(8, s);
+        if (intervalRule(cand, r).length < maxCompatible(cand).count) { seed = s; iv = cand; set.set("rand", false); refit(); ST.stat("ru-o3", `시드 ${s}<small> (${ST.num(k)}번째 시도)</small>`); return; }
+      }
+      seed = s; ST.stat("ru-o3", "이번에는 못 찾음");
+    };
+  }
+
+  /* 직접 해보기: 회의 고르기 */
+  {
+    let seed = 1, iv = [], ord = [], sel = [], hint = -1, flash = -1, good = 0, tries = 0, view = null;
+    const msg = (t, cls) => { const el = $("pk-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const name = (i) => `${LET(i)}(${9 + iv[i].s}–${9 + iv[i].f}시)`;
+    const ov = (a, b) => iv[a].s < iv[b].f && iv[b].s < iv[a].f;
+    const score = () => { ST.stat("pk-score", `${good} / ${tries}`); ST.stat("pk-o1", `${sel.length}<small>개</small>`); };
+    const fresh = () => {
+      iv = randIntervals(10, seed, 12, 4);
+      ord = iv.map((x, i) => i).sort((a, b) => iv[a].s - iv[b].s || iv[a].f - iv[b].f || a - b);
+      sel = []; hint = -1; flash = -1; score(); msg("회의 막대를 눌러 넣고 빼자. 겹치는 회의는 함께 넣을 수 없다.");
+      if (view) view.redraw();
+    };
+    fresh();
+    const layout = (w) => ({ x0: w < 480 ? 46 : 60, x1: w - 14, top: 10, rh: 26 });
+    view = ST.canvas("#cv-pk", (ctx, w, h) => {
+      const P = ST.palette(), L = layout(w), X = (t) => L.x0 + ((L.x1 - L.x0) * t) / 12;
+      timeAxis(ctx, X, 12, 6, L.top + ord.length * L.rh, w < 480, (t) => 9 + t + (w < 480 ? "" : "시"));
+      ord.forEach((i, r) => {
+        const y = L.top + r * L.rh, a = X(iv[i].s), b = X(iv[i].f) - 2, on = sel.includes(i);
+        ST.text(ctx, LET(i), 10, y + 10, { size: 12, bold: true });
+        ST.rrect(ctx, a, y, b - a, 20, 5); ctx.fillStyle = i === flash ? P.bad : on ? P.accent : P.surface; ctx.fill();
+        ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke();
+        if (i === hint) { ctx.setLineDash([4, 3]); ctx.strokeStyle = P.ok; ctx.lineWidth = 2.5; ST.rrect(ctx, a - 3, y - 3, b - a + 6, 26, 6); ctx.stroke(); ctx.setLineDash([]); }
+        if (b - a > 40) ST.text(ctx, `${9 + iv[i].s}–${9 + iv[i].f}`, (a + b) / 2, y + 10, { align: "center", size: 11, mono: true, color: on || i === flash ? P.onAccent : P.dim });
+      });
+    }, { height: 10 + 10 * 26 + 30 });
+    $("cv-pk").addEventListener("pointerdown", (e) => {
+      const rc = e.currentTarget.getBoundingClientRect(), L = layout(rc.width), r = Math.floor((e.clientY - rc.top - L.top) / L.rh);
+      if (r < 0 || r >= ord.length) return;
+      const i = ord[r]; flash = -1;
+      if (sel.includes(i)) { sel = sel.filter((j) => j !== i); msg(`${name(i)}를 뺐다.`); }
+      else {
+        const c = sel.find((j) => ov(i, j));
+        if (c != null) { flash = i; msg(`${name(i)}는 이미 넣은 ${name(c)}와 겹친다.`, "bad"); setTimeout(() => { flash = -1; view.redraw(); }, 600); }
+        else { sel.push(i); msg(`${name(i)}를 넣었다.`); }
+      }
+      if (hint === i) hint = -1;
+      score(); view.redraw();
+    });
+    $("pk-check").onclick = () => {
+      const j = judgePick(iv, sel); tries++;
+      if (j.ok) { good++; msg(`정답이다. ${j.count}개가 최대다. 끝나는 시각 순 탐욕도 같은 개수를 고른다.`, "ok"); }
+      else msg(`넣은 회의는 ${j.count}개이고 최대는 ${j.best}개다. 일찍 끝나는 회의로 바꾸면 자리가 더 생긴다.`, "bad");
+      score();
+    };
+    $("pk-hint").onclick = () => {
+      const G = intervalRule(iv, "finish"), next = G.find((g) => !sel.includes(g));
+      if (next == null) { msg("탐욕의 답을 모두 넣었다. 이미 최대다.", "ok"); return; }
+      hint = next;
+      const c = sel.filter((j) => ov(next, j));
+      if (c.length) msg(`다음은 ${name(next)}다. 넣으려면 겹치는 ${c.map(name).join(", ")}를 빼야 한다. ${name(next)}가 더 일찍 끝나므로 빼도 손해가 없다.`);
+      else msg(`다음은 ${name(next)}다. 앞서 넣은 회의 뒤에 시작하는 회의 중 가장 일찍 끝난다.`);
+      view.redraw();
+    };
+    $("pk-clear").onclick = () => { sel = []; hint = -1; score(); msg("모두 뺐다."); view.redraw(); };
+    $("pk-new").onclick = () => { seed++; fresh(); };
+  }
+
+  /* 교환 논증 단계 재생 */
+  {
+    let inst = exchangeInstance(1), view = null, sp = null;
+    const opt = { height: 260 };
+    const LN = { init: 0, same: 2, cmp: 3, swap: 4, end: 5 };
+    const fmt = (i) => (i == null ? "—" : `${LET(i)}[${inst.iv[i].s}, ${inst.iv[i].f})`);
+    const draw = () => view && view.redraw();
+    const setH = () => { const h = 30 + packRows(inst.iv).rows * 14 + 130; if (view && h !== opt.height) { opt.height = h; view.resize(); } };
+    view = ST.canvas("#cv-ex", (ctx, w, h) => {
+      if (!sp) return;
+      const P = ST.palette(), iv = inst.iv, T = 20, x0 = w < 480 ? 34 : 44, x1 = w - 10, X = (t) => x0 + ((x1 - x0) * t) / T, e = inst.t.ev[sp.k()], pk = packRows(iv);
+      const yG = 14 + pk.rows * 14 + 20, yO = yG + 46;
+      timeAxis(ctx, X, T, 6, yO + 34, w < 480);
+      iv.forEach((x, i) => { ctx.fillStyle = P.faint; ctx.globalAlpha = 0.35; ctx.fillRect(X(x.s), 10 + pk.row[i] * 14, X(x.f) - X(x.s) - 1.5, 10); ctx.globalAlpha = 1; });
+      ST.text(ctx, "G", 8, yG + 12, { size: 12, bold: true }); ST.text(ctx, "O", 8, yO + 12, { size: 12, bold: true });
+      const bar = (i, y, fill, k) => { const a = X(iv[i].s), b = X(iv[i].f) - 2; ST.rrect(ctx, a, y, b - a, 24, 5); ctx.fillStyle = fill; ctx.fill(); if (k === e.k && e.type !== "init" && e.type !== "end") { ctx.strokeStyle = P.accent; ctx.lineWidth = 3; ctx.stroke(); } if (b - a > 12) ST.text(ctx, LET(i), (a + b) / 2, y + 12, { align: "center", size: 11.5, bold: true, color: P.onAccent }); };
+      inst.t.G.forEach((g, k) => bar(g, yG, P.c1, k));
+      e.O.forEach((o, k) => bar(o, yO, inst.t.G[k] === o ? P.ok : P.c2, k));
+      if (e.type === "cmp" || e.type === "swap") {
+        ctx.setLineDash([5, 4]); ctx.lineWidth = 1.6;
+        ctx.strokeStyle = P.accent; ctx.beginPath(); ctx.moveTo(X(iv[e.g].f), yG - 6); ctx.lineTo(X(iv[e.g].f), yO + 30); ctx.stroke();
+        ctx.strokeStyle = P.dim; ctx.beginPath(); ctx.moveTo(X(iv[e.o].f), yG - 6); ctx.lineTo(X(iv[e.o].f), yO + 30); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }, opt);
+    const step = (k) => {
+      const e = inst.t.ev[k];
+      document.querySelectorAll("#ex-code .ln").forEach((el, i) => el.classList.toggle("on", i === LN[e.type]));
+      const kk = e.type === "init" ? "—" : e.type === "end" ? "끝" : e.k + 1;
+      const sw = inst.t.ev.slice(0, k + 1).filter((x) => x.type === "swap").length;
+      $("ex-vars").innerHTML = `k = <b>${kk}</b> · gₖ = <b>${fmt(e.g)}</b> · oₖ = <b>${fmt(e.o)}</b>` + (e.g != null ? ` · f(gₖ) ≤ f(oₖ): <b>${inst.iv[e.g].f} ≤ ${inst.iv[e.o].f}</b>` : "") + ` · 바꾼 횟수 <b>${sw}</b>`;
+      ST.stat("ex-o3", `${sw}<small>번</small>`);
+      draw();
+    };
+    sp = ST.stepper("ex-step", { total: () => inst.t.ev.length - 1, onStep: step, speed: 1.5 });
+    const head = () => { ST.stat("ex-o1", `${inst.iv.length}<small>개</small>`); ST.stat("ex-o2", `${inst.t.G.length} = ${inst.t.O0.length}`); };
+    head(); setH(); draw();
+    $("ex-new").onclick = () => { inst = exchangeInstance(inst.seed + 1); head(); setH(); sp.reset(); };
+  }
+
+  /* 거스름돈 */
+  {
+    let coins = [1, 3, 4], cmp = null, view = null, maxX = 60;
+    const calc = () => {
+      const n = coins.length;
+      maxX = n ? ST.clamp(Math.ceil((n >= 2 ? 2 * (coins[n - 1] + coins[n - 2]) : 4 * coins[0]) / 10) * 10, 30, 1000) : 30;
+      cmp = n ? coinCompare(coins, maxX) : null;
+      const el = $("co-x"); el.max = String(maxX);
+      if (+el.value > maxX) el.value = String(maxX);
+      x.set(+el.value);
+    };
+    const show = () => {
+      if (!cmp) { ["co-o1", "co-o2", "co-o3", "co-o4"].forEach((id) => ST.stat(id, "—")); if (view) view.redraw(); return; }
+      const v = x(), row = cmp.rows[v - 1], one = coins[0] === 1;
+      ST.stat("co-o1", isFinite(row.greedy) ? `${row.greedy}<small>개</small>` : "못 만듦");
+      ST.stat("co-o2", isFinite(row.best) ? `${row.best}<small>개</small>` : "만들 수 없음");
+      ST.stat("co-o3", cmp.first ? `${ST.num(cmp.first)}<small>원</small>` : "없음");
+      ST.stat("co-o4", `${cmp.bad.length}<small>개 / ${ST.num(maxX)}원까지</small>` + (one && coins.length >= 2 ? `<small> · 확인 상한 ${coins[coins.length - 1] + coins[coins.length - 2]}</small>` : ""));
+      if (view) view.redraw();
+    };
+    const x = ST.range("co-x", (v) => v + "원", show);
+    const setCoins = (c) => { coins = c; calc(); };
+    ST.seg("co-set", (v) => { $("co-in").value = v.split(",").join(", "); setCoins(parseCoins(v)); });
+    $("co-in").addEventListener("input", () => setCoins(parseCoins($("co-in").value)));
+    calc();
+    view = ST.canvas("#cv-co", (ctx, w, h) => {
+      const P = ST.palette();
+      if (!cmp) { ST.text(ctx, "동전을 하나 이상 입력하자(1~500).", w / 2, h / 2, { align: "center", color: P.dim }); return; }
+      const H1 = h - 150, fin = cmp.rows.flatMap((r) => [r.greedy, r.best]).filter(isFinite), top = Math.max(3, (fin.length ? Math.max(...fin) : 1) + 1), v = x();
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 76, h: H1 }, { x: [1, maxX], y: [0, top], xLabel: "금액(원)", yLabel: "동전 수", series: [{ data: cmp.rows.map((r) => [r.x, r.greedy]), color: P.c1, width: 2.2 }, { data: cmp.rows.map((r) => [r.x, r.best]), color: P.c2, width: 2.2, dash: [5, 3] }], vlines: [{ x: v, color: P.accent }] });
+      ctx.fillStyle = P.bad; cmp.bad.forEach((b) => ctx.fillRect(ch.X(b) - 1, 14 + H1 - 6, 2.5, 6));
+      const row = cmp.rows[v - 1], best = AL.coinChange(coins, v).used.slice().sort((a, b) => b - a), g = greedyCoins(coins, v);
+      const lane = (y, label, list, color) => {
+        ST.text(ctx, label, 8, y, { size: 12, bold: true });
+        if (!list) { ST.text(ctx, label === "탐욕" ? "이 금액은 탐욕으로 못 만든다" : "만들 수 없는 금액", 64, y, { size: 12, color: P.dim }); return; }
+        const r = w < 480 ? 11 : 14, maxN = Math.floor((w - 140) / (2 * r + 4));
+        list.slice(0, maxN).forEach((c, i) => { const cx = 64 + r + i * (2 * r + 4); ctx.beginPath(); ctx.arc(cx, y, r, 0, 7); ctx.fillStyle = color; ctx.fill(); ST.text(ctx, String(c), cx, y, { align: "center", size: r < 13 ? 9.5 : 11, bold: true, color: P.onAccent }); });
+        ST.text(ctx, (list.length > maxN ? `… ` : "") + `${list.length}개`, w - 8, y, { align: "right", size: 12, bold: true, color: P.text });
+      };
+      lane(h - 70, "탐욕", g, P.c1); lane(h - 30, "최소", isFinite(row.best) ? best : null, P.c2);
+    }, { aspect: 0.62, minHeight: 330, maxHeight: 420 });
+  }
+
+  /* 배낭 */
+  {
+    let items = [], view = null, seed = 1;
+    const BOOK = "10:60, 20:100, 30:120", TRAP = "1:2, 50:50";
+    const parse = (s) => { const out = []; for (const m of String(s).matchAll(/(\d+)\s*[:x×/]\s*(\d+)/g)) { const w = +m[1], v = +m[2]; if (w >= 1 && w <= 100 && v >= 1 && v <= 999 && out.length < 8) out.push({ w, v }); } return out; };
+    const randItems = (sd) => { const r = AL.rng(sd); return AL.range(5, () => ({ w: 5 + r.int(36), v: 10 + r.int(91) })); };
+    const calc = () => { items = parse($("kn-in").value); if (view) view.redraw(); };
+    const W = ST.range("kn-w", (v) => String(v), () => view && view.redraw());
+    ST.seg("kn-set", (v) => {
+      if (v === "book") { $("kn-in").value = BOOK; W.set(50); }
+      else if (v === "trap") { $("kn-in").value = TRAP; W.set(50); }
+      else { $("kn-in").value = randItems(seed).map((it) => `${it.w}:${it.v}`).join(", "); W.set(60); }
+      calc();
+    });
+    $("kn-in").addEventListener("input", calc);
+    $("kn-new").onclick = () => { seed++; $("kn-in").value = randItems(seed).map((it) => `${it.w}:${it.v}`).join(", "); calc(); };
+    calc();
+    view = ST.canvas("#cv-kn", (ctx, w, h) => {
+      const P = ST.palette(), cap = W(), cols = [P.c1, P.c2, P.c3, P.c4, P.c5];
+      if (!items.length) { ST.text(ctx, "물건을 무게:가치 꼴로 입력하자(예: 10:60).", w / 2, h / 2, { align: "center", color: P.dim }); ["kn-o1", "kn-o2", "kn-o3", "kn-o4"].forEach((id) => ST.stat(id, "—")); $("kn-tab").innerHTML = ""; return; }
+      const fr = fracKnap(items, cap), g = greedyKnap01(items, cap), opt = AL.knapsack(items, cap), small = w < 520;
+      const rows = [["분할 가능 · 밀도 탐욕", fr.order.filter((i) => fr.take[i] > 0).map((i) => [i, fr.take[i]]), fr.value], ["0/1 · 밀도 탐욕", g.chosen.map((i) => [i, 1]), g.value], ["0/1 · 최적(DP)", opt.chosen.map((i) => [i, 1]), opt.best]];
+      const x0 = small ? 10 : 170, x1 = w - (small ? 60 : 80);
+      rows.forEach(([label, parts, val], r) => {
+        const y = small ? 24 + r * 66 : 26 + r * 56, by = small ? y + 12 : y - 13;
+        ST.text(ctx, label, small ? x0 : 8, small ? y - 2 : y, { size: 12.5, bold: true });
+        ctx.fillStyle = P.faint; ctx.globalAlpha = 0.25; ctx.fillRect(x0, by, x1 - x0, 26); ctx.globalAlpha = 1;
+        let cx = x0;
+        parts.forEach(([i, t]) => {
+          const ww = ((x1 - x0) * items[i].w * t) / cap; ctx.fillStyle = cols[i % 5]; ctx.globalAlpha = i >= 5 ? 0.6 : 1; ctx.fillRect(cx, by, Math.max(1, ww - 1), 26); ctx.globalAlpha = 1;
+          if (ww > 18) ST.text(ctx, LET(i) + (t < 1 ? "·" + Math.round(t * 100) + "%" : ""), cx + ww / 2, by + 13, { align: "center", size: 11, bold: true, color: P.onAccent });
+          cx += ww;
+        });
+        ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.strokeRect(x0, by, x1 - x0, 26);
+        ST.text(ctx, ST.num(val, Number.isInteger(val) ? 0 : 1), w - 8, by + 13, { align: "right", size: 13, bold: true });
+      });
+      ST.text(ctx, `용량 ${cap}`, x1, small ? h - 8 : h - 10, { align: "right", size: 11, color: P.dim });
+      ST.stat("kn-o1", ST.num(fr.value, Number.isInteger(fr.value) ? 0 : 1)); ST.stat("kn-o2", ST.num(g.value)); ST.stat("kn-o3", ST.num(opt.best)); ST.stat("kn-o4", opt.best ? ST.pct(g.value / opt.best, 0) : "—");
+      $("kn-tab").innerHTML = "<thead><tr><th>물건</th><th>무게</th><th>가치</th><th>가치 밀도</th><th>분할: 담은 비율</th><th>0/1 탐욕</th><th>0/1 최적</th></tr></thead><tbody>" +
+        items.map((it, i) => `<tr><td>${LET(i)}</td><td class="num">${it.w}</td><td class="num">${it.v}</td><td class="num">${ST.num(it.v / it.w, 2)}</td><td class="num">${ST.pct(fr.take[i], 0)}</td><td>${g.chosen.includes(i) ? "담음" : "—"}</td><td>${opt.chosen.includes(i) ? "담음" : "—"}</td></tr>`).join("") + "</tbody>";
+    }, { height: 214 });
+  }
+
+  /* 마감 순 스케줄링 */
+  {
+    const SETS = { book: [[3, 6], [2, 8], [1, 9], [4, 9], [3, 14], [2, 15]], spt: [[1, 12], [10, 10]], slack: [[1, 2], [10, 10]] };
+    let jobs = [], order = [], seed = 1, view = null, geo = [], scale = null, last = "—";
+    const randJobs = (sd) => { const r = AL.rng(sd); return AL.range(6, () => { const t = 1 + r.int(5); return { t, d: t + r.int(12) }; }); };
+    const load = (v) => { if (v === "rand") seed++; jobs = v === "rand" ? randJobs(seed) : SETS[v].map(([t, d]) => ({ t, d })); order = jobs.map((j, i) => i); last = "—"; upd(); };
+    const upd = () => {
+      const L = lateness(jobs, order);
+      ST.stat("ed-o1", `${L.max}<small>분</small>`); ST.stat("ed-o2", `${L.sum}<small>분</small>`); ST.stat("ed-o3", `${invByDeadline(jobs, order)}<small>개</small>`); ST.stat("ed-o4", last);
+      if (view) view.redraw();
+    };
+    const set = ST.seg("ed-set", load);
+    load(set());
+    view = ST.canvas("#cv-ed", (ctx, w, h) => {
+      const P = ST.palette(), L = lateness(jobs, order), T = Math.max(L.rows.length ? L.rows[L.rows.length - 1].f : 1, ...jobs.map((j) => j.d)) + 1, x0 = 30, x1 = w - 34, X = (t) => x0 + ((x1 - x0) * t) / T, col = (i) => P.series[i % 6];
+      scale = { x0, x1, T };
+      const top = 14, rowY = (i) => top + 58 + i * 26;
+      timeAxis(ctx, X, T, top - 4, rowY(jobs.length - 1) + 12, w < 480);
+      ST.text(ctx, "주방", 2, top + 16, { size: 11, bold: true });
+      geo = L.rows.map((r, p) => { const a = X(r.s), b = X(r.f); ctx.fillStyle = col(r.i); ctx.fillRect(a, top, Math.max(2, b - a - 1.5), 32); if (b - a > 12) ST.text(ctx, LET(r.i), (a + b) / 2, top + 16, { align: "center", size: 12, bold: true, color: P.onAccent }); return { a, b, p }; });
+      jobs.forEach((j, i) => {
+        const y = rowY(i), r = L.rows.find((q) => q.i === i);
+        ST.text(ctx, LET(i), 8, y, { size: 12, bold: true });
+        ctx.fillStyle = col(i); ctx.globalAlpha = 0.55; ctx.fillRect(X(r.s), y - 5, X(r.f) - X(r.s) - 1, 10); ctx.globalAlpha = 1;
+        ctx.fillStyle = P.dim; ctx.beginPath(); ctx.moveTo(X(j.d), y + 2); ctx.lineTo(X(j.d) - 5, y - 8); ctx.lineTo(X(j.d) + 5, y - 8); ctx.closePath(); ctx.fill();
+        if (r.late > 0) { ctx.fillStyle = P.bad; ctx.fillRect(X(j.d), y + 4, X(r.f) - X(j.d), 5); ST.text(ctx, "+" + r.late, X(r.f) + 4, y + 4, { size: 11, bold: true, color: P.bad }); }
+      });
+    }, { height: 14 + 58 + 6 * 26 + 30 });
+    ST.drag("#cv-ed", {
+      hit: (x, y) => { if (y < 10 || y > 50) return null; const g = geo.find((q) => x >= q.a && x <= q.b); return g ? { p: g.p } : null; },
+      move: (g, x) => {
+        const t = ((x - scale.x0) * scale.T) / (scale.x1 - scale.x0), id = order[g.p], rest = order.filter((_, p) => p !== g.p);
+        let acc = 0, q = 0; for (; q < rest.length; q++) { const mid = acc + jobs[rest[q]].t / 2; if (t < mid) break; acc += jobs[rest[q]].t; }
+        if (q !== g.p) { rest.splice(q, 0, id); order = rest; g.p = q; last = "직접 바꿈"; upd(); }
+      },
+    });
+    $("ed-edf").onclick = () => { order = jobOrder(jobs, "edf"); last = "마감 순"; upd(); };
+    $("ed-spt").onclick = () => { order = jobOrder(jobs, "spt"); last = "짧은 것 먼저"; upd(); };
+    $("ed-slack").onclick = () => { order = jobOrder(jobs, "slack"); last = "여유 적은 것"; upd(); };
+    $("ed-mix").onclick = () => { seed++; order = AL.rng(seed).shuffle(order); last = "섞음"; upd(); };
+    $("ed-fix").onclick = () => {
+      const before = lateness(jobs, order).max, f = fixOneInversion(jobs, order);
+      if (f.at < 0) { last = "역순쌍 없음"; upd(); return; }
+      const a = LET(order[f.at]), b = LET(order[f.at + 1]); order = f.order;
+      last = `${a}↔${b}: ${before} → ${lateness(jobs, order).max}<small>분</small>`; upd();
+    };
+  }
+
+  /* 허프만 트리 그리기(숲) */
+  const drawForest = (ctx, w, h, roots, o = {}) => {
+    const P = ST.palette(), nodes = [], edges = [];
+    let leafN = 0, maxD = 0;
+    const lay = (nd, d) => {
+      maxD = Math.max(maxD, d);
+      if (nd.ch != null) { const rec = { nd, x: leafN++, d }; nodes.push(rec); return rec; }
+      const a = lay(nd.l, d + 1), b = lay(nd.r, d + 1), rec = { nd, x: (a.x + b.x) / 2, d };
+      edges.push([rec, a, 0], [rec, b, 1]); nodes.push(rec); return rec;
+    };
+    const firstLeaf = (nd) => (nd.ch != null ? nd.id : firstLeaf(nd.l));
+    roots.slice().sort((p, q) => firstLeaf(p) - firstLeaf(q)).forEach((r) => lay(r, 0));
+    if (!leafN) { ST.text(ctx, "글자를 입력하자.", w / 2, h / 2, { align: "center", color: P.dim }); return; }
+    const sx = (w - 20) / leafN, X = (x) => 10 + sx * (x + 0.5), lh = Math.min(52, (h - 70) / Math.max(1, maxD)), Y = (d) => 22 + d * lh, rad = Math.max(7, Math.min(15, sx * 0.4));
+    edges.forEach(([p, c, k]) => { ctx.strokeStyle = P.border; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(p.x), Y(p.d)); ctx.lineTo(X(c.x), Y(c.d)); ctx.stroke(); if (o.bits && lh > 26) ST.text(ctx, String(k), (X(p.x) + X(c.x)) / 2 + (k ? 7 : -7), (Y(p.d) + Y(c.d)) / 2, { align: "center", size: 10, color: P.accent, mono: true }); });
+    nodes.forEach((node) => {
+      const nd = node.nd, x = X(node.x), y = Y(node.d), hot = o.hot && o.hot.has(nd.id), isRoot = node.d === 0;
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, 7);
+      ctx.fillStyle = hot ? P.accent : o.done ? P.ok : isRoot ? P.c2 : P.surface; ctx.fill(); ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke();
+      ST.text(ctx, String(nd.w), x, y, { align: "center", size: rad < 10 ? 9 : 11, bold: true, mono: true, color: hot || o.done || isRoot ? P.onAccent : P.text });
+      if (nd.ch != null) {
+        ST.text(ctx, vis(nd.ch), x, y + rad + 10, { align: "center", size: 12, bold: true });
+        if (o.codes && o.codes[nd.ch] != null && sx > 22) ST.text(ctx, o.codes[nd.ch], x, y + rad + 25, { align: "center", size: sx > 34 ? 10.5 : 9, mono: true, color: P.dim });
+      }
+    });
+  };
+
+  /* 허프만 단계 재생 */
+  {
+    const PRE = { gj: "간장 공장 공장장은 강 공장장이고 된장 공장 공장장은 장 공장장이다", abra: "ABRACADABRA", even: "ABCDEFGH", fib: "ABCCDDDEEEEEFFFFFFFFGGGGGGGGGGGGG" };
+    let H = null, view = null, sp = null;
+    const LN = (k) => (k === 0 ? 0 : k > 2 * H.steps.length ? 5 : k % 2 ? 2 : 4);
+    const state = (k) => {
+      const m = H.steps.length;
+      if (k === 0 || !m) return { roots: H.leaves, hot: new Set() };
+      if (k > 2 * m) return { roots: [H.steps[m - 1].node], hot: new Set(), done: true };
+      const i = Math.ceil(k / 2), st = H.steps[i - 1];
+      if (k % 2) return { roots: i === 1 ? H.leaves : H.steps[i - 2].forest, hot: new Set([st.l.id, st.r.id]), st };
+      return { roots: st.forest, hot: new Set([st.node.id]), st };
+    };
+    const build = () => {
+      const text = $("hf-text").value, fr = charFreq(text), n = [...text].length, k = Object.keys(fr).length;
+      H = huffSteps(fr); H.n = n; H.k = k; H.fr = fr;
+      H.res = k ? AL.huffman(fr) : null;
+      const fb = k ? fixedBits(k, n) : 0, utf = new TextEncoder().encode(text).length * 8;
+      ST.stat("hf-o1", `${n}<small>자 · ${k}종류</small>`);
+      ST.stat("hf-o2", k ? `${fb}<small>비트 (${Math.max(1, Math.ceil(Math.log2(k) - 1e-9))}비트씩)</small>` : "—");
+      ST.stat("hf-o3", H.res ? `${H.res.bits}<small>비트` + (fb ? ` · ${ST.pct(1 - H.res.bits / fb, 0)} 절약` : "") + "</small>" : "—");
+      ST.stat("hf-o4", `${utf}<small>비트</small>`);
+      $("hf-tab").innerHTML = H.res ? "<thead><tr><th>글자</th><th>빈도</th><th>부호</th><th>길이</th><th>빈도 × 길이</th></tr></thead><tbody>" + Object.keys(fr).sort((a, b) => fr[b] - fr[a]).map((c) => `<tr><td>${vis(c)}</td><td class="num">${fr[c]}</td><td class="mono">${H.res.codes[c]}</td><td class="num">${H.res.codes[c].length}</td><td class="num">${fr[c] * H.res.codes[c].length}</td></tr>`).join("") + "</tbody>" : "";
+    };
+    const step = (k) => {
+      document.querySelectorAll("#hf-code .ln").forEach((el, i) => el.classList.toggle("on", i === LN(k)));
+      const s = state(k), ws = s.roots.map((r) => r.w).sort((a, b) => a - b);
+      $("hf-vars").innerHTML = `힙(무게) = <b>[${ws.slice(0, 14).join(", ")}${ws.length > 14 ? ", …" : ""}]</b>` + (s.st ? ` · x = <b>${s.st.l.w}</b> · y = <b>${s.st.r.w}</b>` + (k % 2 ? "" : ` · z = <b>${s.st.node.w}</b>`) : "") + ` · 합친 횟수 <b>${Math.min(H.steps.length, Math.floor(k / 2))}</b>/${H.steps.length}`;
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-hf", (ctx, w, h) => { if (!sp) return; const s = state(sp.k()); drawForest(ctx, w, h, s.roots, { hot: s.hot, done: s.done, codes: s.done && H.res ? H.res.codes : null, bits: s.done }); }, { height: 330 });
+    build();
+    sp = ST.stepper("hf-step", { total: () => (H.steps.length ? 2 * H.steps.length + 1 : 0), onStep: step, speed: 2 });
+    ST.seg("hf-set", (v) => { $("hf-text").value = PRE[v]; build(); sp.reset(); });
+    $("hf-text").addEventListener("input", () => { build(); sp.reset(); });
+  }
+
+  /* 직접 해보기: 허프만에서 합칠 둘 고르기 */
+  {
+    let seed = 1, roots = [], pick = -1, hint = null, good = 0, tries = 0, cost = 0, nextId = 0, view = null, freqs = null;
+    const msg = (t, cls) => { const el = $("hp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const letters = (nd) => (nd.ch != null ? nd.ch : letters(nd.l) + letters(nd.r));
+    const fresh = () => {
+      const r = AL.rng(seed * 7 + 3); freqs = {}; "ABCDEF".split("").forEach((c) => { freqs[c] = 1 + r.int(20); });
+      nextId = 0; roots = Object.keys(freqs).map((ch) => ({ w: freqs[ch], ch, id: nextId++ })); pick = -1; hint = null; cost = 0;
+      msg("덩어리 두 개를 차례로 누르자. 허프만이라면 어떤 둘을 합칠까?"); render();
+    };
+    const render = () => {
+      $("hp-btns").innerHTML = roots.map((nd, i) => `<button class="btn${i === pick ? " sel" : ""}${hint && hint.includes(i) ? " hint" : ""}" data-i="${i}">${letters(nd)} · ${nd.w}</button>`).join("");
+      ST.stat("hp-o1", `${roots.length}<small>개</small>`); ST.stat("hp-o2", `${cost}<small>비트</small>`); ST.stat("hp-score", `${good} / ${tries}`);
+      if (view) view.redraw();
+    };
+    $("hp-btns").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b || roots.length < 2) return;
+      const i = +b.dataset.i;
+      if (pick < 0) { pick = i; render(); return; }
+      if (pick === i) { pick = -1; render(); return; }
+      tries++;
+      if (huffJudge(roots, pick, i)) {
+        good++;
+        const a = roots[pick], c = roots[i], nd = { w: a.w + c.w, l: a, r: c, id: nextId++ };
+        cost += nd.w; roots = roots.filter((_, j) => j !== pick && j !== i).concat([nd]); pick = -1; hint = null;
+        if (roots.length === 1) msg(`완성! 합친 무게의 합 ${cost}비트가 총 비트 수다. 허프만 알고리즘의 결과도 ${AL.huffman(freqs).bits}비트로 같다.`, "ok");
+        else msg(`맞다. ${letters(a)}(${a.w})와 ${letters(c)}(${c.w})를 합쳐 무게 ${nd.w}인 덩어리가 생겼다.`, "ok");
+      } else {
+        const ws = roots.map((r) => r.w).sort((x, y) => x - y), big = Math.max(roots[pick].w, roots[i].w);
+        msg(`아니다. 지금 가장 가벼운 둘의 무게는 ${ws[0]}, ${ws[1]}이다. 더 무거운 덩어리(무게 ${big})를 합치면 그 글자들이 불필요하게 깊어진다.`, "bad");
+        pick = -1;
+      }
+      render();
+    });
+    $("hp-hint").onclick = () => {
+      if (roots.length < 2) return;
+      const idx = roots.map((r, i) => i).sort((a, b) => roots[a].w - roots[b].w || a - b);
+      hint = idx.slice(0, 2); msg(`가장 가벼운 둘의 무게: ${roots[hint[0]].w}, ${roots[hint[1]].w}.`); render();
+    };
+    $("hp-new").onclick = () => { seed++; fresh(); };
+    view = ST.canvas("#cv-hp", (ctx, w, h) => drawForest(ctx, w, h, roots, { hot: new Set(pick >= 0 ? [roots[pick].id] : []), done: roots.length === 1, codes: roots.length === 1 ? huffCodes(roots[0]) : null, bits: roots.length === 1 }), { height: 260 });
+    fresh();
+  }
+})();
+</script>
+</body>
+</html>

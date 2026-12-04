@@ -1,0 +1,1042 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>그래프와 탐색 · AlgoBook</title>
+<meta name="description" content="정점과 간선으로 도로망·미로·관계를 표현하고, 인접 행렬과 인접 리스트의 비용을 비교한 뒤 BFS와 DFS를 한 단계씩 돌려 본다. 연결 요소, 이분 그래프, 격자 미로와 다중 출발 BFS까지.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/algo.js"></script>
+<style>
+  .rep-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px 22px; align-items: start; }
+  .rep-grid table { border-collapse: collapse; font-family: var(--mono); font-size: 12.5px; }
+  .rep-grid th, .rep-grid td { padding: 2px 6px; text-align: center; border: 1px solid var(--border); }
+  .rep-grid td.hl { color: var(--accent); font-weight: 700; }
+  .rep-list { font-family: var(--mono); font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+  .rep-grid h4 { margin: 0 0 6px; font-size: 13px; color: var(--text-dim); }
+  @media (max-width: 560px) { .rep-grid { grid-template-columns: 1fr; } }
+  #cv-maze, #cv-isl, #cv-rep, #cv-bip { touch-action: none; }
+  .qcells { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 14px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 13px; align-items: center; min-height: 40px; }
+  .qcells .cell { min-width: 34px; }
+  .qcells .k { color: var(--text-dim); margin-right: 6px; font-family: var(--font); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="algo"></script>
+</head>
+<body data-chapter="graph">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 12</div>
+    <h1>그래프와 탐색</h1>
+    <p class="lead">골목지도(1장의 가상 서비스)에 새 가게가 문을 열었다. 이 가게에서 배달 기사가 갈 수 있는 곳은 어디까지이고, 교차로를 가장 적게 지나 손님에게 가는 길은 무엇일까? 서비스 지역의 교차로 50,000곳과 도로 구간 130,000개를 지도 그림 그대로 다룰 수는 없다. 교차로를 점으로, 도로를 선으로 바꾸면 이 질문들은 모두 “점에서 출발해 선을 따라 어디까지 퍼져 나가는가”라는 한 가지 질문이 된다. 이 장에서는 그 점과 선, 곧 그래프를 메모리에 담는 두 가지 방법을 비교하고, 그래프를 빠짐없이 훑는 두 가지 기본 탐색인 BFS와 DFS를 한 단계씩 돌려 본다.</p>
+    <ul class="objectives">
+      <li>도로망·미로·인간관계 같은 문제를 정점과 간선으로 바꾸고, 방향·가중치·차수를 구분한다.</li>
+      <li>인접 행렬과 인접 리스트의 공간과 연산 비용을 정점 수와 간선 수로 계산해 고른다.</li>
+      <li>BFS가 큐로 레벨 순서를 지키며 간선 수가 가장 적은 경로를 찾는 이유를 설명한다.</li>
+      <li>DFS의 방문 시각과 끝난 시각, 트리·역방향·앞방향·교차 간선을 읽는다.</li>
+      <li>격자 미로, 다중 출발 BFS, 섬 개수 세기, 이분 그래프 판정을 BFS나 DFS 하나로 푼다.</li>
+    </ul>
+  </header>
+
+  <section id="model">
+    <h2>점과 선으로 바꾸기</h2>
+    <p>지도에서 교차로 사이의 도로가 굽었는지, 몇 차선인지는 “어디로 갈 수 있는가”라는 질문에 상관이 없다. 남는 것은 <b>무엇과 무엇이 이어져 있는가</b>뿐이다. 이렇게 대상을 점으로, 관계를 선으로 추린 것이 <span class="term">그래프</span><span class="en">(graph)</span>다. 점을 <span class="term">정점</span><span class="en">(vertex)</span>, 선을 <span class="term">간선</span><span class="en">(edge)</span>이라고 하고, 그래프는 정점 집합 V와 간선 집합 E의 쌍 G = (V, E)로 쓴다. 이 장에서 V와 E는 각각 정점 수와 간선 수도 뜻한다.</p>
+    <p>간선에 방향이 없으면 <span class="term">무방향 그래프</span><span class="en">(undirected graph)</span>, 있으면 <span class="term">방향 그래프</span><span class="en">(directed graph)</span>다. 양방향 도로는 무방향 간선 하나로, 일방통행은 방향 간선 하나로 쓴다. 팔로우 관계(내가 팔로우해도 상대는 아닐 수 있다)나 함수 호출 관계도 방향 그래프다. 간선마다 거리·시간·비용 같은 수를 붙이면 <span class="term">가중치 그래프</span><span class="en">(weighted graph)</span>다. 이 장의 탐색은 가중치를 보지 않고 간선의 <b>개수</b>만 센다. 가중치가 있는 최단 경로는 <a href="shortest.html">14장</a>에서 다룬다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 240" style="min-width:600px" role="img" aria-label="정점 네 개로 그린 무방향 그래프, 방향 그래프, 가중치 그래프">
+<line x1="96" y1="60" x2="184" y2="60" class="s-line" stroke-width="2"/><line x1="88.9" y1="73.3" x2="131.1" y2="136.7" class="s-line" stroke-width="2"/><line x1="191.1" y1="73.3" x2="148.9" y2="136.7" class="s-line" stroke-width="2"/><line x1="128.7" y1="161.3" x2="91.3" y2="198.7" class="s-line" stroke-width="2"/><circle cx="80" cy="60" r="16" class="f-surface s-line"/><text x="80" y="65" text-anchor="middle" class="t" style="font-weight:700">A</text><text x="102" y="46" class="t-dim" style="font-size:12px">차수 2</text><circle cx="200" cy="60" r="16" class="f-surface s-line"/><text x="200" y="65" text-anchor="middle" class="t" style="font-weight:700">B</text><text x="222" y="46" class="t-dim" style="font-size:12px">차수 2</text><circle cx="140" cy="150" r="16" class="f-surface s-line"/><text x="140" y="155" text-anchor="middle" class="t" style="font-weight:700">C</text><text x="162" y="136" class="t-dim" style="font-size:12px">차수 3</text><circle cx="80" cy="210" r="16" class="f-surface s-line"/><text x="80" y="215" text-anchor="middle" class="t" style="font-weight:700">D</text><text x="102" y="196" class="t-dim" style="font-size:12px">차수 1</text><text x="40" y="22" class="t" style="font-weight:700">(가) 무방향 그래프</text><line x1="356" y1="60" x2="442" y2="60" class="s-line" stroke-width="2"/><polygon points="444,60 435,64.5 435,55.5" class="t"/><line x1="451.1" y1="73.3" x2="410" y2="135" class="s-line" stroke-width="2"/><polygon points="408.9,136.7 410.1,126.7 417.6,131.7" class="t"/><line x1="391.1" y1="136.7" x2="350" y2="75" class="s-line" stroke-width="2"/><polygon points="348.9,73.3 357.6,78.3 350.1,83.3" class="t"/><line x1="388.7" y1="161.3" x2="352.7" y2="197.3" class="s-line" stroke-width="2"/><polygon points="351.3,198.7 354.5,189.2 360.8,195.5" class="t"/><circle cx="340" cy="60" r="16" class="f-surface s-line"/><text x="340" y="65" text-anchor="middle" class="t" style="font-weight:700">A</text><circle cx="460" cy="60" r="16" class="f-surface s-line"/><text x="460" y="65" text-anchor="middle" class="t" style="font-weight:700">B</text><circle cx="400" cy="150" r="16" class="f-surface s-line"/><text x="400" y="155" text-anchor="middle" class="t" style="font-weight:700">C</text><circle cx="340" cy="210" r="16" class="f-surface s-line"/><text x="340" y="215" text-anchor="middle" class="t" style="font-weight:700">D</text><text x="300" y="22" class="t" style="font-weight:700">(나) 방향 그래프</text><line x1="616" y1="60" x2="704" y2="60" class="s-line" stroke-width="2"/><line x1="608.9" y1="73.3" x2="651.1" y2="136.7" class="s-line" stroke-width="2"/><line x1="711.1" y1="73.3" x2="668.9" y2="136.7" class="s-line" stroke-width="2"/><line x1="648.7" y1="161.3" x2="611.3" y2="198.7" class="s-line" stroke-width="2"/><rect x="649" y="50" width="22" height="20" rx="5" class="f-elev s-line"/><text x="660" y="65" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="619" y="95" width="22" height="20" rx="5" class="f-elev s-line"/><text x="630" y="110" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><rect x="679" y="95" width="22" height="20" rx="5" class="f-elev s-line"/><text x="690" y="110" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="619" y="170" width="22" height="20" rx="5" class="f-elev s-line"/><text x="630" y="185" text-anchor="middle" class="t-mono" style="font-size:12px">7</text><circle cx="600" cy="60" r="16" class="f-surface s-line"/><text x="600" y="65" text-anchor="middle" class="t" style="font-weight:700">A</text><circle cx="720" cy="60" r="16" class="f-surface s-line"/><text x="720" y="65" text-anchor="middle" class="t" style="font-weight:700">B</text><circle cx="660" cy="150" r="16" class="f-surface s-line"/><text x="660" y="155" text-anchor="middle" class="t" style="font-weight:700">C</text><circle cx="600" cy="210" r="16" class="f-surface s-line"/><text x="600" y="215" text-anchor="middle" class="t" style="font-weight:700">D</text><text x="560" y="22" class="t" style="font-weight:700">(다) 가중치 그래프</text>
+      </svg></div>
+      <figcaption><b>그림 12-1.</b> 같은 네 정점으로 그린 세 가지 그래프. (가)에서 정점의 차수는 이어진 간선 수다. (나)의 화살표는 한쪽으로만 갈 수 있다는 뜻이고, (다)의 숫자는 간선의 가중치다.</figcaption>
+    </figure>
+    <p>무방향 그래프에서 정점에 붙은 간선 수를 그 정점의 <span class="term">차수</span><span class="en">(degree)</span>라고 한다. 그림 12-1(가)의 차수는 A 2, B 2, C 3, D 1이다. 차수의 합은 8이고 간선 수 4의 두 배다. 우연이 아니다. 간선 하나는 양 끝 정점의 차수를 하나씩 올리므로, 모든 차수를 더하면 간선을 정확히 두 번씩 센다.</p>
+    <div class="formula">\[ \sum_{v \in V} \deg(v) = 2E \]<div class="where">무방향 그래프의 차수 합 공식(악수 정리). 방향 그래프에서는 들어오는 간선 수의 합과 나가는 간선 수의 합이 각각 E다.</div></div>
+    <p>골목지도에 대입하면 교차로 하나에 평균 몇 갈래 길이 붙어 있는지 바로 나온다. 평균 차수는 2 × 130,000 ÷ 50,000 = 5.2다. 정점은 많아도 정점마다 이웃은 몇 개뿐이다. 간선이 V²에 비해 아주 적은 이런 그래프를 <span class="term">희소 그래프</span><span class="en">(sparse graph)</span>, V²에 가까운 그래프를 <span class="term">밀집 그래프</span><span class="en">(dense graph)</span>라고 한다. 다음 절에서 보듯 이 구분이 표현 방법을 정한다.</p>
+    <p>몇 가지 말을 더 정해 두자. 간선을 따라 정점을 차례로 밟은 열 v₀, v₁, …, vₖ를 <span class="term">경로</span><span class="en">(path)</span>라고 하고, 그 길이는 간선 수 k다. 같은 정점을 두 번 밟지 않으면 단순 경로다. 출발점으로 돌아오는 경로(간선 1개 이상, 무방향이면 3개 이상이고 같은 간선을 되밟지 않는다)는 <span class="term">사이클</span><span class="en">(cycle)</span>이다. 무방향 그래프에서 어느 두 정점 사이에나 경로가 있으면 <span class="term">연결 그래프</span><span class="en">(connected graph)</span>다. 이 장의 그래프는 같은 두 정점을 잇는 간선이 여럿이거나 자기 자신으로 가는 간선이 있는 경우를 제외한 <b>단순 그래프</b>로 본다.</p>
+  </section>
+
+  <section id="repr">
+    <h2>인접 행렬과 인접 리스트</h2>
+    <p>그래프를 프로그램에 넣는 방법은 크게 두 가지다. <span class="term">인접 행렬</span><span class="en">(adjacency matrix)</span>은 V × V 표를 만들고 u와 v가 이어져 있으면 칸 [u][v]에 1(가중치 그래프면 가중치)을 쓴다. <span class="term">인접 리스트</span><span class="en">(adjacency list)</span>는 정점마다 이웃의 목록을 둔다. 무방향 간선 u–v는 u의 목록에 v, v의 목록에 u로 두 번 들어간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 700 240" style="min-width:560px" role="img" aria-label="그림 12-1 가 그래프의 인접 행렬과 인접 리스트">
+<text x="40" y="26" class="t" style="font-weight:700">인접 행렬 (4 × 4 = 16칸)</text><text x="100" y="60" text-anchor="middle" class="t-dim" style="font-weight:700">A</text><text x="140" y="60" text-anchor="middle" class="t-dim" style="font-weight:700">B</text><text x="180" y="60" text-anchor="middle" class="t-dim" style="font-weight:700">C</text><text x="220" y="60" text-anchor="middle" class="t-dim" style="font-weight:700">D</text><text x="66" y="95" text-anchor="middle" class="t-dim" style="font-weight:700">A</text><rect x="80" y="70" width="40" height="40" class="f-surface s-line"/><text x="100" y="95" text-anchor="middle" class="t-dim t-mono">0</text><rect x="120" y="70" width="40" height="40" class="f-acc-soft s-line"/><text x="140" y="95" text-anchor="middle" class="t-acc t-mono">1</text><rect x="160" y="70" width="40" height="40" class="f-acc-soft s-line"/><text x="180" y="95" text-anchor="middle" class="t-acc t-mono">1</text><rect x="200" y="70" width="40" height="40" class="f-surface s-line"/><text x="220" y="95" text-anchor="middle" class="t-dim t-mono">0</text><text x="66" y="135" text-anchor="middle" class="t-dim" style="font-weight:700">B</text><rect x="80" y="110" width="40" height="40" class="f-acc-soft s-line"/><text x="100" y="135" text-anchor="middle" class="t-acc t-mono">1</text><rect x="120" y="110" width="40" height="40" class="f-surface s-line"/><text x="140" y="135" text-anchor="middle" class="t-dim t-mono">0</text><rect x="160" y="110" width="40" height="40" class="f-acc-soft s-line"/><text x="180" y="135" text-anchor="middle" class="t-acc t-mono">1</text><rect x="200" y="110" width="40" height="40" class="f-surface s-line"/><text x="220" y="135" text-anchor="middle" class="t-dim t-mono">0</text><text x="66" y="175" text-anchor="middle" class="t-dim" style="font-weight:700">C</text><rect x="80" y="150" width="40" height="40" class="f-acc-soft s-line"/><text x="100" y="175" text-anchor="middle" class="t-acc t-mono">1</text><rect x="120" y="150" width="40" height="40" class="f-acc-soft s-line"/><text x="140" y="175" text-anchor="middle" class="t-acc t-mono">1</text><rect x="160" y="150" width="40" height="40" class="f-surface s-line"/><text x="180" y="175" text-anchor="middle" class="t-dim t-mono">0</text><rect x="200" y="150" width="40" height="40" class="f-acc-soft s-line"/><text x="220" y="175" text-anchor="middle" class="t-acc t-mono">1</text><text x="66" y="215" text-anchor="middle" class="t-dim" style="font-weight:700">D</text><rect x="80" y="190" width="40" height="40" class="f-surface s-line"/><text x="100" y="215" text-anchor="middle" class="t-dim t-mono">0</text><rect x="120" y="190" width="40" height="40" class="f-surface s-line"/><text x="140" y="215" text-anchor="middle" class="t-dim t-mono">0</text><rect x="160" y="190" width="40" height="40" class="f-acc-soft s-line"/><text x="180" y="215" text-anchor="middle" class="t-acc t-mono">1</text><rect x="200" y="190" width="40" height="40" class="f-surface s-line"/><text x="220" y="215" text-anchor="middle" class="t-dim t-mono">0</text><text x="420" y="26" class="t" style="font-weight:700">인접 리스트 (항목 8개)</text><rect x="420" y="74" width="36" height="32" rx="5" class="f-elev s-line"/><text x="438" y="95" text-anchor="middle" class="t" style="font-weight:700">A</text><path d="M456 90H476" class="s-line"/><rect x="480" y="76" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="500" y="95" text-anchor="middle" class="t-acc t-mono">B</text><path d="M522 90H538" class="s-line"/><rect x="542" y="76" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="562" y="95" text-anchor="middle" class="t-acc t-mono">C</text><rect x="420" y="114" width="36" height="32" rx="5" class="f-elev s-line"/><text x="438" y="135" text-anchor="middle" class="t" style="font-weight:700">B</text><path d="M456 130H476" class="s-line"/><rect x="480" y="116" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="500" y="135" text-anchor="middle" class="t-acc t-mono">A</text><path d="M522 130H538" class="s-line"/><rect x="542" y="116" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="562" y="135" text-anchor="middle" class="t-acc t-mono">C</text><rect x="420" y="154" width="36" height="32" rx="5" class="f-elev s-line"/><text x="438" y="175" text-anchor="middle" class="t" style="font-weight:700">C</text><path d="M456 170H476" class="s-line"/><rect x="480" y="156" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="500" y="175" text-anchor="middle" class="t-acc t-mono">A</text><path d="M522 170H538" class="s-line"/><rect x="542" y="156" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="562" y="175" text-anchor="middle" class="t-acc t-mono">B</text><path d="M584 170H600" class="s-line"/><rect x="604" y="156" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="624" y="175" text-anchor="middle" class="t-acc t-mono">D</text><rect x="420" y="194" width="36" height="32" rx="5" class="f-elev s-line"/><text x="438" y="215" text-anchor="middle" class="t" style="font-weight:700">D</text><path d="M456 210H476" class="s-line"/><rect x="480" y="196" width="40" height="28" rx="5" class="f-acc-soft s-line"/><text x="500" y="215" text-anchor="middle" class="t-acc t-mono">C</text>
+      </svg></div>
+      <figcaption><b>그림 12-2.</b> 그림 12-1(가)를 두 방법으로 담았다. 무방향 그래프의 행렬은 대각선을 기준으로 대칭이고 1이 2E = 8개 있다. 리스트의 항목도 8개다. 차이는 0을 저장하느냐에 있다.</figcaption>
+    </figure>
+    <p>두 방법의 비용은 질문에 따라 갈린다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>연산</th><th>인접 행렬</th><th>인접 리스트</th></tr></thead>
+      <tbody>
+        <tr><td>공간</td><td>Θ(V²)</td><td>Θ(V + E)</td></tr>
+        <tr><td>u와 v가 이웃인가?</td><td>O(1): 칸 하나를 본다</td><td>O(deg(u)): 목록을 훑는다</td></tr>
+        <tr><td>u의 이웃을 모두 나열</td><td>Θ(V): 한 줄 전체를 본다</td><td>Θ(deg(u))</td></tr>
+        <tr><td>그래프 전체를 탐색(BFS·DFS)</td><td>Θ(V²)</td><td>Θ(V + E)</td></tr>
+      </tbody>
+    </table></div>
+    <p>골목지도로 계산해 보자. 인접 행렬은 50,000 × 50,000 = 25억 칸이다. 칸마다 1비트만 써도 25억 ÷ 8 = 312.5 MB, 도로 길이를 4바이트 정수로 담으면 10 GB다. 그런데 그중 1이 든 칸은 2 × 130,000개뿐이어서 전체의 0.0104%다. 인접 리스트는 항목이 2 × 130,000 = 260,000개다. 항목마다 이웃 번호와 가중치로 8바이트, 정점마다 목록의 시작 위치로 4바이트를 쓰면 약 2.28 MB다.</p>
+    <p>탐색 시간은 더 크게 벌어진다. BFS나 DFS는 정점마다 이웃을 한 번씩 나열한다. 행렬은 이웃이 5개뿐인 정점에서도 한 줄 50,000칸을 다 봐야 하므로 정점을 꺼내는 일까지 합쳐 50,000 + 50,000² ≈ 25억 번 칸을 본다. 리스트는 50,000 + 260,000 = 31만 번이다. 간단한 연산을 1초에 10⁹번 한다고 가정하면 약 2.5초 대 0.31 ms, 약 8,000배 차이다. 희소 그래프에서는 인접 리스트가 기본값이다.</p>
+    <p>행렬이 나은 경우도 있다. 정점이 수백 개 이하로 작거나, 간선이 V²에 가까운 밀집 그래프이거나, “u와 v가 이어졌나?”를 아주 자주 묻는 경우다. 모든 쌍 최단 거리를 구하는 플로이드-워셜(<a href="shortest.html">14장</a>)은 어차피 V × V 표를 채우므로 행렬로 쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">골목지도의 교차로 50,000곳을 인접 행렬로 담는다. 칸마다 1비트(이어졌으면 1)만 쓴다면 메모리는 얼마나 필요할까?</p><p class="wi-hint">아래 시뮬레이터에서 정점을 늘리며 행렬 칸 수와 리스트 항목 수가 어떻게 자라는지 먼저 보자.</p><div class="opts">
+      <button class="opt">약 3 MB</button><button class="opt" data-correct>약 300 MB</button><button class="opt">약 30 GB</button>
+    </div><div class="quiz-exp">칸은 50,000² = 25억 개이고 8비트가 1바이트이므로 312.5 MB다. 정작 1이 든 칸은 26만 개뿐이다. 같은 정보를 인접 리스트로 담으면 가중치까지 넣어도 약 2.28 MB면 된다. 행렬의 크기는 간선 수와 상관없이 정점 수의 제곱으로 정해진다.</div></div>
+
+    <div class="sim" id="sim-rep">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>그래프를 그리며 행렬과 리스트 함께 보기</h3></div>
+      <div class="sim-view"><canvas id="cv-rep"></canvas></div>
+      <div class="practice-msg" id="rep-msg">빈 곳을 누르면 정점이 생기고, 두 정점을 차례로 누르면 간선이 생기거나 지워진다. 정점은 끌어서 옮길 수 있다.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>간선 종류</span><div class="seg" id="rep-dir"><button data-value="u" class="on">무방향</button><button data-value="d">방향</button></div></div>
+        <div class="btn-row"><button class="btn" id="rep-del">선택한 정점 지우기</button><button class="btn" id="rep-clear">모두 지우기</button><button class="btn primary" id="rep-ex">예제로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">정점 V · 간선 E</span><span class="v" id="rep-o1">—</span></div>
+        <div class="stat"><span class="k">행렬 칸 수 (V²)</span><span class="v" id="rep-o2">—</span></div>
+        <div class="stat"><span class="k">리스트 항목 수</span><span class="v" id="rep-o3">—</span></div>
+        <div class="stat"><span class="k">차수(나가는 간선)의 합</span><span class="v" id="rep-o4">—</span></div>
+      </div>
+      <div class="sim-panel"><div class="rep-grid"><div><h4>인접 행렬</h4><div id="rep-mat"></div></div><div><h4>인접 리스트</h4><div class="rep-list" id="rep-list"></div></div></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 정점을 10개까지 늘리고 간선은 몇 개만 그어 보자. 행렬은 V²칸이 모두 생기지만 대부분 0이다. ② ‘방향’으로 바꾸면 u → v를 그어도 [v][u]는 0으로 남아 행렬이 대칭이 아니고, 리스트 항목은 2E가 아니라 E개가 된다. ③ 무방향일 때 차수의 합이 언제나 2E인지 확인하자. 화면을 위해 정점은 10개까지만 만든다.</div>
+    </div>
+
+    <p>위 시뮬레이터는 정점 10개 안에서 놀지만, 차이는 그래프가 커질 때 드러난다. 아래에서는 실제로 그래프를 만들어 두 표현으로 BFS를 돌리며 칸이나 항목을 본 횟수를 센다.</p>
+    <div class="sim" id="sim-cost">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>그래프가 커지면: 행렬 BFS와 리스트 BFS의 횟수</h3></div>
+      <div class="sim-view"><canvas id="cv-cost"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>인접 행렬(측정 ● · 이론 V + V² 점선)</span><span><i style="background:var(--c2)"></i>인접 리스트(측정 ● · 이론 V + 2E 점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프 모양</span><div class="seg" id="cost-kind"><button data-value="sparse" class="on">도로망처럼 희소(E = 2.6V)</button><button data-value="dense">밀집(간선 확률 ½)</button></div></div>
+        <label class="ctrl"><span>읽을 정점 수 V <output id="cost-n-out"></output></span><input type="range" id="cost-n" min="0" max="6" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">행렬 BFS가 본 칸</span><span class="v" id="cost-o1">—</span></div>
+        <div class="stat"><span class="k">리스트 BFS가 본 항목</span><span class="v" id="cost-o2">—</span></div>
+        <div class="stat"><span class="k">행렬 ÷ 리스트</span><span class="v" id="cost-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점 16개부터 1,024개까지 연결된 무작위 그래프를 만들고(희소: 무작위 신장 트리에 간선을 더해 E = 2.6V, 밀집: 모든 쌍을 확률 ½로 잇고 신장 트리를 더함), 두 표현으로 BFS를 돌려 정점을 꺼낸 횟수와 칸·항목을 본 횟수를 더했다. 두 축은 로그 눈금이다. ① 희소 그래프에서 두 선의 기울기를 비교하자. 행렬은 2(V²), 리스트는 1(V)이다. V가 64배 늘면 간격도 64배 벌어진다. ② ‘밀집’으로 바꾸면 E가 V²에 비례해 두 선이 거의 붙는다. 그때는 행렬도 손해가 아니다.</div>
+    </div>
+  </section>
+
+  <section id="bfs">
+    <h2>너비 우선 탐색</h2>
+    <p>연못에 돌을 던지면 물결이 가까운 곳부터 동심원으로 퍼진다. <span class="term">너비 우선 탐색</span><span class="en">(breadth-first search, BFS)</span>은 그래프에서 이 물결을 흉내 낸다. 출발점 s에서 간선 1개로 가는 정점을 모두 방문한 뒤, 2개로 가는 정점을 모두 방문하고, 그다음 3개로 가는 정점으로 넘어간다. 출발점에서 간선 d개로 닿는 정점들의 묶음을 <span class="term">레벨</span><span class="en">(level)</span> d라고 하자.</p>
+    <p>이 순서를 지키는 도구가 큐(<a href="linear.html">8장</a>)다. 먼저 발견한 정점을 먼저 꺼내므로, 레벨 d의 정점을 꺼내는 동안 발견된 레벨 d + 1의 정점들은 큐의 뒤에서 차례를 기다린다. 한 가지가 중요하다. 정점은 큐에 <b>넣을 때</b> 방문 표시(거리 기록)를 한다. 꺼낼 때 표시하면 같은 정점이 여러 이웃에게서 발견되어 큐에 여러 번 들어간다.</p>
+<pre class="codebox"><span class="k">from</span> collections <span class="k">import</span> deque
+
+<span class="k">def</span> bfs(adj, s):
+    dist = [<span class="k">None</span>] * len(adj)
+    dist[s] = <span class="n">0</span>
+    q = deque([s])
+    <span class="k">while</span> q:
+        u = q.popleft()
+        <span class="k">for</span> v <span class="k">in</span> adj[u]:
+            <span class="k">if</span> dist[v] <span class="k">is None</span>:        <span class="c"># 처음 발견했을 때 표시한다</span>
+                dist[v] = dist[u] + <span class="n">1</span>
+                q.append(v)
+    <span class="k">return</span> dist</pre>
+    <p>아래 그림의 교과서 예(정점 8개, 간선 10개의 사다리 모양)에서 A부터 BFS를 돌리면, 이웃을 글자 순으로 볼 때 A, B, C, D, E, F, G, H 순서로 방문한다. 레벨 1은 B와 C, 레벨 2는 D와 E, 레벨 3은 F와 G이고, 마지막 H까지 간선 4개가 필요하다. 각 정점을 처음 발견하게 한 간선(굵은 선)만 모으면 s를 뿌리로 하는 <span class="term">BFS 트리</span><span class="en">(BFS tree)</span>가 되고, 트리에서 뿌리까지 올라가는 길이 곧 최단 경로다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 780 300" style="min-width:600px" role="img" aria-label="교과서 예 그래프를 A에서 BFS한 레벨 0부터 4까지의 배치와 BFS 트리">
+<rect x="60" y="40" width="60" height="220" rx="10" class="f-acc2-soft"/><text x="90" y="282" text-anchor="middle" class="t-dim">레벨 0</text><rect x="210" y="40" width="60" height="220" rx="10" class="f-acc2-soft"/><text x="240" y="282" text-anchor="middle" class="t-dim">레벨 1</text><rect x="360" y="40" width="60" height="220" rx="10" class="f-acc2-soft"/><text x="390" y="282" text-anchor="middle" class="t-dim">레벨 2</text><rect x="510" y="40" width="60" height="220" rx="10" class="f-acc2-soft"/><text x="540" y="282" text-anchor="middle" class="t-dim">레벨 3</text><rect x="660" y="40" width="60" height="220" rx="10" class="f-acc2-soft"/><text x="690" y="282" text-anchor="middle" class="t-dim">레벨 4</text><line x1="105" y1="144.5" x2="225" y2="100.5" class="s-acc" stroke-width="3"/><line x1="105" y1="155.5" x2="225" y2="199.5" class="s-acc" stroke-width="3"/><line x1="256" y1="95" x2="374" y2="95" class="s-acc" stroke-width="3"/><line x1="252.9" y1="195.5" x2="377.1" y2="104.5" class="s-line" stroke-width="1.5" stroke-dasharray="5 4"/><line x1="256" y1="205" x2="374" y2="205" class="s-acc" stroke-width="3"/><line x1="406" y1="95" x2="524" y2="95" class="s-acc" stroke-width="3"/><line x1="402.9" y1="195.5" x2="527.1" y2="104.5" class="s-line" stroke-width="1.5" stroke-dasharray="5 4"/><line x1="406" y1="205" x2="524" y2="205" class="s-acc" stroke-width="3"/><line x1="555" y1="100.5" x2="675" y2="144.5" class="s-acc" stroke-width="3"/><line x1="555" y1="199.5" x2="675" y2="155.5" class="s-line" stroke-width="1.5" stroke-dasharray="5 4"/><circle cx="90" cy="150" r="16" class="f-acc"/><text x="90" y="155" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">A</text><circle cx="240" cy="95" r="16" class="f-surface s-line"/><text x="240" y="100" text-anchor="middle" class="t" style="font-weight:700">B</text><circle cx="240" cy="205" r="16" class="f-surface s-line"/><text x="240" y="210" text-anchor="middle" class="t" style="font-weight:700">C</text><circle cx="390" cy="95" r="16" class="f-surface s-line"/><text x="390" y="100" text-anchor="middle" class="t" style="font-weight:700">D</text><circle cx="390" cy="205" r="16" class="f-surface s-line"/><text x="390" y="210" text-anchor="middle" class="t" style="font-weight:700">E</text><circle cx="540" cy="95" r="16" class="f-surface s-line"/><text x="540" y="100" text-anchor="middle" class="t" style="font-weight:700">F</text><circle cx="540" cy="205" r="16" class="f-surface s-line"/><text x="540" y="210" text-anchor="middle" class="t" style="font-weight:700">G</text><circle cx="690" cy="150" r="16" class="f-surface s-line"/><text x="690" y="155" text-anchor="middle" class="t" style="font-weight:700">H</text>
+      </svg></div>
+      <figcaption><b>그림 12-3.</b> 교과서 예를 레벨별로 다시 놓았다. 굵은 선은 BFS 트리의 간선, 점선은 트리에 들지 않은 간선이다. 무방향 그래프에서 어떤 간선도 레벨을 둘 이상 건너뛰지 않는다. 건너뛴다면 먼 쪽 정점이 더 일찍 발견됐어야 한다.</figcaption>
+    </figure>
+    <h3>왜 최단 경로인가</h3>
+    <p>BFS가 기록한 dist[v]는 s에서 v까지 경로의 간선 수 중 가장 작은 값이다. 핵심은 큐에 대한 불변식이다. <b>큐 안의 정점은 언제나 dist가 줄지 않는 순서로 놓이고, 맨 앞과 맨 뒤의 차이는 1 이하다.</b> 처음에는 s 하나뿐이니 성립한다. dist가 d인 맨 앞 u를 꺼내고 이웃을 d + 1로 뒤에 붙여도 큐는 d, …, d, d + 1, …, d + 1 꼴을 유지한다. 그러므로 정점은 dist 순서로 꺼내진다.</p>
+    <p>이제 귀납으로 보자. 진짜 최단 거리가 k인 정점 v에는 최단 거리 k − 1인 이웃 u가 있다(최단 경로에서 v 바로 앞). u는 귀납 가정에 따라 dist[u] = k − 1로 기록되고, 거리가 k 이상인 어떤 정점보다 먼저 꺼내진다. u를 꺼낼 때 v가 아직 발견되지 않았다면 dist[v] = k가 되고, 이미 발견되었다면 그보다 앞선 정점에게서 발견되었으므로 k 이하다. 실제 경로보다 짧을 수는 없으니 정확히 k다.</p>
+    <p>비용은 정점마다 큐에 한 번 들어가고 한 번 나오며, 꺼낸 정점의 이웃 목록을 한 번 훑는다. 이웃 목록 길이의 합은 무방향이면 2E, 방향이면 E이므로 인접 리스트에서 BFS는 <b>O(V + E)</b>다. 가중치가 0과 1뿐이면 큐 대신 덱을 써서 가중치 0인 간선은 앞에, 1인 간선은 뒤에 붙이는 <span class="term">0-1 BFS</span><span class="en">(0-1 BFS)</span>로 같은 시간에 최단 거리를 구한다. 가중치가 일반적인 수이면 BFS는 틀린 답을 낸다. 그때는 <a href="shortest.html">14장</a>의 다익스트라를 쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">교과서 예에서 A부터 BFS를 돌린다. 오른쪽 끝의 H는 레벨 몇에서 발견될까?</p><p class="wi-hint">아래 재생기에서 ‘교과서 예’를 고르고 한 단계씩 넘기며 큐에 H가 들어가는 순간을 보자.</p><div class="opts">
+      <button class="opt">3</button><button class="opt" data-correct>4</button><button class="opt">5</button>
+    </div><div class="quiz-exp">A–B–D–F–H와 A–C–E–G–H 모두 간선 4개다. F와 G가 레벨 3이고 H는 그 이웃이므로 레벨 4다. 대각선 간선 C–D와 E–F가 있어도 지름길이 되지 않는다. D와 C, F와 E가 각각 같은 레벨이 아니라 이웃 레벨에 있기 때문이다.</div></div>
+
+    <div class="sim" id="sim-bfs">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>BFS를 한 단계씩: 큐와 레벨</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bfs"></canvas></div>
+        <pre class="codebox trace" id="bfs-code"><span class="ln">dist[s] ← 0; 큐 ← [s]</span><span class="ln">while 큐가 비어 있지 않음:</span><span class="ln">  u ← 큐.앞에서 꺼내기()</span><span class="ln">  for v in 이웃(u):</span><span class="ln">    if dist[v] = ∞:</span><span class="ln">      dist[v] ← dist[u] + 1; parent[v] ← u</span><span class="ln">      큐.뒤에 넣기(v)</span></pre>
+      </div>
+      <div class="vars" id="bfs-vars"></div>
+      <div class="qcells" id="bfs-q"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 꺼낸 정점 u</span><span><i style="background:var(--c2)"></i>큐에 있음</span><span><i style="background:var(--ok)"></i>방문을 마침 · BFS 트리 간선</span><span>정점 아래 숫자 = dist</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="bfs-g"><button data-value="book" class="on">교과서 예</button><button data-value="rand">무작위 도로망</button></div></div>
+        <div class="btn-row"><button class="btn" id="bfs-new">도로망 다시 뽑기</button></div>
+        <div class="stepper" id="bfs-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">출발점</span><span class="v" id="bfs-o1">—</span></div>
+        <div class="stat"><span class="k">이웃을 확인한 횟수</span><span class="v" id="bfs-o2">—</span></div>
+        <div class="stat"><span class="k">가장 길었던 큐</span><span class="v" id="bfs-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 정점을 누르면 그 정점이 출발점이 된다. ① 큐 줄을 보며, 큐 안의 dist가 언제나 d 아니면 d + 1인지 확인하자. ② 이미 dist가 있는 이웃을 만나면(4번째 줄에서 멈춤) 아무것도 하지 않는다. 그래서 ‘이웃을 확인한 횟수’는 무방향 그래프에서 정확히 2E가 된다. ③ 무작위 도로망에서 출발점을 가장자리와 가운데로 바꿔 보면 가장 긴 큐의 길이가 달라진다. 이웃은 글자 순으로 본다.</div>
+    </div>
+  </section>
+
+  <section id="dfs">
+    <h2>깊이 우선 탐색</h2>
+    <p>미로에 들어간 사람은 물결처럼 퍼질 수 없다. 한 길을 골라 막힐 때까지 가고, 막히면 마지막 갈림길로 되돌아가 아직 안 가 본 길로 들어간다. 이것이 <span class="term">깊이 우선 탐색</span><span class="en">(depth-first search, DFS)</span>이다. 되돌아갈 갈림길을 기억하는 데는 스택이 맞고, 재귀 호출의 호출 스택(<a href="recursion.html">3장</a>)이 그 스택 노릇을 해 준다.</p>
+<pre class="codebox"><span class="k">def</span> dfs(adj, s):
+    pre, post = [-<span class="n">1</span>] * len(adj), [-<span class="n">1</span>] * len(adj)
+    clock = <span class="n">0</span>
+    <span class="k">def</span> visit(u):
+        <span class="k">nonlocal</span> clock
+        pre[u] = clock; clock += <span class="n">1</span>      <span class="c"># 들어갈 때 시각</span>
+        <span class="k">for</span> v <span class="k">in</span> adj[u]:
+            <span class="k">if</span> pre[v] == -<span class="n">1</span>:
+                visit(v)
+        post[u] = clock; clock += <span class="n">1</span>     <span class="c"># 이웃을 다 보고 나올 때 시각</span>
+    visit(s)
+    <span class="k">return</span> pre, post</pre>
+    <p>교과서 예를 A부터 DFS하면 A, B, D, C, E, F, H, G 순서로 들어간다. B에서 D로, D에서 아직 안 간 C로 깊이 파고들기 때문에 BFS와 순서가 전혀 다르다. DFS는 정점마다 두 시각을 남긴다. 처음 들어간 <span class="term">방문 시각</span><span class="en">(discovery time)</span>과 이웃을 모두 보고 나온 <span class="term">끝난 시각</span><span class="en">(finish time)</span>이다. 이 책에서는 두 시각이 한 시계를 함께 쓰며 0부터 센다.</p>
+    <h3>괄호 구조와 간선의 종류</h3>
+    <p>정점 v의 구간 [pre[v], post[v]]를 그리면 놀라운 모양이 나온다. 두 구간은 <b>완전히 떨어져 있거나 한쪽이 다른 쪽을 감싼다</b>. 엇갈리는 일은 없다. v를 u의 재귀 호출 안에서 방문했다면 v의 호출은 u의 호출이 끝나기 전에 끝나기 때문이다. 이것을 <span class="term">괄호 정리</span><span class="en">(parenthesis theorem)</span>라고 한다. 들어갈 때 “(v”, 나올 때 “v)”를 쓰면 올바르게 짝지어진 괄호열이 된다.</p>
+    <p>방향 그래프에서 DFS가 간선 u → v를 만났을 때 v의 상태로 간선을 네 종류로 나눌 수 있다. v를 처음 보면 <span class="term">트리 간선</span><span class="en">(tree edge)</span>, v가 아직 끝나지 않은(스택 위에 있는) 조상이면 <span class="term">역방향 간선</span><span class="en">(back edge)</span>, v가 이미 끝난 자손이면 <span class="term">앞방향 간선</span><span class="en">(forward edge)</span>, 그 밖에 이미 끝난 다른 가지의 정점이면 <span class="term">교차 간선</span><span class="en">(cross edge)</span>이다. 무방향 그래프에는 트리 간선과 역방향 간선만 생긴다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 305" style="min-width:620px" role="img" aria-label="방향 그래프 일곱 정점의 DFS 방문 시각과 끝난 시각, 네 종류의 간선, 괄호 구조">
+<line x1="206.8" y1="54" x2="124.9" y2="109.9" class="s-acc" stroke-width="3"/><polygon points="123.2,111 128.1,102.2 133.2,109.6" class="f-acc"/><line x1="233.2" y1="54" x2="315.1" y2="109.9" class="s-acc" stroke-width="3"/><polygon points="316.8,111 306.8,109.6 311.9,102.2" class="f-acc"/><line x1="229.3" y1="58" x2="319.6" y2="185.3" style="stroke:var(--c3)" stroke-width="2"/><polygon points="320.7,187 311.8,182.3 319.2,177.1" style="fill:var(--c3)"/><line x1="110" y1="136" x2="110" y2="197" class="s-acc" stroke-width="3"/><polygon points="110,199 105.5,190 114.5,190" class="f-acc"/><line x1="315.3" y1="126.3" x2="126.5" y2="207.9" style="stroke:var(--c4)" stroke-width="2" stroke-dasharray="2 3"/><polygon points="124.7,208.7 131.2,201 134.7,209.3" style="fill:var(--c4)"/><line x1="330" y1="136" x2="330" y2="182" class="s-acc" stroke-width="3"/><polygon points="330,184 325.5,175 334.5,175" class="f-acc"/><line x1="118.7" y1="201.6" x2="210.2" y2="60.1" style="stroke:var(--c1)" stroke-width="2" stroke-dasharray="6 4"/><polygon points="211.3,58.4 210.2,68.4 202.6,63.5" style="fill:var(--c1)"/><line x1="343.4" y1="208.7" x2="414.9" y2="255.2" class="s-acc" stroke-width="3"/><polygon points="416.6,256.3 406.6,255.2 411.5,247.6" class="f-acc"/><line x1="420.9" y1="251.8" x2="340.2" y2="134.8" style="stroke:var(--c1)" stroke-width="2" stroke-dasharray="6 4"/><polygon points="339.1,133.2 347.9,138.1 340.5,143.2" style="fill:var(--c1)"/><line x1="414" y1="265.9" x2="268" y2="274" class="s-acc" stroke-width="3"/><polygon points="266,274.1 274.7,269.1 275.2,278.1" class="f-acc"/><circle cx="220" cy="45" r="16" class="f-surface s-line"/><text x="220" y="50" text-anchor="middle" class="t" style="font-weight:700">A</text><text x="220" y="79" text-anchor="middle" class="t-mono" style="font-size:11.5px">0/13</text><circle cx="110" cy="120" r="16" class="f-surface s-line"/><text x="110" y="125" text-anchor="middle" class="t" style="font-weight:700">B</text><text x="110" y="154" text-anchor="middle" class="t-mono" style="font-size:11.5px">1/4</text><circle cx="330" cy="120" r="16" class="f-surface s-line"/><text x="330" y="125" text-anchor="middle" class="t" style="font-weight:700">C</text><text x="330" y="154" text-anchor="middle" class="t-mono" style="font-size:11.5px">5/12</text><circle cx="110" cy="215" r="16" class="f-surface s-line"/><text x="110" y="220" text-anchor="middle" class="t" style="font-weight:700">D</text><text x="110" y="249" text-anchor="middle" class="t-mono" style="font-size:11.5px">2/3</text><circle cx="330" cy="200" r="16" class="f-surface s-line"/><text x="330" y="205" text-anchor="middle" class="t" style="font-weight:700">E</text><text x="330" y="234" text-anchor="middle" class="t-mono" style="font-size:11.5px">6/11</text><circle cx="430" cy="265" r="16" class="f-surface s-line"/><text x="430" y="270" text-anchor="middle" class="t" style="font-weight:700">F</text><text x="430" y="299" text-anchor="middle" class="t-mono" style="font-size:11.5px">7/10</text><circle cx="250" cy="275" r="16" class="f-surface s-line"/><text x="250" y="280" text-anchor="middle" class="t" style="font-weight:700">G</text><text x="250" y="309" text-anchor="middle" class="t-mono" style="font-size:11.5px">8/9</text><text x="500" y="26" class="t" style="font-weight:700">[방문 시각, 끝난 시각]</text><text x="500" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">0</text><text x="520" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">1</text><text x="540" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><text x="560" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">3</text><text x="580" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">4</text><text x="600" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">5</text><text x="620" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">6</text><text x="640" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">7</text><text x="660" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">8</text><text x="680" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">9</text><text x="700" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">10</text><text x="720" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">11</text><text x="740" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">12</text><text x="760" y="292" text-anchor="middle" class="t-mono" style="font-size:10.5px">13</text><rect x="494" y="52" width="272" height="26" rx="13" class="f-acc-soft s-acc"/><text x="630" y="70" text-anchor="middle" class="t" style="font-weight:700">A</text><rect x="514" y="96" width="72" height="26" rx="13" class="f-acc-soft s-acc"/><text x="550" y="114" text-anchor="middle" class="t" style="font-weight:700">B</text><rect x="534" y="140" width="32" height="26" rx="13" class="f-acc-soft s-acc"/><text x="550" y="158" text-anchor="middle" class="t" style="font-weight:700">D</text><rect x="594" y="96" width="152" height="26" rx="13" class="f-acc-soft s-acc"/><text x="670" y="114" text-anchor="middle" class="t" style="font-weight:700">C</text><rect x="614" y="140" width="112" height="26" rx="13" class="f-acc-soft s-acc"/><text x="670" y="158" text-anchor="middle" class="t" style="font-weight:700">E</text><rect x="634" y="184" width="72" height="26" rx="13" class="f-acc-soft s-acc"/><text x="670" y="202" text-anchor="middle" class="t" style="font-weight:700">F</text><rect x="654" y="228" width="32" height="26" rx="13" class="f-acc-soft s-acc"/><text x="670" y="246" text-anchor="middle" class="t" style="font-weight:700">G</text>
+      </svg></div>
+      <figcaption><b>그림 12-4.</b> 방향 그래프를 A부터 DFS했다. 정점 아래 숫자는 방문 시각/끝난 시각이다. 굵은 선은 트리 간선, 긴 점선은 역방향, 실선(초록)은 앞방향, 짧은 점선은 교차 간선이다. 오른쪽은 정점마다 [방문, 끝] 구간을 DFS 트리의 깊이별 줄에 그린 것으로, 구간끼리 엇갈리지 않는다.</figcaption>
+    </figure>
+    <p>그림 12-4의 시각은 A 0/13, B 1/4, C 5/12, D 2/3, E 6/11, F 7/10, G 8/9다. 역방향 간선은 D→A와 F→C다. D는 아직 끝나지 않은 A로 돌아가므로 A → B → D → A라는 사이클이 있다는 증거다. 실제로 방향 그래프에 사이클이 있는 것과 DFS가 역방향 간선을 찾는 것은 동치다. 이 사실은 <a href="dag.html">13장</a>에서 사이클 찾기와 위상 정렬의 바탕이 된다. 앞방향 간선 A→E는 이미 끝난 자손 E로 가는 지름길이고, 교차 간선 C→D는 먼저 끝난 B 쪽 가지로 건너간다.</p>
+    <h3>재귀 깊이라는 함정</h3>
+    <p>DFS의 시간도 BFS처럼 O(V + E)다. 다른 점은 공간에 있다. BFS의 큐는 한 레벨의 폭만큼, DFS의 스택은 지금 경로의 길이만큼 자란다. 교차로 50,000곳이 한 줄로 이어진 경로를 재귀 DFS로 훑으면 호출이 50,000겹 쌓인다. CPython의 기본 재귀 한도는 1,000이어서(<code>sys.getrecursionlimit()</code>) <code>RecursionError</code>가 난다. 한도를 올릴 수는 있지만 실제 스택 메모리가 넘칠 수 있으므로, 큰 그래프에서는 스택을 직접 쓰는 반복문으로 바꾼다. 아래 코드는 재귀판과 같은 순서로 정점을 방문한다.</p>
+<pre class="codebox"><span class="k">def</span> dfs_iter(adj, s):
+    seen = [<span class="k">False</span>] * len(adj)
+    seen[s] = <span class="k">True</span>
+    order = [s]
+    stack = [iter(adj[s])]              <span class="c"># 정점마다 "다음에 볼 이웃"을 기억한다</span>
+    <span class="k">while</span> stack:
+        <span class="k">for</span> v <span class="k">in</span> stack[-<span class="n">1</span>]:
+            <span class="k">if not</span> seen[v]:
+                seen[v] = <span class="k">True</span>
+                order.append(v)
+                stack.append(iter(adj[v]))
+                <span class="k">break</span>
+        <span class="k">else</span>:                           <span class="c"># 이웃을 다 봤으면 되돌아간다</span>
+            stack.pop()
+    <span class="k">return</span> order</pre>
+    <div class="callout warn"><strong>흔한 실수: 스택에 이웃을 한꺼번에 넣기</strong><p>BFS 코드에서 큐를 스택으로만 바꾸면(꺼낼 때 맨 뒤에서) DFS처럼 보이지만, 방문 순서가 재귀 DFS와 다르고 방문 시각·끝난 시각도 얻을 수 없다. 이웃을 한꺼번에 넣고 나중에 꺼내므로 “지금 경로”라는 개념이 사라지기 때문이다. 연결 요소 세기처럼 방문 여부만 필요하면 상관없지만, 사이클 찾기나 위상 정렬처럼 끝난 시각이 필요한 곳에서는 위의 반복자 방식이나 재귀를 쓴다.</p></div>
+
+    <div class="sim" id="sim-dfs">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>DFS를 한 단계씩: 스택, 시각, 간선의 종류</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-dfs"></canvas></div>
+        <pre class="codebox trace" id="dfs-code"><span class="ln">visit(u):</span><span class="ln">  pre[u] ← 시각++ ; 스택에 u</span><span class="ln">  for v in 이웃(u):</span><span class="ln">    if v 처음 봄: visit(v) ▷ 트리</span><span class="ln">    elif v가 스택에 있음: ▷ 역방향</span><span class="ln">    else: ▷ 앞방향·교차·이미 봄</span><span class="ln">  post[u] ← 시각++ ; 스택에서 u</span></pre>
+      </div>
+      <div class="vars" id="dfs-vars"></div>
+      <div class="qcells" id="dfs-st"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 정점(스택 맨 위)</span><span><i style="background:var(--c2)"></i>스택에 있음</span><span><i style="background:var(--ok)"></i>끝남 · 트리 간선</span><span><i style="background:var(--c1)"></i>역방향</span><span><i style="background:var(--c3)"></i>앞방향</span><span><i style="background:var(--c4)"></i>교차</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="dfs-g"><button data-value="book" class="on">교과서 예(무방향)</button><button data-value="dir">그림 12-4(방향)</button><button data-value="rand">무작위 방향 그래프</button></div></div>
+        <div class="btn-row"><button class="btn" id="dfs-new">다시 뽑기</button></div>
+        <div class="stepper" id="dfs-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">트리 간선</span><span class="v" id="dfs-o1">—</span></div>
+        <div class="stat"><span class="k">역방향 간선(사이클 신호)</span><span class="v" id="dfs-o2">—</span></div>
+        <div class="stat"><span class="k">가장 깊었던 스택</span><span class="v" id="dfs-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 교과서 예에서 BFS와 같은 그래프인데 스택이 5칸 넘게 깊어지는 것을 보자. ② ‘그림 12-4’를 끝까지 넘기면 그림과 같은 시각과 간선 종류가 나온다. 정점 아래 숫자는 방문 시각/끝난 시각이다. ③ 무작위 방향 그래프에서 역방향 간선이 0개인 경우를 찾아보자. 그 그래프에는 사이클이 없다(<a href="dag.html">13장</a>의 DAG). 정점을 누르면 출발점이 바뀌고, 출발점에서 닿지 않는 정점은 번호 순으로 새로 시작한다.</div>
+    </div>
+
+    <p>BFS와 DFS의 규칙을 정말 손에 익혔는지는 직접 순서를 맞혀 보면 안다. 아래에서는 알고리즘 대신 여러분이 다음에 방문할 정점을 고른다.</p>
+    <div class="sim" id="sim-pick">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>다음에 방문할 정점을 골라라</h3></div>
+      <div class="sim-view"><canvas id="cv-pick"></canvas></div>
+      <div class="practice-msg" id="pick-msg">A에서 출발한다. 다음에 방문할 정점을 눌러 보자.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>탐색</span><div class="seg" id="pick-mode"><button data-value="bfs" class="on">BFS</button><button data-value="dfs">DFS</button></div></div>
+        <div class="btn-row"><button class="btn" id="pick-hint">힌트</button><button class="btn primary" id="pick-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="pick-o1">—</span></div>
+        <div class="stat"><span class="k">방문한 정점</span><span class="v" id="pick-o2">—</span></div>
+        <div class="stat"><span class="k">방문 순서</span><span class="v" id="pick-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 이웃은 글자 순으로 본다. BFS에서는 다음에 큐에서 꺼낼 정점을, DFS에서는 다음에 처음 들어갈 정점을 고른다. 화면에는 방문한 정점(초록, 숫자는 방문 순서)과 트리 간선만 보인다. 큐나 스택은 머릿속에 그려야 한다. DFS에서 막다른 곳에 이르면 되돌아가는 단계는 건너뛰고 다음에 새로 들어갈 정점만 고른다. 틀리면 왜 틀렸는지 알려 주고, 힌트는 정답 정점을 점선으로 표시한다.</div>
+    </div>
+  </section>
+
+  <section id="grid">
+    <h2>격자 미로와 다중 출발 BFS</h2>
+    <p>게임의 지도, 로봇 청소기의 방, 바둑판 모양 도시처럼 칸으로 나뉜 공간도 그래프다. 벽이 아닌 칸이 정점이고, 상하좌우로 맞닿은 칸끼리 간선이 있다. 이런 그래프는 인접 리스트를 따로 만들 필요가 없다. 칸 (r, c)의 이웃은 (r ± 1, c)와 (r, c ± 1)로 그때그때 계산하면 된다. 간선을 저장하지 않고 규칙으로 정하는 그래프를 <span class="term">암묵적 그래프</span><span class="en">(implicit graph)</span>라고 한다. R × C 격자는 정점이 RC개, 간선이 약 2RC개이므로 BFS는 O(RC)다.</p>
+    <p>미로에서 출발점부터 도착점까지 가장 짧은 길을 원하면 BFS를 쓴다. DFS도 길을 찾기는 하지만 처음 찾은 길이 짧다는 보장이 없다. 벽이 하나도 없는 15 × 25 빈 방에서 왼쪽 S(7행 1열)부터 오른쪽 T(7행 23열)까지 가 보자. 이웃을 위·오른쪽·아래·왼쪽 순서로 볼 때, BFS가 찾은 경로는 간선 22개로 직선거리 그대로다. DFS가 찾은 경로는 간선 52개다. 위로 끝까지 올라간 뒤 벽을 따라 방을 빙 돌다가 T에 부딪히기 때문이다. 대신 이 빈 방에서 T를 찾기까지 BFS는 297칸, DFS는 53칸을 탐색했다. DFS가 운 좋게 덜 볼 때도 있지만 그 길은 최단이 아니다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">벽이 없는 빈 방에서 BFS는 S에서 T까지 간선 22개짜리 직선 경로를 찾는다. 이웃을 위·오른쪽·아래·왼쪽 순서로 보는 DFS가 처음 찾는 경로는 얼마나 길까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘빈 방’을 누르고 BFS와 DFS를 번갈아 골라 보자.</p><div class="opts">
+      <button class="opt">22로 같다. 벽이 없으니 돌아갈 이유가 없다</button><button class="opt">조금 길다(24~30)</button><button class="opt" data-correct>두 배 넘게 길다</button>
+    </div><div class="quiz-exp">DFS는 먼저 본 방향(위)으로 막힐 때까지 가고, 그다음 오른쪽 벽, 아래쪽 벽을 따라 돌다가 T를 만난다. 경로는 52칸이다. DFS는 “지금 갈 수 있는 곳으로 계속 간다”는 규칙만 지킬 뿐 거리를 재지 않는다. 간선 수가 가장 적은 길이 필요하면 레벨 순서를 지키는 BFS를 써야 한다.</div></div>
+
+    <h3>가장 가까운 배달 기사: 출발점이 여럿일 때</h3>
+    <p>골목지도에는 피크 시간에 배달 기사 2,000명이 흩어져 있다. 모든 교차로에 대해 “가장 가까운 기사까지 몇 블록인가”를 알고 싶다. 기사마다 BFS를 한 번씩 돌리면 2,000 × 31만 = 6.2억 번 일한다. 더 좋은 방법이 있다. 기사 2,000명을 <b>모두 거리 0으로 처음부터 큐에 넣고</b> BFS를 한 번만 돌린다. 이것을 <span class="term">다중 출발 BFS</span><span class="en">(multi-source BFS)</span>라고 한다. 모든 기사와 간선 하나로 이어진 가상의 출발점 하나를 두고 BFS를 돌린 것과 같으므로, 각 교차로의 dist는 가장 가까운 기사까지의 거리가 되고, 그 교차로를 처음 발견하게 한 기사가 가장 가까운 기사다. 시간은 31만 번, O(V + E) 그대로다.</p>
+<pre class="codebox"><span class="k">def</span> nearest_rider(grid, riders):
+    R, C = len(grid), len(grid[<span class="n">0</span>])
+    dist = [[-<span class="n">1</span>] * C <span class="k">for</span> _ <span class="k">in</span> range(R)]
+    q = deque()
+    <span class="k">for</span> r, c <span class="k">in</span> riders:                 <span class="c"># 출발점을 모두 거리 0으로 넣는다</span>
+        dist[r][c] = <span class="n">0</span>
+        q.append((r, c))
+    <span class="k">while</span> q:
+        r, c = q.popleft()
+        <span class="k">for</span> dr, dc <span class="k">in</span> ((-<span class="n">1</span>, <span class="n">0</span>), (<span class="n">0</span>, <span class="n">1</span>), (<span class="n">1</span>, <span class="n">0</span>), (<span class="n">0</span>, -<span class="n">1</span>)):
+            nr, nc = r + dr, c + dc
+            <span class="k">if</span> <span class="n">0</span> &lt;= nr &lt; R <span class="k">and</span> <span class="n">0</span> &lt;= nc &lt; C <span class="k">and</span> grid[nr][nc] != <span class="s">'#'</span> <span class="k">and</span> dist[nr][nc] == -<span class="n">1</span>:
+                dist[nr][nc] = dist[r][c] + <span class="n">1</span>
+                q.append((nr, nc))
+    <span class="k">return</span> dist</pre>
+
+    <div class="sim" id="sim-maze">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>미로 그리기: BFS와 DFS, 그리고 여러 기사</h3></div>
+      <div class="sim-view"><canvas id="cv-maze"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>탐색한 칸</span><span><i style="background:var(--accent)"></i>지금 칸 · 찾은 경로</span><span><i style="background:var(--text-dim)"></i>벽</span><span>다중 출발: 칸 색 = 가장 가까운 기사</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>탐색</span><div class="seg" id="maze-alg"><button data-value="bfs" class="on">BFS</button><button data-value="dfs">DFS</button><button data-value="multi">다중 출발 BFS(기사)</button></div></div>
+        <div class="ctrl"><span>누르면</span><div class="seg" id="maze-tool"><button data-value="wall" class="on">벽 그리기·지우기</button><button data-value="s">S 옮기기</button><button data-value="t">T 옮기기</button><button data-value="rider">기사 놓기·빼기</button></div></div>
+        <div class="btn-row"><button class="btn" id="maze-scatter">흩어진 벽</button><button class="btn" id="maze-perfect">완전 미로</button><button class="btn" id="maze-empty">빈 방</button></div>
+        <div class="stepper" id="maze-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">탐색한 칸 BFS / DFS</span><span class="v" id="maze-o1">—</span></div>
+        <div class="stat"><span class="k">경로 길이 BFS / DFS</span><span class="v" id="maze-o2">—</span></div>
+        <div class="stat"><span class="k">기사에게서 가장 먼 칸</span><span class="v" id="maze-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 칸을 누르거나 끌어 벽을 그린다. 바꾸면 결과가 바로 끝까지 보이고, ‘처음’을 누르면 탐색을 다시 재생한다. ① ‘빈 방’에서 DFS의 경로가 방을 빙 도는 것을 보자. ② ‘완전 미로’(어느 두 칸 사이에도 길이 하나뿐인 미로)에서는 BFS와 DFS의 경로 길이가 같다. 길이 하나뿐이면 최단도 그 길이다. ③ ‘다중 출발 BFS’에서 기사를 놓거나 빼 보자(5명까지). 칸마다 가장 가까운 기사의 색으로 칠해지고, 경계는 두 기사에게서 거리가 같은 곳이다. 벽으로 막힌 칸은 어느 기사에게서도 닿지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="comp">
+    <h2>연결 요소와 섬 개수</h2>
+    <p>골목지도의 데이터를 받았더니 도로가 끊긴 곳이 있어 섬처럼 떨어진 동네가 생겼다고 하자. 떨어진 덩어리가 몇 개인지, 어느 교차로가 어느 덩어리에 속하는지 알아야 배달 가능 지역을 정할 수 있다. 서로 경로로 오갈 수 있는 정점들의 가장 큰 묶음을 <span class="term">연결 요소</span><span class="en">(connected component)</span>라고 한다. 연결 그래프는 연결 요소가 하나다.</p>
+    <p>세는 방법은 간단하다. 정점을 차례로 보다가 아직 방문하지 않은 정점을 만나면 개수를 하나 올리고, 거기서 BFS나 DFS를 돌려 닿는 정점을 모두 같은 번호로 표시한다. 탐색 한 번이 요소 하나를 통째로 칠하므로 탐색을 시작한 횟수가 곧 요소의 수다. 탐색들이 정점과 간선을 합쳐서 한 번씩만 보므로 전체 시간은 여전히 O(V + E)다.</p>
+<pre class="codebox"><span class="k">def</span> count_components(adj):
+    seen = [<span class="k">False</span>] * len(adj)
+    count = <span class="n">0</span>
+    <span class="k">for</span> s <span class="k">in</span> range(len(adj)):
+        <span class="k">if</span> seen[s]:
+            <span class="k">continue</span>
+        count += <span class="n">1</span>                      <span class="c"># 새 요소를 찾았다</span>
+        seen[s] = <span class="k">True</span>
+        q = deque([s])
+        <span class="k">while</span> q:
+            u = q.popleft()
+            <span class="k">for</span> v <span class="k">in</span> adj[u]:
+                <span class="k">if not</span> seen[v]:
+                    seen[v] = <span class="k">True</span>
+                    q.append(v)
+    <span class="k">return</span> count</pre>
+    <p>코딩 테스트에 자주 나오는 “섬의 개수”도 같은 문제다. 땅 칸과 물 칸으로 된 지도에서 이어진 땅 덩어리를 센다. 무엇을 “이어졌다”고 볼지가 답을 바꾼다. 상하좌우만 이웃으로 보면(4방향) 대각선으로만 맞닿은 땅은 다른 섬이고, 대각선까지 이웃으로 보면(8방향) 같은 섬이다. 아래 시뮬레이터의 기본 지도에서 4방향으로 이으면 섬이 9개, 8방향으로 이으면 5개다. 같은 칸을 같은 순서로 칠하는 이 탐색을 그림 프로그램의 ‘페인트 통’ 기능 이름을 따서 <span class="term">플러드 필</span><span class="en">(flood fill)</span>이라고도 부른다.</p>
+    <p>간선이 하나씩 추가되는 상황(도로가 새로 개통될 때마다 요소 수를 알고 싶을 때)이라면 매번 탐색을 새로 하는 대신 서로소 집합 자료구조로 두 요소를 합친다. 이 방법은 <a href="mst.html">15장</a>에서 다룬다. 방향 그래프에서 “서로 오갈 수 있는” 묶음은 강한 연결 요소라고 하며 <a href="dag.html">13장</a>에서 다룬다.</p>
+
+    <div class="sim" id="sim-island">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>섬의 개수: 훑으며 칠하기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-isl"></canvas></div>
+        <pre class="codebox trace" id="isl-code"><span class="ln">섬 ← 0</span><span class="ln">for 칸 in 왼→오, 위→아래:</span><span class="ln">  if 땅이고 번호가 없음:</span><span class="ln">    섬 ← 섬 + 1</span><span class="ln">    BFS로 이어진 땅에 번호 매기기</span><span class="ln">return 섬</span></pre>
+      </div>
+      <div class="vars" id="isl-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>이웃</span><div class="seg" id="isl-conn"><button data-value="4" class="on">4방향(상하좌우)</button><button data-value="8">8방향(대각선 포함)</button></div></div>
+        <div class="btn-row"><button class="btn" id="isl-new">새 지도</button><button class="btn" id="isl-clear">모두 물로</button></div>
+        <div class="stepper" id="isl-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">섬</span><span class="v" id="isl-o1">—</span></div>
+        <div class="stat"><span class="k">땅 칸</span><span class="v" id="isl-o2">—</span></div>
+        <div class="stat"><span class="k">칸을 살핀 횟수</span><span class="v" id="isl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 칸을 누르거나 끌면 땅과 물이 바뀐다. ① 4방향과 8방향을 오가며 대각선으로만 맞닿은 땅이 하나로 합쳐지는 곳을 찾자. ② 한 단계씩 넘기면 바깥 루프가 칸을 차례로 훑다가, 번호 없는 땅을 만날 때만 BFS가 그 섬 전체를 칠한다. 이미 칠한 칸은 바깥 루프가 다시 만나도 건너뛴다. ③ ‘칸을 살핀 횟수’는 바깥 루프가 본 칸 수에 BFS가 이웃을 확인한 횟수를 더한 것으로, 칸 수와 땅 칸 수에 비례한다. 섬 색은 구분을 위한 것이며 다섯 가지 색을 돌려 쓴다.</div>
+    </div>
+  </section>
+
+  <section id="bip">
+    <h2>이분 그래프: 두 색으로 칠하기</h2>
+    <p>시험 감독관이 과목 여러 개를 오전과 오후 두 시간대에 나눠 배치하려 한다. 같은 학생이 듣는 두 과목은 같은 시간대에 둘 수 없다. 과목을 정점으로, “같은 시간대에 둘 수 없음”을 간선으로 그리면, 이 문제는 정점을 두 색으로 칠하되 간선 양 끝이 다른 색이 되게 할 수 있는가로 바뀐다. 이렇게 정점을 두 묶음으로 나누어 모든 간선이 두 묶음 사이에만 놓이게 할 수 있는 그래프를 <span class="term">이분 그래프</span><span class="en">(bipartite graph)</span>라고 한다. 배달 기사와 주문, 지원자와 일자리처럼 두 종류의 대상 사이의 관계도 이분 그래프이며, 이런 그래프에서 짝을 맺는 문제는 <a href="flow.html">16장</a>에서 다룬다.</p>
+    <p>판정은 BFS 하나로 된다. 출발점을 색 0으로 칠하고, 꺼낸 정점의 칠해지지 않은 이웃을 반대 색으로 칠한다. 이미 칠해진 이웃이 같은 색이면 이분 그래프가 아니다. 칠할 때 선택의 여지가 없다는 점이 중요하다. 출발점의 색을 정하면 연결 요소 안의 모든 정점의 색이 레벨의 홀짝으로 강제되므로, 이 방법이 실패하면 어떤 방법으로도 칠할 수 없다.</p>
+<pre class="codebox"><span class="k">def</span> is_bipartite(adj):
+    color = [-<span class="n">1</span>] * len(adj)
+    <span class="k">for</span> s <span class="k">in</span> range(len(adj)):       <span class="c"># 연결 요소마다 따로 칠한다</span>
+        <span class="k">if</span> color[s] != -<span class="n">1</span>:
+            <span class="k">continue</span>
+        color[s] = <span class="n">0</span>
+        q = deque([s])
+        <span class="k">while</span> q:
+            u = q.popleft()
+            <span class="k">for</span> v <span class="k">in</span> adj[u]:
+                <span class="k">if</span> color[v] == -<span class="n">1</span>:
+                    color[v] = <span class="n">1</span> - color[u]
+                    q.append(v)
+                <span class="k">elif</span> color[v] == color[u]:
+                    <span class="k">return False</span>
+    <span class="k">return True</span></pre>
+    <p>실패했을 때 무엇이 잘못인지도 말할 수 있다. <b>그래프가 이분 그래프인 것과 홀수 길이의 사이클이 없는 것은 동치다.</b> 홀수 사이클을 두 색으로 번갈아 칠하면 한 바퀴 돈 끝에서 반드시 같은 색끼리 만난다. 거꾸로, BFS가 같은 색 이웃 u–v를 만났다고 하자. 같은 색이면 레벨의 홀짝이 같고, 무방향 간선의 양 끝은 레벨이 1 넘게 차이 나지 않으므로 u와 v는 같은 레벨 d에 있다. BFS 트리에서 두 정점의 가장 가까운 공통 조상을 레벨 a라고 하면, 조상에서 u로 내려가는 길(d − a)과 v로 내려가는 길(d − a)에 간선 u–v를 더한 사이클의 길이는 2(d − a) + 1, 홀수다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="두 색으로 칠한 사다리 모양 이분 그래프와 간선 B–C를 더해 생긴 홀수 사이클">
+<text x="20" y="24" class="t" style="font-weight:700">(가) 사다리: 이분 그래프</text><line x1="78.2" y1="149.2" x2="124.2" y2="106.8" class="s-line" stroke-width="2"/><line x1="78.2" y1="170.8" x2="124.2" y2="213.2" class="s-line" stroke-width="2"/><line x1="152" y1="96" x2="195.4" y2="96" class="s-line" stroke-width="2"/><line x1="144.1" y1="210.2" x2="203.3" y2="109.8" class="s-line" stroke-width="2"/><line x1="152" y1="224" x2="195.4" y2="224" class="s-line" stroke-width="2"/><line x1="227.4" y1="96" x2="270.8" y2="96" class="s-line" stroke-width="2"/><line x1="219.5" y1="210.2" x2="278.7" y2="109.8" class="s-line" stroke-width="2"/><line x1="227.4" y1="224" x2="270.8" y2="224" class="s-line" stroke-width="2"/><line x1="298.6" y1="106.8" x2="344.6" y2="149.2" class="s-line" stroke-width="2"/><line x1="298.6" y1="213.2" x2="344.6" y2="170.8" class="s-line" stroke-width="2"/><circle cx="66.4" cy="160" r="16" class="s-line" style="fill:var(--c3)"/><text x="66.4" y="165" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">A</text><circle cx="136" cy="96" r="16" class="s-line" style="fill:var(--c4)"/><text x="136" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">B</text><circle cx="136" cy="224" r="16" class="s-line" style="fill:var(--c4)"/><text x="136" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">C</text><circle cx="211.4" cy="96" r="16" class="s-line" style="fill:var(--c3)"/><text x="211.4" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">D</text><circle cx="211.4" cy="224" r="16" class="s-line" style="fill:var(--c3)"/><text x="211.4" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">E</text><circle cx="286.8" cy="96" r="16" class="s-line" style="fill:var(--c4)"/><text x="286.8" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">F</text><circle cx="286.8" cy="224" r="16" class="s-line" style="fill:var(--c4)"/><text x="286.8" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">G</text><circle cx="356.4" cy="160" r="16" class="s-line" style="fill:var(--c3)"/><text x="356.4" y="165" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">H</text><text x="420" y="24" class="t" style="font-weight:700">(나) B–C를 더하면: 홀수 사이클 A–B–C</text><line x1="478.2" y1="149.2" x2="524.2" y2="106.8" style="stroke:var(--bad)" stroke-width="2.5" stroke-dasharray="6 4"/><line x1="478.2" y1="170.8" x2="524.2" y2="213.2" style="stroke:var(--bad)" stroke-width="2.5" stroke-dasharray="6 4"/><line x1="552" y1="96" x2="595.4" y2="96" class="s-line" stroke-width="2"/><line x1="544.1" y1="210.2" x2="603.3" y2="109.8" class="s-line" stroke-width="2"/><line x1="552" y1="224" x2="595.4" y2="224" class="s-line" stroke-width="2"/><line x1="627.4" y1="96" x2="670.8" y2="96" class="s-line" stroke-width="2"/><line x1="619.5" y1="210.2" x2="678.7" y2="109.8" class="s-line" stroke-width="2"/><line x1="627.4" y1="224" x2="670.8" y2="224" class="s-line" stroke-width="2"/><line x1="698.6" y1="106.8" x2="744.6" y2="149.2" class="s-line" stroke-width="2"/><line x1="698.6" y1="213.2" x2="744.6" y2="170.8" class="s-line" stroke-width="2"/><line x1="536" y1="112" x2="536" y2="208" style="stroke:var(--bad)" stroke-width="3.5"/><circle cx="466.4" cy="160" r="16" class="s-line" style="fill:var(--c3)"/><text x="466.4" y="165" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">A</text><circle cx="536" cy="96" r="16" class="s-line" style="fill:var(--c4)"/><text x="536" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">B</text><circle cx="536" cy="224" r="16" class="s-line" style="fill:var(--c4)"/><text x="536" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">C</text><circle cx="611.4" cy="96" r="16" class="s-line" style="fill:var(--c3)"/><text x="611.4" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">D</text><circle cx="611.4" cy="224" r="16" class="s-line" style="fill:var(--c3)"/><text x="611.4" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">E</text><circle cx="686.8" cy="96" r="16" class="s-line" style="fill:var(--c4)"/><text x="686.8" y="101" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">F</text><circle cx="686.8" cy="224" r="16" class="s-line" style="fill:var(--c4)"/><text x="686.8" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">G</text><circle cx="756.4" cy="160" r="16" class="s-line" style="fill:var(--c3)"/><text x="756.4" y="165" text-anchor="middle" class="t" style="fill:var(--on-accent)" style="font-weight:700">H</text>
+      </svg></div>
+      <figcaption><b>그림 12-5.</b> (가) 교과서 예는 BFS 레벨의 홀짝으로 칠하면 모든 간선이 두 색 사이에 놓인다. 사이클이 모두 길이 4다. (나) 간선 B–C를 하나 더하면 같은 색끼리 이어지고(굵은 선), 길이 3인 사이클 A–B–C가 생겨 어떻게 칠해도 두 색으로는 안 된다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-bip">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>두 색칠 판정과 홀수 사이클 찾기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bip"></canvas></div>
+        <pre class="codebox trace" id="bip-code"><span class="ln">for s in 정점: if 색[s] 없음:</span><span class="ln">  색[s] ← 0; 큐 ← [s]</span><span class="ln">  while 큐:</span><span class="ln">    u ← 큐.앞에서 꺼내기()</span><span class="ln">    for v in 이웃(u):  ▷ 다른 색이면 통과</span><span class="ln">      if 색[v] 없음: 색[v] ← 1 − 색[u]; 큐에 v</span><span class="ln">      elif 색[v] = 색[u]: return 이분 아님</span><span class="ln">return 이분 그래프</span></pre>
+      </div>
+      <div class="vars" id="bip-vars"></div>
+      <div class="practice-msg" id="bip-msg"></div>
+      <div class="legend"><span><i style="background:var(--c3)"></i>색 0</span><span><i style="background:var(--c4)"></i>색 1</span><span><i style="background:var(--accent)"></i>지금 꺼낸 정점</span><span><i style="background:var(--bad)"></i>같은 색끼리 이은 간선 · 홀수 사이클</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="bip-ex"><button data-value="book" class="on">교과서 예</button><button data-value="odd">B–C 추가</button><button data-value="c5">오각형</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn" id="bip-clear">모두 지우기</button></div>
+        <div class="stepper" id="bip-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">판정</span><span class="v" id="bip-o1">—</span></div>
+        <div class="stat"><span class="k">색 0 · 색 1 정점 수</span><span class="v" id="bip-o2">—</span></div>
+        <div class="stat"><span class="k">찾은 홀수 사이클</span><span class="v" id="bip-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 그래프를 고치면 판정이 바로 끝까지 보인다. 빈 곳을 누르면 정점(12개까지), 두 정점을 차례로 누르면 간선이 생기거나 지워진다. ① 교과서 예에 간선을 하나씩 더해 보자. 같은 색 두 정점을 이으면 홀수 사이클이 생기고, 다른 색을 이으면 여전히 이분 그래프다. ② 오각형(길이 5 사이클)은 어디서 출발해도 실패한다. ③ 찾은 사이클의 길이는 언제나 홀수다. 위 증명처럼 BFS 트리의 두 가지와 충돌 간선으로 만든 사이클이기 때문이다.</div>
+    </div>
+  </section>
+
+  <section id="choose">
+    <h2>어느 탐색을 쓸까</h2>
+    <p>BFS와 DFS는 같은 O(V + E) 시간에 같은 정점들을 방문한다. 차이는 방문 순서와 그 순서가 덤으로 주는 정보다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>질문</th><th>도구</th><th>이유</th></tr></thead>
+      <tbody>
+        <tr><td>간선 수가 가장 적은 경로, 레벨</td><td>BFS</td><td>레벨 순서로 방문하므로 처음 발견할 때의 거리가 최단</td></tr>
+        <tr><td>가장 가까운 여러 출발점</td><td>다중 출발 BFS</td><td>출발점을 모두 거리 0으로 넣고 한 번에</td></tr>
+        <tr><td>가중치가 0과 1뿐인 최단 경로</td><td>0-1 BFS</td><td>덱의 앞(0)과 뒤(1)에 넣어 거리 순서 유지</td></tr>
+        <tr><td>연결 요소, 섬 개수, 도달 가능성</td><td>아무거나</td><td>방문 여부만 필요</td></tr>
+        <tr><td>이분 그래프 판정</td><td>BFS(또는 DFS)</td><td>레벨의 홀짝이 색을 정한다</td></tr>
+        <tr><td>사이클 찾기, 위상 정렬, 강한 연결 요소</td><td>DFS</td><td>끝난 시각과 역방향 간선이 필요(<a href="dag.html">13장</a>)</td></tr>
+        <tr><td>가중치가 있는 최단 경로</td><td>BFS 아님</td><td>다익스트라·벨만-포드(<a href="shortest.html">14장</a>)</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="steps-box">
+      <li><b>정점과 간선을 먼저 정한다.</b> 무엇이 상태(교차로, 칸, 과목)이고 무엇이 한 번의 이동(도로, 한 칸 이동, 충돌)인지 적는다. 격자처럼 이웃을 계산할 수 있으면 간선을 저장하지 않는다.</li>
+      <li><b>밀도를 본다.</b> E가 V²보다 훨씬 작으면 인접 리스트, 정점이 작고 빽빽하거나 이웃 여부를 자주 물으면 인접 행렬을 쓴다.</li>
+      <li><b>필요한 답의 모양을 본다.</b> 거리·레벨이면 BFS, 끝난 순서·사이클이면 DFS, 방문 여부뿐이면 아무거나 쓴다. 가중치가 있으면 14장으로 간다.</li>
+      <li><b>방문 표시 시점을 지킨다.</b> BFS는 큐에 넣을 때 표시한다. 꺼낼 때 표시하면 같은 정점이 큐에 여러 번 들어간다.</li>
+      <li><b>깊이를 걱정한다.</b> 정점이 수만 개 넘게 한 줄로 이어질 수 있으면 재귀 DFS 대신 명시적 스택을 쓴다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>그래프는 정점과 간선으로 “무엇이 무엇과 이어졌나”만 남긴 모형이다. 무방향 그래프에서 차수의 합은 2E다. 골목지도의 평균 차수는 5.2로, 희소 그래프다.</li>
+    <li>인접 행렬은 Θ(V²) 공간에 이웃 여부를 O(1)에 답하고, 인접 리스트는 Θ(V + E) 공간에 이웃 나열을 차수만큼의 시간에 한다. 골목지도에서 행렬은 1비트씩이어도 312.5 MB, 리스트는 약 2.28 MB다.</li>
+    <li>BFS는 큐로 레벨 순서를 지키며, 무가중치 그래프에서 간선 수가 가장 적은 경로를 O(V + E)에 찾는다. 방문 표시는 큐에 넣을 때 한다.</li>
+    <li>DFS는 스택(재귀)으로 한 길을 끝까지 가고 되돌아온다. 방문·끝난 시각은 괄호 구조를 이루고, 방향 그래프에서 역방향 간선은 사이클의 증거다.</li>
+    <li>격자는 이웃을 계산으로 정하는 암묵적 그래프다. 최단 경로는 BFS로 찾고, DFS가 찾은 길은 훨씬 길 수 있다.</li>
+    <li>출발점이 여럿이면 모두 거리 0으로 큐에 넣고 BFS를 한 번만 돌린다(다중 출발 BFS). 기사 2,000명을 따로 돌리는 6.2억 번이 31만 번으로 준다.</li>
+    <li>연결 요소의 수는 탐색을 새로 시작한 횟수다. 섬 개수는 이웃을 4방향으로 보느냐 8방향으로 보느냐에 따라 달라진다.</li>
+    <li>이분 그래프는 BFS 레벨의 홀짝으로 칠해 판정하며, 홀수 사이클이 없는 것과 동치다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>정점 10,000개, 간선 30,000개인 무방향 그래프가 있다. 인접 행렬의 칸 수는 인접 리스트의 항목 수의 대략 몇 배일까?</p><div class="opts">
+      <button class="opt">약 3배</button><button class="opt">약 170배</button><button class="opt" data-correct>약 1,700배</button><button class="opt">약 17만 배</button>
+    </div><div class="quiz-exp">행렬은 10,000² = 1억 칸이다. 무방향 간선은 리스트에 두 번 들어가므로 항목은 60,000개다. 1억 ÷ 60,000 ≈ 1,667, 약 1,700배다. 3배는 간선 수와 정점 수의 비일 뿐이고, 170배와 17만 배는 자릿수를 잘못 센 값이다. 간선을 한 번씩만 세어도(30,000개) 약 3,300배로 자릿수는 같다.</div></div>
+    <div class="quiz-q"><p>무방향 그래프의 간선이 S–A, S–B, A–C, B–C, B–D, C–E, D–E다. S에서 BFS를 돌릴 때 E의 dist는?</p><div class="opts">
+      <button class="opt">2</button><button class="opt" data-correct>3</button><button class="opt">4</button><button class="opt">5</button>
+    </div><div class="quiz-exp">레벨 1은 A와 B, 레벨 2는 C와 D(A나 B의 이웃), E는 C나 D의 이웃이므로 레벨 3이다. 방문 순서는 S, A, B, C, D, E다. 경로 S–B–D–E와 S–A–C–E 모두 간선 3개이고, 간선 2개로 가는 길은 없다.</div></div>
+    <div class="quiz-q"><p>앞 문제의 그래프를 S부터 재귀 DFS로 훑는다(이웃은 글자 순). 들어가는 순서는?</p><div class="opts">
+      <button class="opt" data-correct>S, A, C, B, D, E</button><button class="opt">S, A, B, C, D, E</button><button class="opt">S, A, C, E, D, B</button><button class="opt">S, B, D, E, C, A</button>
+    </div><div class="quiz-exp">S의 첫 이웃 A로, A의 새 이웃 C로, C의 이웃 중 글자 순으로 처음 안 간 B로 간다. B에서 D, D에서 E로 간다. 두 번째 보기는 BFS의 순서다. 세 번째는 C에서 B보다 E를 먼저 본 경우, 네 번째는 이웃을 거꾸로 본 경우다.</div></div>
+    <div class="quiz-q"><p>BFS 코드에서 방문 표시를 큐에 <b>넣을 때</b>가 아니라 <b>꺼낼 때</b> 하도록 바꿨다(이미 표시된 정점을 꺼내면 건너뛴다). 무엇이 달라지나?</p><div class="opts">
+      <button class="opt">거리가 틀려진다</button><button class="opt">방문하지 못하는 정점이 생긴다</button><button class="opt">DFS와 같은 순서가 된다</button><button class="opt" data-correct>같은 정점이 큐에 여러 번 들어가 큐가 커진다</button>
+    </div><div class="quiz-exp">표시하기 전까지는 여러 이웃이 같은 정점을 각자 큐에 넣는다. 큐는 FIFO이므로 가장 먼저 들어간 복사본이 가장 먼저 꺼내져 거리는 여전히 맞고, 모든 정점을 방문한다. 하지만 큐에 최대 E개 가까이 쌓여 메모리와 시간이 낭비된다. 순서가 DFS가 되려면 스택을 써야 한다.</div></div>
+    <div class="quiz-q"><p>방향 그래프를 DFS했더니 간선 u → v를 볼 때 v가 아직 끝나지 않고 스택에 있었다. 무엇을 알 수 있나?</p><div class="opts">
+      <button class="opt">u에서 v로 가는 경로가 그 간선 하나뿐이다</button><button class="opt" data-correct>그래프에 사이클이 있다</button><button class="opt">v는 u의 자손이다</button><button class="opt">그래프가 이분 그래프가 아니다</button>
+    </div><div class="quiz-exp">스택 위의 v는 u의 조상이다. 트리 간선을 따라 v에서 u로 내려오는 길이 있고, 간선 u → v가 v로 돌아가므로 사이클이 생긴다. 이것이 역방향 간선이다. v는 자손이 아니라 조상이며, 이분 그래프 여부는 사이클의 홀짝을 봐야 알 수 있다.</div></div>
+    <div class="quiz-q"><p>격자 지도에 배달 기사 k명이 있다. 모든 칸에서 가장 가까운 기사까지의 거리를 다중 출발 BFS로 구할 때 시간은? (칸 수 V, 이웃 관계 수 E)</p><div class="opts">
+      <button class="opt">O(k(V + E))</button><button class="opt">O(kV + E)</button><button class="opt" data-correct>O(V + E)</button><button class="opt">O((V + E) log k)</button>
+    </div><div class="quiz-exp">기사 k명을 처음에 모두 큐에 넣는 데 O(k) ≤ O(V)가 들고, 그 뒤는 보통 BFS와 같아서 칸마다 한 번 넣고 꺼내며 이웃 관계를 한 번씩 본다. 기사마다 따로 돌리면 O(k(V + E))다. 가중치가 없으니 우선순위 큐의 로그도 필요 없다.</div></div>
+    <div class="quiz-q"><p>다음 중 이분 그래프가 <b>아닌</b> 것은?</p><div class="opts">
+      <button class="opt" data-correct>정점 5개가 고리 모양으로 이어진 사이클</button><button class="opt">정점 6개가 고리 모양으로 이어진 사이클</button><button class="opt">아무 트리</button><button class="opt">상하좌우로 이은 격자</button>
+    </div><div class="quiz-exp">길이 5인 사이클은 홀수 사이클이라 두 색으로 칠할 수 없다. 길이 6은 번갈아 칠하면 된다. 트리는 사이클이 없으니 레벨의 홀짝으로 칠하면 되고, 격자는 체스판처럼 (행 + 열)의 홀짝으로 칠하면 된다.</div></div>
+    <div class="quiz-q"><p>3 × 3 지도에서 네 모서리와 가운데만 땅이다(체스판 모양). 4방향과 8방향으로 센 섬의 개수는 각각?</p><div class="opts">
+      <button class="opt">1개, 1개</button><button class="opt">5개, 5개</button><button class="opt">4개, 1개</button><button class="opt" data-correct>5개, 1개</button>
+    </div><div class="quiz-exp">땅 다섯 칸은 서로 상하좌우로는 맞닿지 않아 4방향이면 5개의 섬이다. 가운데 칸은 네 모서리와 모두 대각선으로 맞닿으므로 8방향이면 하나로 이어진다. 문제에서 “이어짐”을 어떻게 정의했는지 먼저 확인해야 하는 이유다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const LB = (v) => (v < 26 ? String.fromCharCode(65 + v) : "#" + v);
+  const PAD = 26;
+  const toPx = (xy, w, h) => xy.map(([x, y]) => [PAD + x * (w - 2 * PAD), PAD + y * (h - 2 * PAD)]);
+  const fromPx = (x, y, w, h) => [ST.clamp((x - PAD) / (w - 2 * PAD), 0, 1), ST.clamp((y - PAD) / (h - 2 * PAD), 0, 1)];
+  const nodeAt = (pos, x, y, r) => { let best = null, bd = r; pos.forEach(([a, b], i) => { const d = Math.hypot(a - x, b - y); if (d <= bd) { bd = d; best = i; } }); return best; };
+  const BOOK_XY = [[0.03, 0.5], [0.25, 0.08], [0.25, 0.92], [0.5, 0.08], [0.5, 0.92], [0.75, 0.08], [0.75, 0.92], [0.97, 0.5]];
+  const BOOK = { n: 8, edges: [[0, 1], [0, 2], [1, 3], [2, 3], [2, 4], [3, 5], [4, 5], [4, 6], [5, 7], [6, 7]], directed: false, xy: BOOK_XY };
+  const DIR = { n: 7, edges: [[0, 1], [0, 2], [0, 4], [1, 3], [2, 3], [2, 4], [3, 0], [4, 5], [5, 2], [5, 6]], directed: true, xy: [[220, 45], [110, 120], [330, 120], [110, 215], [330, 200], [430, 265], [250, 275]].map(([x, y]) => [(x - 110) / 320, (y - 45) / 230]) };
+  const clone = (g) => ({ n: g.n, edges: g.edges.map((e) => e.slice()), directed: !!g.directed, xy: g.xy.map((p) => p.slice()) });
+
+  function drawGraph(ctx, g, pos, o) {
+    const P = ST.palette(), r = o.r || 15;
+    g.edges.forEach((e, i) => {
+      const [u, v] = e, st = (o.edge && o.edge(i, e)) || {}, a = pos[u], b = pos[v];
+      const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+      const x1 = a[0] + ux * r, y1 = a[1] + uy * r, x2 = b[0] - ux * (r + 1), y2 = b[1] - uy * (r + 1);
+      if (g.directed) ST.arrow(ctx, x1, y1, x2, y2, { color: st.color || P.faint, lw: st.lw || 1.6, dash: st.dash, head: 9 });
+      else { ctx.strokeStyle = st.color || P.faint; ctx.lineWidth = st.lw || 1.6; ctx.setLineDash(st.dash || []); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]); }
+    });
+    for (let v = 0; v < g.n; v++) {
+      const [x, y] = pos[v], st = (o.node && o.node(v)) || {};
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = st.fill || P.surface; ctx.fill();
+      ctx.lineWidth = st.lw || 1.5; ctx.strokeStyle = st.stroke || P.border; ctx.setLineDash(st.dash || []); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, LB(v), x, y + 0.5, { align: "center", size: r > 13 ? 13 : 11.5, bold: true, color: st.text || P.text });
+      if (st.sub != null && st.sub !== "") ST.text(ctx, String(st.sub), x, y + r + 9, { align: "center", size: 11, mono: true, color: P.dim });
+    }
+  }
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+  const cellsHtml = (label, arr, fmt) => `<span class="k">${label}</span>` + (arr.length ? arr.map(fmt).join("") : `<span class="k">(비어 있음)</span>`);
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function sortedGraph(g) {
+    const edges = g.edges.map(([u, v, w]) => (g.directed || u < v ? [u, v, w] : [v, u, w]));
+    edges.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    return { n: g.n, edges, directed: !!g.directed, xy: g.xy };
+  }
+  function bfsStates(g, s) {
+    const r = AL.bfs(g, s), n = g.n, dist = new Array(n).fill(Infinity), parent = new Array(n).fill(-1), q = [s], done = [];
+    dist[s] = 0;
+    const snap = (line, u, v, extra) => Object.assign({ line, u, v, q: q.slice(), dist: dist.slice(), parent: parent.slice(), done: done.slice() }, extra || {});
+    const states = [snap(0, -1, -1)];
+    r.trace.forEach((t) => {
+      if (t[0] === "visit") { q.shift(); done.push(t[1]); states.push(snap(2, t[1], -1)); }
+      else { const [, u, v, f] = t; if (f) { dist[v] = dist[u] + 1; parent[v] = u; q.push(v); } states.push(snap(f ? 6 : 4, u, v, { found: f })); }
+    });
+    states.push(snap(1, -1, -1, { end: true }));
+    return { states, res: r };
+  }
+  function dfsStates(g, s) {
+    const r = AL.dfs(g, s, { all: true }), n = g.n, pre = new Array(n).fill(-1), post = new Array(n).fill(-1), stack = [], kind = {}, id = {};
+    g.edges.forEach(([u, v], i) => { id[u + "," + v] = i; if (!g.directed) id[v + "," + u] = i; });
+    let clock = 0;
+    const snap = (line, u, v, k) => ({ line, u, v, k, stack: stack.slice(), pre: pre.slice(), post: post.slice(), kind: Object.assign({}, kind) });
+    const states = [snap(0, -1, -1, null)];
+    r.trace.forEach((t) => {
+      if (t[0] === "enter") { pre[t[1]] = clock++; stack.push(t[1]); states.push(snap(1, t[1], -1, null)); }
+      else if (t[0] === "leave") { post[t[1]] = clock++; stack.pop(); states.push(snap(6, t[1], -1, null)); }
+      else { const [, u, v, k] = t, e = id[u + "," + v]; if (kind[e] == null) kind[e] = k; states.push(snap(k === "tree" ? 3 : k === "back" ? 4 : 5, u, v, k)); }
+    });
+    return { states, res: r };
+  }
+  function visitState(g, s, mode, k) {
+    const r = mode === "bfs" ? AL.bfs(g, s) : AL.dfs(g, s), seen = new Set(), dist = new Array(g.n).fill(Infinity), q = [s], stack = [];
+    dist[s] = 0;
+    let visits = 0;
+    for (const t of r.trace) {
+      if (t[0] === "visit" || t[0] === "enter") { if (visits === k) break; visits++; seen.add(t[1]); if (t[0] === "visit") q.shift(); else stack.push(t[1]); }
+      else if (t[0] === "leave") stack.pop();
+      else if (mode === "bfs" && t[3]) { dist[t[2]] = dist[t[1]] + 1; q.push(t[2]); }
+    }
+    return { order: r.order, seen, dist, q, stack };
+  }
+  function judgeVisit(g, s, mode, k, v) {
+    const nm = (x) => String.fromCharCode(65 + x), st = visitState(g, s, mode, k), want = st.order[k], A = AL.adj(g);
+    if (v === want) return { ok: true, want, why: "" };
+    const bad = (why) => ({ ok: false, want, why });
+    if (st.seen.has(v)) return bad(`${nm(v)}는 이미 방문한 정점이다. 한 정점은 한 번만 방문한다.`);
+    if (mode === "bfs") {
+      if (st.q.indexOf(v) < 0) return bad(`${nm(v)}는 아직 발견되지 않았다. 지금까지 방문한 정점의 이웃만 큐에 들어 있다.`);
+      return bad(`${nm(v)}도 큐에 있지만 맨 앞은 ${nm(want)}다(레벨 ${st.dist[want]}). 큐는 먼저 발견한 정점부터 꺼낸다.`);
+    }
+    const top = st.stack[st.stack.length - 1], adjTo = (u) => A[u].some((e) => e.to === v);
+    if (adjTo(top)) return bad(`${nm(top)}의 방문하지 않은 이웃 중 글자가 가장 빠른 ${nm(want)}부터 들어간다.`);
+    const lower = st.stack.slice(0, -1).reverse().find(adjTo);
+    if (lower != null) return bad(`${nm(lower)}로 되돌아가기 전에, 더 최근에 들어간 ${nm(top)}에서 갈 곳(${nm(want)})이 남아 있다.`);
+    return bad(`${nm(v)}는 지금 경로(스택)의 어느 정점과도 이어져 있지 않다. 되돌아가며 갈 곳을 찾는다.`);
+  }
+  function gridBFS(wall, R, C, sources, target) {
+    const N = R * C, dist = new Array(N).fill(-1), src = new Array(N).fill(-1), parent = new Array(N).fill(-1), order = [], q = [], D4 = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+    sources.forEach((s, i) => { if (s >= 0 && s < N && !wall[s] && dist[s] < 0) { dist[s] = 0; src[s] = i; q.push(s); } });
+    let head = 0, found = false;
+    while (head < q.length) {
+      const u = q[head++]; order.push(u);
+      if (u === target) { found = true; break; }
+      const r = Math.floor(u / C), c = u % C;
+      for (const [dr, dc] of D4) {
+        const rr = r + dr, cc = c + dc; if (rr < 0 || rr >= R || cc < 0 || cc >= C) continue;
+        const v = rr * C + cc; if (wall[v] || dist[v] >= 0) continue;
+        dist[v] = dist[u] + 1; src[v] = src[u]; parent[v] = u; q.push(v);
+      }
+    }
+    const path = [];
+    if (found) for (let v = target; v !== -1; v = parent[v]) path.unshift(v);
+    return { dist, src, parent, order, path, found };
+  }
+  function gridDFS(wall, R, C, s, t) {
+    const N = R * C, seen = new Array(N).fill(false), parent = new Array(N).fill(-1), order = [], D4 = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+    if (wall[s]) return { order, parent, path: [], found: false };
+    const stack = [[s, 0]]; seen[s] = true; order.push(s);
+    let found = s === t;
+    while (stack.length && !found) {
+      const top = stack[stack.length - 1], u = top[0];
+      if (top[1] >= 4) { stack.pop(); continue; }
+      const [dr, dc] = D4[top[1]++], rr = Math.floor(u / C) + dr, cc = (u % C) + dc;
+      if (rr < 0 || rr >= R || cc < 0 || cc >= C) continue;
+      const v = rr * C + cc; if (wall[v] || seen[v]) continue;
+      seen[v] = true; parent[v] = u; order.push(v); stack.push([v, 0]);
+      if (v === t) found = true;
+    }
+    const path = [];
+    if (found) for (let v = t; v !== -1; v = parent[v]) path.unshift(v);
+    return { order, parent, path, found };
+  }
+  function makeMaze(R, C, kind, seed) {
+    const r = AL.rng(seed), N = R * C;
+    if (kind === "empty") return new Array(N).fill(0);
+    if (kind === "scatter") return AL.range(N, () => (r() < 0.3 ? 1 : 0));
+    const wall = new Array(N).fill(1), stack = [[1, 1]];
+    wall[C + 1] = 0;
+    while (stack.length) {
+      const [y, x] = stack[stack.length - 1], opts = [[-2, 0], [0, 2], [2, 0], [0, -2]].filter(([dy, dx]) => y + dy > 0 && y + dy < R - 1 && x + dx > 0 && x + dx < C - 1 && wall[(y + dy) * C + x + dx]);
+      if (!opts.length) { stack.pop(); continue; }
+      const [dy, dx] = opts[r.int(opts.length)];
+      wall[(y + dy / 2) * C + x + dx / 2] = 0; wall[(y + dy) * C + x + dx] = 0; stack.push([y + dy, x + dx]);
+    }
+    return wall;
+  }
+  function gridGraph(wall, R, C) {
+    const edges = [];
+    for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
+      const u = i * C + j; if (wall[u]) continue;
+      if (j + 1 < C && !wall[u + 1]) edges.push([u, u + 1]);
+      if (i + 1 < R && !wall[u + C]) edges.push([u, u + C]);
+    }
+    return { n: R * C, edges, directed: false };
+  }
+  function islandTrace(land, R, C, diag) {
+    const N = R * C, lab = new Array(N).fill(-1), trace = [], NB = diag ? [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]] : [[-1, 0], [0, 1], [1, 0], [0, -1]];
+    let count = 0, looks = 0;
+    for (let i = 0; i < N; i++) {
+      trace.push(["scan", i]); looks++;
+      if (!land[i] || lab[i] >= 0) continue;
+      lab[i] = count; trace.push(["new", i, count]);
+      const q = [i]; let h = 0;
+      while (h < q.length) {
+        const u = q[h++], r = Math.floor(u / C), c = u % C;
+        for (const [dr, dc] of NB) {
+          const rr = r + dr, cc = c + dc; if (rr < 0 || rr >= R || cc < 0 || cc >= C) continue;
+          looks++; const v = rr * C + cc;
+          if (land[v] && lab[v] < 0) { lab[v] = count; q.push(v); trace.push(["fill", v, count]); }
+        }
+      }
+      count++;
+    }
+    return { count, lab, trace, looks };
+  }
+  function islandMap(R, C, seed) {
+    const r = AL.rng(seed), a = AL.range(R * C, () => (r() < 0.42 ? 1 : 0));
+    return a.map((x, v) => {
+      const i = Math.floor(v / C), j = v % C; let s = 0;
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) { const y = i + di, z = j + dj; if (y >= 0 && y < R && z >= 0 && z < C) s += a[y * C + z]; }
+      return s >= 5 || (x && s >= 4) ? 1 : 0;
+    });
+  }
+  function bipartiteTrace(g) {
+    const n = g.n, A = AL.adj(g), color = new Array(n).fill(-1), parent = new Array(n).fill(-1), trace = [];
+    let conflict = null;
+    for (let s = 0; s < n && !conflict; s++) {
+      if (color[s] >= 0) continue;
+      color[s] = 0; trace.push(["start", s]);
+      const q = [s]; let h = 0;
+      while (h < q.length && !conflict) {
+        const u = q[h++]; trace.push(["visit", u]);
+        for (const { to: v } of A[u]) {
+          if (color[v] < 0) { color[v] = 1 - color[u]; parent[v] = u; q.push(v); trace.push(["color", u, v, color[v]]); }
+          else if (color[v] === color[u]) { conflict = [u, v]; trace.push(["conflict", u, v]); break; }
+          else trace.push(["ok", u, v]);
+        }
+      }
+    }
+    let cycle = null;
+    if (conflict) {
+      const up = (x) => { const p = []; for (; x !== -1; x = parent[x]) p.push(x); return p; };
+      const pu = up(conflict[0]), pv = up(conflict[1]), lca = pu.find((x) => pv.includes(x));
+      cycle = pu.slice(0, pu.indexOf(lca) + 1).concat(pv.slice(0, pv.indexOf(lca)).reverse());
+    }
+    return { ok: !conflict, color, conflict, cycle, trace };
+  }
+  function sparseGraph(n, seed) {
+    const r = AL.rng(seed), m = Math.round(2.6 * n), key = new Set(), edges = [];
+    const add = (u, v) => { const k = Math.min(u, v) * n + Math.max(u, v); if (u === v || key.has(k)) return false; key.add(k); edges.push([u, v]); return true; };
+    for (let v = 1; v < n; v++) add(r.int(v), v);
+    while (edges.length < m) add(r.int(n), r.int(n));
+    return { n, edges, directed: false };
+  }
+  function denseGraph(n, seed) {
+    const r = AL.rng(seed), edges = [];
+    for (let v = 1; v < n; v++) { const p = r.int(v); for (let u = 0; u < v; u++) if (u === p || r() < 0.5) edges.push([u, v]); }
+    return { n, edges, directed: false };
+  }
+  function bfsScan(g, rep) {
+    const n = g.n, seen = new Uint8Array(n), q = [0];
+    let head = 0, ops = 0; seen[0] = 1;
+    if (rep === "matrix") {
+      const M = new Uint8Array(n * n); g.edges.forEach(([u, v]) => { M[u * n + v] = 1; M[v * n + u] = 1; });
+      while (head < q.length) { const u = q[head++]; ops++; for (let v = 0; v < n; v++) { ops++; if (M[u * n + v] && !seen[v]) { seen[v] = 1; q.push(v); } } }
+    } else {
+      const A = AL.adj(g);
+      while (head < q.length) { const u = q[head++]; ops++; for (const { to } of A[u]) { ops++; if (!seen[to]) { seen[to] = 1; q.push(to); } } }
+    }
+    return ops;
+  }
+
+  /* ---------- 행렬과 리스트 편집기 ---------- */
+  {
+    const EX = { n: 5, edges: [[0, 1], [0, 2], [1, 2], [2, 3], [3, 4]], directed: false, xy: [[0.1, 0.2], [0.45, 0.05], [0.35, 0.75], [0.7, 0.55], [0.95, 0.9]] };
+    let g = clone(EX), sel = null, view = null, pos = [];
+    const msg = (t, cls) => { const el = $("rep-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const update = () => {
+      const n = g.n, M = AL.range(n, () => new Array(n).fill(0)), A = AL.adj(sortedGraph(g));
+      g.edges.forEach(([u, v]) => { M[u][v] = 1; if (!g.directed) M[v][u] = 1; });
+      $("rep-mat").innerHTML = n ? `<table><tr><th></th>${AL.range(n).map((j) => `<th>${LB(j)}</th>`).join("")}</tr>` + M.map((row, i) => `<tr><th>${LB(i)}</th>${row.map((x) => `<td${x ? ' class="hl"' : ""}>${x}</td>`).join("")}</tr>`).join("") + "</table>" : "(정점 없음)";
+      $("rep-list").textContent = n ? A.map((nb, i) => `${LB(i)} → ${nb.length ? nb.map((e) => LB(e.to)).join(", ") : "∅"}`).join("\n") : "(정점 없음)";
+      const items = A.reduce((a, b) => a + b.length, 0);
+      ST.stat("rep-o1", `${n} · ${g.edges.length}`); ST.stat("rep-o2", ST.num(n * n) + "<small>칸</small>");
+      ST.stat("rep-o3", items + `<small>개 (${g.directed ? "E" : "2E"})</small>`); ST.stat("rep-o4", String(items));
+      if (view) view.redraw();
+    };
+    const dir = ST.seg("rep-dir", (v) => { g.directed = v === "d"; if (!g.directed) { const seen = new Set(); g.edges = g.edges.filter(([u, w]) => { const k = Math.min(u, w) + "," + Math.max(u, w); if (seen.has(k)) return false; seen.add(k); return true; }); } update(); });
+    update();
+    view = ST.canvas("#cv-rep", (ctx, w, h) => {
+      const P = ST.palette(); pos = toPx(g.xy, w, h);
+      if (!g.n) ST.text(ctx, "빈 곳을 눌러 정점을 만들자", w / 2, h / 2, { align: "center", color: P.dim });
+      drawGraph(ctx, g, pos, { r: w < 480 ? 13 : 15, edge: () => ({ color: P.dim, lw: 2 }), node: (v) => (v === sel ? { fill: P.accent, text: P.onAccent, stroke: P.accent } : {}) });
+    }, { aspect: 0.45, minHeight: 220, maxHeight: 320 });
+    let moved = false, start = null;
+    ST.drag("#cv-rep", {
+      hit: (x, y) => { const v = nodeAt(pos, x, y, 22); if (v != null) { moved = false; start = [x, y]; } return v; },
+      move: (v, x, y) => { if (Math.hypot(x - start[0], y - start[1]) > 5) moved = true; if (moved) { g.xy[v] = fromPx(x, y, view.w, view.h); view.redraw(); } },
+      end: (v) => {
+        if (moved) return;
+        if (sel == null) { sel = v; msg(`${LB(v)}를 골랐다. 이을 정점을 누르자(같은 정점을 다시 누르면 취소).`); }
+        else if (sel === v) { sel = null; msg("선택을 취소했다."); }
+        else {
+          const i = g.edges.findIndex(([a, b]) => (a === sel && b === v) || (!g.directed && a === v && b === sel));
+          if (i >= 0) { g.edges.splice(i, 1); msg(`간선 ${LB(sel)}${g.directed ? "→" : "–"}${LB(v)}를 지웠다.`); }
+          else { g.edges.push([sel, v]); msg(`간선 ${LB(sel)}${g.directed ? "→" : "–"}${LB(v)}를 그었다.`, "ok"); }
+          sel = null;
+        }
+        update();
+      },
+      empty: (x, y) => { if (g.n >= 10) { msg("정점은 10개까지만 만든다.", "bad"); return; } g.xy.push(fromPx(x, y, view.w, view.h)); g.n++; sel = null; msg(`정점 ${LB(g.n - 1)}를 만들었다.`, "ok"); update(); },
+    });
+    $("rep-del").onclick = () => {
+      if (sel == null) { msg("먼저 지울 정점을 눌러 고르자.", "bad"); return; }
+      const d = sel; g.xy.splice(d, 1); g.n--; g.edges = g.edges.filter(([a, b]) => a !== d && b !== d).map(([a, b]) => [a > d ? a - 1 : a, b > d ? b - 1 : b]); sel = null; msg("정점을 지웠다. 번호가 뒤에서 하나씩 당겨진다."); update();
+    };
+    $("rep-clear").onclick = () => { g = { n: 0, edges: [], directed: dir() === "d", xy: [] }; sel = null; msg("모두 지웠다. 빈 곳을 눌러 정점을 만들자."); update(); };
+    $("rep-ex").onclick = () => { g = clone(EX); g.directed = dir() === "d"; sel = null; msg("예제 그래프로 돌아왔다."); update(); };
+  }
+
+  /* ---------- 행렬 BFS vs 리스트 BFS 횟수 ---------- */
+  {
+    const NS = [16, 32, 64, 128, 256, 512, 1024], cache = {};
+    let view = null;
+    const data = (kind) => cache[kind] || (cache[kind] = NS.map((n) => { const g = kind === "sparse" ? sparseGraph(n, 1) : denseGraph(n, 1); return { n, E: g.edges.length, m: bfsScan(g, "matrix"), l: bfsScan(g, "list") }; }));
+    const kind = ST.seg("cost-kind", () => view && view.redraw()), ni = ST.range("cost-n", (i) => ST.num(NS[i]), () => view && view.redraw());
+    view = ST.canvas("#cv-cost", (ctx, w, h) => {
+      const P = ST.palette(), D = data(kind()), i = ni(), k = kind();
+      const theoE = (n) => (k === "sparse" ? 2.6 * n : (n * (n - 1)) / 4 + n / 2);
+      const xs = []; for (let n = 16; n <= 1024; n *= 1.25) xs.push(n); xs.push(1024);
+      ST.chart(ctx, null, {
+        x: [16, 1024], y: [10, 2e6], logX: true, logY: true, xTicks: NS, xFmt: (v) => ST.num(v), yFmt: (v) => ST.kn ? ST.kn(v) : String(v), xLabel: "정점 수 V (로그)", yLabel: "본 횟수 (로그)",
+        series: [{ data: xs.map((n) => [n, n + n * n]), color: P.c1, width: 1.5, dash: [5, 4] }, { data: xs.map((n) => [n, n + 2 * theoE(n)]), color: P.c2, width: 1.5, dash: [5, 4] }],
+        points: D.map((d) => ({ x: d.n, y: d.m, color: P.c1, r: 4.5 })).concat(D.map((d) => ({ x: d.n, y: d.l, color: P.c2, r: 4.5 }))),
+        vlines: [{ x: NS[i], color: P.dim }],
+      });
+      const d = D[i];
+      ST.stat("cost-o1", ST.num(d.m) + "<small>번</small>"); ST.stat("cost-o2", ST.num(d.l) + `<small>번 (E = ${ST.num(d.E)})</small>`); ST.stat("cost-o3", ST.num(d.m / d.l, 1) + "<small>배</small>");
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* ---------- BFS 재생기 ---------- */
+  {
+    let seed = 1, g = sortedGraph(BOOK), s = 0, B = bfsStates(g, s), view = null, pos = [], sp = null;
+    const build = () => { g = gk() === "book" ? sortedGraph(BOOK) : sortedGraph(AL.geoGraph(12, seed)); if (s >= g.n) s = 0; B = bfsStates(g, s); if (sp) sp.reset(); };
+    const gk = ST.seg("bfs-g", () => { s = 0; build(); });
+    const show = (k) => {
+      const st = B.states[Math.min(k, B.states.length - 1)];
+      setCode("bfs-code", st.line);
+      $("bfs-vars").innerHTML = `u = <b>${st.u >= 0 ? LB(st.u) : "—"}</b> &nbsp; v = <b>${st.v >= 0 ? LB(st.v) : "—"}</b> &nbsp; ${st.v >= 0 ? `dist[v] = <b>${st.dist[st.v] === Infinity ? "∞" : st.dist[st.v]}</b>` : ""} &nbsp; 방문 마침 <b>${st.done.length}</b>/${g.n}${st.end ? " &nbsp; <b>큐가 비어 끝</b>" : ""}`;
+      $("bfs-q").innerHTML = cellsHtml("큐(앞 → 뒤)", st.q, (v) => `<span class="cell hot2">${LB(v)}<small> ${st.dist[v]}</small></span>`);
+      const checks = B.states.slice(0, k + 1).filter((x) => x.line === 4 || x.line === 6).length;
+      ST.stat("bfs-o1", LB(s)); ST.stat("bfs-o2", checks + `<small>번 / 2E = ${2 * g.edges.length}</small>`); ST.stat("bfs-o3", Math.max(...B.states.slice(0, k + 1).map((x) => x.q.length)) + "<small>개</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("bfs-step", { total: () => B.states.length - 1, onStep: show, speed: 3 });
+    view = ST.canvas("#cv-bfs", (ctx, w, h) => {
+      const P = ST.palette(), st = B.states[Math.min(sp.k(), B.states.length - 1)], inQ = new Set(st.q), done = new Set(st.done);
+      pos = toPx(g.xy, w, h);
+      drawGraph(ctx, g, pos, {
+        r: w < 400 ? 12 : 14,
+        edge: (i, [a, b]) => ((a === st.u && b === st.v) || (b === st.u && a === st.v) ? { color: P.accent, lw: 3.5 } : st.parent[b] === a || st.parent[a] === b ? { color: P.ok, lw: 3 } : { color: P.faint, lw: 1.5 }),
+        node: (v) => {
+          const sub = st.dist[v] === Infinity ? "" : st.dist[v];
+          if (v === st.u) return { fill: P.accent, stroke: P.accent, text: P.onAccent, sub };
+          if (v === st.v) return { fill: inQ.has(v) ? P.c2 : done.has(v) ? P.ok : P.surface, stroke: P.accent, lw: 3, text: inQ.has(v) || done.has(v) ? P.onAccent : P.text, sub };
+          if (inQ.has(v)) return { fill: P.c2, stroke: P.c2, text: P.onAccent, sub };
+          if (done.has(v)) return { fill: P.ok, stroke: P.ok, text: P.onAccent, sub };
+          return { sub };
+        },
+      });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 340 });
+    show(0);
+    ST.drag("#cv-bfs", { hit: (x, y) => nodeAt(pos, x, y, 20), move: () => {}, end: (v) => { s = v; B = bfsStates(g, s); sp.reset(); } });
+    $("bfs-new").onclick = () => { seed++; s = 0; gk.set("rand"); };
+  }
+
+  /* ---------- DFS 재생기 ---------- */
+  {
+    let seed = 1, g = sortedGraph(BOOK), s = 0, D = dfsStates(g, s), view = null, pos = [], sp = null;
+    const randDir = (sd) => { const b = AL.geoGraph(10, sd), r = AL.rng(sd + 500); return sortedGraph({ n: b.n, xy: b.xy, directed: true, edges: b.edges.map(([u, v]) => (r() < 0.5 ? [u, v] : [v, u])) }); };
+    const build = () => { const k = gk(); g = k === "book" ? sortedGraph(BOOK) : k === "dir" ? sortedGraph(DIR) : randDir(seed); if (s >= g.n) s = 0; D = dfsStates(g, s); if (sp) sp.reset(); };
+    const gk = ST.seg("dfs-g", () => { s = 0; build(); });
+    const KC = (P) => ({ tree: { color: P.ok, lw: 3 }, back: { color: P.c1, lw: 2.5, dash: [7, 4] }, forward: { color: P.c3, lw: 2.5 }, cross: { color: P.c4, lw: 2.5, dash: [2, 3] }, seen: { color: P.faint, lw: 1.5 } });
+    const show = (k) => {
+      const st = D.states[Math.min(k, D.states.length - 1)], names = { tree: "트리", back: "역방향", forward: "앞방향", cross: "교차", seen: "이미 본 간선" };
+      setCode("dfs-code", st.line);
+      $("dfs-vars").innerHTML = `u = <b>${st.u >= 0 ? LB(st.u) : "—"}</b> &nbsp; ${st.v >= 0 ? `v = <b>${LB(st.v)}</b> → <b>${names[st.k]}</b>` : ""} &nbsp; 시각 = <b>${st.pre.filter((x) => x >= 0).length + st.post.filter((x) => x >= 0).length}</b>`;
+      $("dfs-st").innerHTML = cellsHtml("스택(바닥 → 위)", st.stack, (v, i) => `<span class="cell ${i === st.stack.length - 1 ? "hot" : "hot2"}">${LB(v)}</span>`);
+      const kinds = Object.values(st.kind);
+      ST.stat("dfs-o1", kinds.filter((x) => x === "tree").length + "<small>개</small>"); ST.stat("dfs-o2", kinds.filter((x) => x === "back").length + "<small>개</small>");
+      ST.stat("dfs-o3", Math.max(...D.states.slice(0, k + 1).map((x) => x.stack.length)) + "<small>칸</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("dfs-step", { total: () => D.states.length - 1, onStep: show, speed: 3 });
+    view = ST.canvas("#cv-dfs", (ctx, w, h) => {
+      const P = ST.palette(), st = D.states[Math.min(sp.k(), D.states.length - 1)], onS = new Set(st.stack), top = st.stack[st.stack.length - 1], kc = KC(P);
+      pos = toPx(g.xy, w, h);
+      drawGraph(ctx, g, pos, {
+        r: w < 400 ? 12 : 14,
+        edge: (i, [a, b]) => ((a === st.u && b === st.v) || (!g.directed && b === st.u && a === st.v) ? { color: P.accent, lw: 3.5 } : st.kind[i] ? kc[st.kind[i]] : { color: P.faint, lw: 1.2, dash: [2, 4] }),
+        node: (v) => {
+          const sub = st.pre[v] < 0 ? "" : st.pre[v] + "/" + (st.post[v] < 0 ? "" : st.post[v]);
+          if (v === top) return { fill: P.accent, stroke: P.accent, text: P.onAccent, sub };
+          if (onS.has(v)) return { fill: P.c2, stroke: P.c2, text: P.onAccent, sub };
+          if (st.post[v] >= 0) return { fill: P.ok, stroke: P.ok, text: P.onAccent, sub };
+          return { sub };
+        },
+      });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 340 });
+    show(0);
+    ST.drag("#cv-dfs", { hit: (x, y) => nodeAt(pos, x, y, 20), move: () => {}, end: (v) => { s = v; D = dfsStates(g, s); sp.reset(); } });
+    $("dfs-new").onclick = () => { seed++; s = 0; gk.set("rand"); };
+  }
+
+  /* ---------- 직접 해보기: 다음 방문 정점 ---------- */
+  {
+    let seed = 3, g = null, k = 1, order = [], right = 0, tries = 0, hint = -1, view = null, pos = [];
+    const msg = (t, cls) => { const el = $("pick-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const fresh = () => { g = sortedGraph(AL.geoGraph(9, seed)); order = mode() === "bfs" ? AL.bfs(g, 0).order : AL.dfs(g, 0).order; k = 1; hint = -1; msg(`A에서 출발한다. ${mode() === "bfs" ? "BFS가 큐에서 다음에 꺼낼" : "DFS가 다음에 처음 들어갈"} 정점을 눌러 보자.`); upd(); };
+    const parentOf = () => (mode() === "bfs" ? AL.bfs(g, 0).parent : AL.dfs(g, 0).parent);
+    const upd = () => {
+      ST.stat("pick-o1", `${right} / ${tries}`); ST.stat("pick-o2", `${k} / ${g.n}`); ST.stat("pick-o3", order.slice(0, k).map(LB).join(" "));
+      if (view) view.redraw();
+    };
+    const mode = ST.seg("pick-mode", () => fresh());
+    view = ST.canvas("#cv-pick", (ctx, w, h) => {
+      if (!g) return;
+      const P = ST.palette(), vis = order.slice(0, k), par = parentOf(), idx = (v) => vis.indexOf(v);
+      pos = toPx(g.xy, w, h);
+      drawGraph(ctx, g, pos, {
+        r: w < 400 ? 14 : 16,
+        edge: (i, [a, b]) => ((idx(a) >= 0 && idx(b) >= 0 && (par[b] === a || par[a] === b)) ? { color: P.ok, lw: 3 } : { color: P.faint, lw: 1.6 }),
+        node: (v) => {
+          if (v === hint) return { stroke: P.accent, lw: 3, dash: [4, 3] };
+          if (idx(v) >= 0) return { fill: P.ok, stroke: v === vis[vis.length - 1] ? P.accent : P.ok, lw: v === vis[vis.length - 1] ? 3 : 1.5, text: P.onAccent, sub: idx(v) + 1 };
+          return {};
+        },
+      });
+    }, { aspect: 0.55, minHeight: 240, maxHeight: 340 });
+    fresh();
+    ST.drag("#cv-pick", {
+      hit: (x, y) => nodeAt(pos, x, y, 22), move: () => {},
+      end: (v) => {
+        if (k >= g.n) { msg("모두 방문했다. ‘새 문제’를 누르자."); return; }
+        tries++;
+        const j = judgeVisit(g, 0, mode(), k, v);
+        if (j.ok) { right++; k++; hint = -1; msg(k >= g.n ? `정답! 모든 정점을 ${mode() === "bfs" ? "BFS" : "DFS"} 순서로 방문했다: ${order.map(LB).join(" ")}` : `정답! ${LB(v)}를 방문했다.`, "ok"); }
+        else msg("아니다. " + j.why, "bad");
+        upd();
+      },
+    });
+    $("pick-hint").onclick = () => { if (k < g.n) { hint = order[k]; msg(`점선으로 표시한 ${LB(hint)}가 다음이다.`); upd(); } };
+    $("pick-new").onclick = () => { seed++; fresh(); };
+  }
+
+  /* ---------- 미로 ---------- */
+  {
+    const R = 15, C = 25;
+    let wall = makeMaze(R, C, "scatter", 1), S = 7 * C + 1, T = 7 * C + 23, riders = [2 * C + 4, 12 * C + 12, 3 * C + 20], seedM = 1, res = null, view = null, sp = null;
+    wall[S] = 0; wall[T] = 0;
+    const calc = () => {
+      const b = gridBFS(wall, R, C, [S], T), d = gridDFS(wall, R, C, S, T), m = gridBFS(wall, R, C, riders, -1);
+      res = { b, d, m };
+      ST.stat("maze-o1", `${b.order.length} / ${d.order.length}<small>칸</small>`);
+      ST.stat("maze-o2", b.found ? `${b.path.length - 1} / ${d.path.length - 1}<small>칸</small>` : "닿을 수 없음");
+      const far = Math.max(-1, ...m.dist); ST.stat("maze-o3", riders.length ? (far >= 0 ? far + "<small>칸</small>" : "—") : "기사 없음");
+    };
+    const cur = () => (alg() === "bfs" ? res.b.order : alg() === "dfs" ? res.d.order : res.m.order);
+    const total = () => cur().length;
+    const changed = () => { calc(); if (sp) { sp.refresh(); sp.set(total()); } };
+    const alg = ST.seg("maze-alg", () => { if (sp) sp.set(total()); });
+    const tool = ST.seg("maze-tool", () => {});
+    calc();
+    sp = ST.stepper("maze-step", { total, onStep: () => view && view.redraw(), speed: 40 });
+    view = ST.canvas("#cv-maze", (ctx, w, h) => {
+      const P = ST.palette(), cs = Math.min(w / C, h / R), ox = (w - cs * C) / 2, k = sp ? sp.k() : 0, ord = cur().slice(0, k), multi = alg() === "multi";
+      const col = [P.c1, P.c2, P.c3, P.c4, P.c5], cell = (v, fill, a) => { ctx.globalAlpha = a; ctx.fillStyle = fill; ctx.fillRect(ox + (v % C) * cs, Math.floor(v / C) * cs, cs, cs); ctx.globalAlpha = 1; };
+      ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+      for (let i = 0; i <= R; i++) { ctx.beginPath(); ctx.moveTo(ox, i * cs); ctx.lineTo(ox + C * cs, i * cs); ctx.stroke(); }
+      for (let j = 0; j <= C; j++) { ctx.beginPath(); ctx.moveTo(ox + j * cs, 0); ctx.lineTo(ox + j * cs, R * cs); ctx.stroke(); }
+      ord.forEach((v) => (multi ? cell(v, col[res.m.src[v] % 5], 0.22 + 0.4 * Math.max(0, 1 - res.m.dist[v] / 25)) : cell(v, P.ok, 0.32)));
+      if (ord.length && k < total()) cell(ord[ord.length - 1], P.accent, 0.9);
+      wall.forEach((x, v) => x && cell(v, P.dim, 0.85));
+      const ctr = (v) => [ox + (v % C) * cs + cs / 2, Math.floor(v / C) * cs + cs / 2];
+      if (!multi && k >= total()) {
+        const p = alg() === "bfs" ? res.b.path : res.d.path;
+        if (p.length) { ctx.strokeStyle = P.accent; ctx.lineWidth = Math.max(2, cs * 0.3); ctx.lineJoin = "round"; ctx.beginPath(); p.forEach((v, i) => { const [x, y] = ctr(v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); }
+      }
+      if (multi) riders.forEach((v, i) => { const [x, y] = ctr(v); ctx.fillStyle = col[i % 5]; ctx.beginPath(); ctx.arc(x, y, cs * 0.45, 0, 7); ctx.fill(); ST.text(ctx, String(i + 1), x, y + 0.5, { align: "center", size: Math.max(8, cs * 0.6), bold: true, color: P.onAccent }); });
+      else [[S, "S"], [T, "T"]].forEach(([v, t]) => { const [x, y] = ctr(v); ctx.fillStyle = P.text; ctx.fillRect(x - cs / 2 + 1, y - cs / 2 + 1, cs - 2, cs - 2); ST.text(ctx, t, x, y + 0.5, { align: "center", size: Math.max(8, cs * 0.62), bold: true, color: P.bg }); });
+    }, { aspect: R / C, minHeight: 170 });
+    let paint = null;
+    const cellAt = (x, y) => { const cs = Math.min(view.w / C, view.h / R), ox = (view.w - cs * C) / 2, j = Math.floor((x - ox) / cs), i = Math.floor(y / cs); return i >= 0 && i < R && j >= 0 && j < C ? i * C + j : -1; };
+    const cv = $("cv-maze"), pt = (e) => { const r = cv.getBoundingClientRect(); return cellAt(e.clientX - r.left, e.clientY - r.top); };
+    cv.addEventListener("pointerdown", (e) => {
+      const v = pt(e); if (v < 0) return; const t = tool();
+      if (t === "wall") { if (v === S || v === T || riders.includes(v)) return; paint = wall[v] ? 0 : 1; wall[v] = paint; try { cv.setPointerCapture(e.pointerId); } catch (er) {} }
+      else if (t === "s" && v !== T) { S = v; wall[v] = 0; }
+      else if (t === "t" && v !== S) { T = v; wall[v] = 0; }
+      else if (t === "rider") { const i = riders.indexOf(v); if (i >= 0) riders.splice(i, 1); else if (riders.length < 5) { riders.push(v); wall[v] = 0; } if (alg() !== "multi") alg.set("multi"); }
+      changed();
+    });
+    cv.addEventListener("pointermove", (e) => { if (paint == null) return; const v = pt(e); if (v < 0 || v === S || v === T || riders.includes(v) || wall[v] === paint) return; wall[v] = paint; changed(); });
+    const stop = () => { paint = null; }; cv.addEventListener("pointerup", stop); cv.addEventListener("pointercancel", stop);
+    const preset = (kind) => { seedM++; wall = makeMaze(R, C, kind, seedM); S = 7 * C + 1; T = 7 * C + 23; [S, T].concat(riders).forEach((v) => { wall[v] = 0; }); calc(); sp.reset(); };
+    $("maze-scatter").onclick = () => preset("scatter"); $("maze-perfect").onclick = () => preset("maze"); $("maze-empty").onclick = () => preset("empty");
+  }
+
+  /* ---------- 섬 개수 ---------- */
+  {
+    const R = 10, C = 18;
+    let seed = 1, land = islandMap(R, C, 1), T = null, view = null, sp = null;
+    const calc = () => { T = islandTrace(land, R, C, conn() === "8"); ST.stat("isl-o1", T.count + "<small>개</small>"); ST.stat("isl-o2", land.filter(Boolean).length + "<small>칸</small>"); ST.stat("isl-o3", ST.num(T.looks) + "<small>번</small>"); };
+    const conn = ST.seg("isl-conn", () => { calc(); sp.refresh(); sp.set(T.trace.length); });
+    calc();
+    const state = (k) => { const lab = new Array(R * C).fill(-1); let cnt = 0, curC = -1, ev = null; for (let i = 0; i < k; i++) { ev = T.trace[i]; if (ev[0] === "scan") curC = ev[1]; else { lab[ev[1]] = ev[2]; if (ev[0] === "new") cnt++; } } return { lab, cnt, curC, ev }; };
+    const show = (k) => {
+      const st = state(k), ev = st.ev;
+      setCode("isl-code", k === 0 ? 0 : k >= T.trace.length ? 5 : ev[0] === "scan" ? (land[ev[1]] && st.lab[ev[1]] >= 0 && T.trace[k] && T.trace[k][0] !== "new" ? 2 : 1) : ev[0] === "new" ? 3 : 4);
+      $("isl-vars").innerHTML = `칸 = <b>${st.curC >= 0 ? `(${Math.floor(st.curC / C)}, ${st.curC % C})` : "—"}</b> &nbsp; 섬 = <b>${st.cnt}</b> &nbsp; 번호 매긴 땅 = <b>${st.lab.filter((x) => x >= 0).length}</b>`;
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("isl-step", { total: () => T.trace.length, onStep: show, speed: 20 });
+    view = ST.canvas("#cv-isl", (ctx, w, h) => {
+      const P = ST.palette(), cs = Math.min(w / C, h / R), ox = (w - cs * C) / 2, st = state(sp ? sp.k() : 0), col = [P.c1, P.c2, P.c3, P.c4, P.c5];
+      for (let v = 0; v < R * C; v++) {
+        const x = ox + (v % C) * cs, y = Math.floor(v / C) * cs;
+        ctx.fillStyle = land[v] ? (st.lab[v] >= 0 ? col[st.lab[v] % 5] : P.faint) : P.surface; ctx.globalAlpha = land[v] && st.lab[v] < 0 ? 0.55 : 1; ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2); ctx.globalAlpha = 1;
+      }
+      const firsts = {}; T.trace.forEach((e) => { if (e[0] === "new") firsts[e[2]] = e[1]; });
+      Object.entries(firsts).forEach(([id, v]) => { if (st.lab[v] >= 0) ST.text(ctx, String(+id + 1), ox + (v % C) * cs + cs / 2, Math.floor(v / C) * cs + cs / 2 + 0.5, { align: "center", size: Math.max(9, cs * 0.5), bold: true, color: P.onAccent }); });
+      if (st.curC >= 0 && sp.k() < T.trace.length) { ctx.strokeStyle = P.accent; ctx.lineWidth = 3; ctx.strokeRect(ox + (st.curC % C) * cs + 1.5, Math.floor(st.curC / C) * cs + 1.5, cs - 3, cs - 3); }
+    }, { aspect: R / C, minHeight: 150 });
+    sp.set(T.trace.length);
+    let paint = null;
+    const cv = $("cv-isl"), cellAt = (e) => { const r = cv.getBoundingClientRect(), cs = Math.min(view.w / C, view.h / R), ox = (view.w - cs * C) / 2, j = Math.floor((e.clientX - r.left - ox) / cs), i = Math.floor((e.clientY - r.top) / cs); return i >= 0 && i < R && j >= 0 && j < C ? i * C + j : -1; };
+    const changed = () => { calc(); sp.refresh(); sp.set(T.trace.length); };
+    cv.addEventListener("pointerdown", (e) => { const v = cellAt(e); if (v < 0) return; paint = land[v] ? 0 : 1; land[v] = paint; try { cv.setPointerCapture(e.pointerId); } catch (er) {} changed(); });
+    cv.addEventListener("pointermove", (e) => { if (paint == null) return; const v = cellAt(e); if (v < 0 || land[v] === paint) return; land[v] = paint; changed(); });
+    const stop = () => { paint = null; }; cv.addEventListener("pointerup", stop); cv.addEventListener("pointercancel", stop);
+    $("isl-new").onclick = () => { seed++; land = islandMap(R, C, seed); changed(); };
+    $("isl-clear").onclick = () => { land = new Array(R * C).fill(0); changed(); };
+  }
+
+  /* ---------- 이분 그래프 ---------- */
+  {
+    const C5 = { n: 5, edges: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]], directed: false, xy: AL.range(5, (i) => [0.5 + 0.42 * Math.sin((i * 2 * Math.PI) / 5), 0.5 - 0.48 * Math.cos((i * 2 * Math.PI) / 5)]) };
+    let seed = 1, raw = clone(BOOK), g = sortedGraph(raw), B = bipartiteTrace(g), view = null, pos = [], sp = null, sel = null;
+    const msg = (t, cls) => { const el = $("bip-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const recalc = (toEnd) => {
+      g = sortedGraph(raw); B = bipartiteTrace(g);
+      ST.stat("bip-o1", g.n ? (B.ok ? "이분 그래프" : "이분 아님") : "—");
+      ST.stat("bip-o2", B.ok ? `${B.color.filter((c) => c === 0).length} · ${B.color.filter((c) => c === 1).length}` : "—");
+      ST.stat("bip-o3", B.cycle ? `${B.cycle.map(LB).join("–")} (길이 ${B.cycle.length})` : "없음");
+      if (sp) { sp.refresh(); if (toEnd) sp.set(B.trace.length); }
+    };
+    const ex = ST.seg("bip-ex", (v) => {
+      if (v === "book") raw = clone(BOOK);
+      else if (v === "odd") { raw = clone(BOOK); raw.edges.push([1, 2]); }
+      else if (v === "c5") raw = clone(C5);
+      else { seed++; const b = AL.geoGraph(9, seed, { k: 2 }); raw = { n: b.n, edges: b.edges.map((e) => [e[0], e[1]]), directed: false, xy: b.xy }; }
+      sel = null; msg(""); recalc(true);
+    });
+    const state = (k) => {
+      const color = new Array(g.n).fill(-1); let u = -1, v = -1, line = 0, conflict = null;
+      for (let i = 0; i < k; i++) {
+        const e = B.trace[i];
+        if (e[0] === "start") { color[e[1]] = 0; u = e[1]; v = -1; line = 1; }
+        else if (e[0] === "visit") { u = e[1]; v = -1; line = 3; }
+        else if (e[0] === "color") { color[e[2]] = e[3]; v = e[2]; line = 5; }
+        else if (e[0] === "ok") { v = e[2]; line = 4; }
+        else { v = e[2]; conflict = [e[1], e[2]]; line = 6; }
+      }
+      if (k >= B.trace.length && B.ok) line = 7;
+      return { color, u, v, line, conflict, end: k >= B.trace.length };
+    };
+    const show = (k) => {
+      const st = state(k);
+      setCode("bip-code", st.line);
+      $("bip-vars").innerHTML = `u = <b>${st.u >= 0 ? LB(st.u) : "—"}</b> &nbsp; v = <b>${st.v >= 0 ? LB(st.v) : "—"}</b> &nbsp; ${st.u >= 0 ? `색[u] = <b>${st.color[st.u]}</b>` : ""} &nbsp; ${st.v >= 0 ? `색[v] = <b>${st.color[st.v]}</b>` : ""}`;
+      if (view) view.redraw();
+    };
+    recalc(false);
+    sp = ST.stepper("bip-step", { total: () => B.trace.length, onStep: show, speed: 3 });
+    view = ST.canvas("#cv-bip", (ctx, w, h) => {
+      const P = ST.palette(), st = state(sp.k()), cyc = st.end && B.cycle ? B.cycle : [], inCyc = (a, b) => cyc.some((x, i) => (x === a && cyc[(i + 1) % cyc.length] === b) || (x === b && cyc[(i + 1) % cyc.length] === a));
+      pos = toPx(raw.xy, w, h);
+      if (!g.n) ST.text(ctx, "빈 곳을 눌러 정점을 만들자", w / 2, h / 2, { align: "center", color: P.dim });
+      drawGraph(ctx, g, pos, {
+        r: w < 400 ? 12 : 14,
+        edge: (i, [a, b]) => (st.conflict && ((st.conflict[0] === a && st.conflict[1] === b) || (st.conflict[0] === b && st.conflict[1] === a)) ? { color: P.bad, lw: 4.5 } : inCyc(a, b) ? { color: P.bad, lw: 3, dash: [7, 4] } : { color: P.dim, lw: 1.8 }),
+        node: (v) => {
+          const base = st.color[v] === 0 ? { fill: P.c3, stroke: P.c3, text: P.onAccent } : st.color[v] === 1 ? { fill: P.c4, stroke: P.c4, text: P.onAccent } : {};
+          if (v === sel) return Object.assign({}, base, { stroke: P.text, lw: 3.5, dash: [3, 3] });
+          if (v === st.u && !st.end) return Object.assign({}, base, { stroke: P.accent, lw: 4 });
+          return base;
+        },
+      });
+    }, { aspect: 0.55, minHeight: 240, maxHeight: 340 });
+    sp.set(B.trace.length);
+    let moved = false, start = null;
+    ST.drag("#cv-bip", {
+      hit: (x, y) => { const v = nodeAt(pos, x, y, 22); if (v != null) { moved = false; start = [x, y]; } return v; },
+      move: (v, x, y) => { if (Math.hypot(x - start[0], y - start[1]) > 5) moved = true; if (moved) { raw.xy[v] = fromPx(x, y, view.w, view.h); view.redraw(); } },
+      end: (v) => {
+        if (moved) return;
+        if (sel == null) { sel = v; msg(`${LB(v)}를 골랐다. 이을 정점을 누르자.`); view.redraw(); return; }
+        if (sel !== v) {
+          const i = raw.edges.findIndex(([a, b]) => (a === sel && b === v) || (a === v && b === sel));
+          if (i >= 0) { raw.edges.splice(i, 1); msg(`간선 ${LB(sel)}–${LB(v)}를 지웠다.`); } else { raw.edges.push([sel, v]); msg(`간선 ${LB(sel)}–${LB(v)}를 그었다.`, "ok"); }
+        } else msg("선택을 취소했다.");
+        sel = null; recalc(true);
+      },
+      empty: (x, y) => { if (raw.n >= 12) { msg("정점은 12개까지만 만든다.", "bad"); return; } raw.xy.push(fromPx(x, y, view.w, view.h)); raw.n++; sel = null; msg(`정점 ${LB(raw.n - 1)}를 만들었다.`, "ok"); recalc(true); },
+    });
+    $("bip-clear").onclick = () => { raw = { n: 0, edges: [], directed: false, xy: [] }; sel = null; msg("모두 지웠다."); recalc(true); };
+  }
+})();
+</script>
+</body>
+</html>
