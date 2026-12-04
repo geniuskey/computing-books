@@ -45,7 +45,7 @@ window.COMPUTING_BOOKS = [
       "보안·가상화",
       "성능 분석"
     ],
-    "motif": "layers",
+    "motif": "scheduler",
     "code": "KRN",
     "slug": "os",
     "url": "os/",
@@ -173,7 +173,7 @@ window.COMPUTING_BOOKS = [
       "인덱스",
       "트랜잭션"
     ],
-    "motif": "grid",
+    "motif": "btree",
     "slug": "database",
     "url": "#",
     "legacyUrl": null,
