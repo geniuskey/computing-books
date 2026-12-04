@@ -1313,6 +1313,12 @@
       `<path d="M104 104h88" stroke="${W}" stroke-width="2" stroke-opacity=".7"/><rect x="146" y="48" width="7" height="56" fill="${W}" fill-opacity=".55"/>` +
       `<polyline points="${pts((x) => 82 - 26 * Math.exp(-((x - 124) ** 2) / 70) * Math.cos((x - 124) / 2.6), 104, 144, 1.5)}" fill="none" stroke="${W}" stroke-width="2.4"/>` +
       `<polyline class="sc-pulse" points="${pts((x) => 82 - 13 * Math.exp(-((x - 174) ** 2) / 60) * Math.cos((x - 174) / 2.6), 156, 194, 1.5)}" fill="none" stroke="${W}" stroke-width="2"/>`),
+    // 전원·저항·인덕터·커패시터를 잇는 고리를 따라 도는 전류(점들)
+    "circuit-theory": () => svg(
+      `<path d="M30 46V30h40l4-8 8 16 8-16 8 16 8-16 4 8h52v28M158 58h24M158 67h24M170 67v33h-36a6 6 0 0 0-12 0a6 6 0 0 0-12 0a6 6 0 0 0-12 0a6 6 0 0 0-12 0H30V82" fill="none" stroke="${W}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>` +
+      `<circle cx="30" cy="64" r="17" fill="none" stroke="${W}" stroke-width="2.4"/><path d="M19 64q5.5-11 11 0t11 0" fill="none" stroke="${W}" stroke-width="2"/>` +
+      Array.from({ length: 8 }, (_, i) => `<circle class="sc-fly" style="offset-path:path('M30 30H170V100H30Z');animation-duration:4.8s;animation-timing-function:linear;animation-delay:-${(i * 0.6).toFixed(1)}s" r="3.4" fill="${W}" fill-opacity=".9"/>`).join("") +
+      `<text x="96" y="62" fill="${W}" fill-opacity=".8" font-size="15" font-style="italic" font-family="serif" text-anchor="middle">I</text><path d="M84 66h24M102 62l6 4-6 4" fill="none" stroke="${W}" stroke-width="1.6" stroke-opacity=".7"/>`),
   };
   Object.assign(M, SCI);
 
