@@ -18,7 +18,7 @@ window.COMPUTING_BOOKS = [
       "네트워크·웹",
       "GPU"
     ],
-    "motif": "logic",
+    "motif": "bits",
     "code": "CPU",
     "slug": "computer",
     "url": "computer/",
@@ -72,7 +72,7 @@ window.COMPUTING_BOOKS = [
       "SerDes·통신 칩",
       "데이터센터·클라우드"
     ],
-    "motif": "network",
+    "motif": "packet",
     "code": "NET",
     "slug": "network",
     "url": "network/",
@@ -99,7 +99,7 @@ window.COMPUTING_BOOKS = [
       "A/B 테스트",
       "베이즈"
     ],
-    "motif": "histogram",
+    "motif": "abtest",
     "code": "STA",
     "slug": "stat",
     "url": "stat/",
@@ -124,7 +124,7 @@ window.COMPUTING_BOOKS = [
       "양자화",
       "RAG·에이전트"
     ],
-    "motif": "attention",
+    "motif": "llm",
     "code": "AI",
     "slug": "ai",
     "url": "ai/",
