@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>보호와 보안 · OSBook</title>
+<meta name="description" content="파일 권한 검사와 setuid, 리눅스 capabilities와 최소 권한, 버퍼 넘침을 막는 카나리·NX·ASLR, seccomp, Meltdown·Spectre와 커널 페이지 테이블 격리를 시뮬레이터로 확인하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="security">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 18</div>
+    <h1>보호와 보안</h1>
+    <p class="lead">모아앨범 서버는 사용자가 올린 사진에서 썸네일을 만들려고 이미지 처리 라이브러리를 쓴다. 2016년에는 널리 쓰이던 이미지 라이브러리 ImageMagick에서, 조작한 이미지 파일 하나로 서버에서 명령을 실행할 수 있는 취약점(ImageTragick)이 공개된 적이 있다. 이런 버그는 언젠가 또 나온다. 그러면 질문이 바뀐다. 버그를 모두 없앨 수 없다면, 누군가 웹 서버 프로세스를 빼앗았을 때 <b>그 프로세스가 할 수 있는 일</b>을 얼마나 작게 만들 수 있을까? 이 장에서는 운영체제가 누가 무엇을 할 수 있는지 정하고 지키는 방법, 그리고 그 방어를 뚫으려는 시도와 그에 맞선 완화 기법을 배운다. 공격 기법은 원리만 설명하고 방어 쪽에서 무엇을 해야 하는지에 집중한다.</p>
+    <ul class="objectives">
+      <li>보호 영역과 접근 행렬로 ‘누가 무엇을 할 수 있는가’를 표현하고, ACL과 능력 목록의 차이를 안다.</li>
+      <li>유닉스 rwx 권한을 8진수로 읽고 쓰며, 커널이 소유자 → 그룹 → 그 밖 순서로 검사하는 규칙과 umask를 계산한다.</li>
+      <li>setuid의 쓸모와 위험, 리눅스 capabilities로 root 권한을 쪼개 최소 권한을 지키는 방법을 설명한다.</li>
+      <li>버퍼 넘침이 반환 주소를 덮는 원리와 스택 카나리·NX·ASLR이 각각 무엇을 막고 무엇을 못 막는지 안다.</li>
+      <li>ASLR의 엔트로피로 추측에 필요한 시도 횟수를 계산하고, seccomp로 시스템 콜을 줄이는 이유를 설명한다.</li>
+      <li>캐시 타이밍 사이드 채널과 Meltdown·Spectre의 원리, 커널 페이지 테이블 격리가 무엇을 바꾸는지 안다.</li>
+    </ul>
+  </header>
+
+  <section id="goals">
+    <h2>누가 무엇을 할 수 있나: 보호 영역과 접근 행렬</h2>
+    <p><a href="intro.html">1장</a>에서 보호를 운영체제의 네 번째 일로 소개했다. 보호의 바탕은 하드웨어다. CPU의 특권 모드와 주소 번역 덕분에 사용자 프로그램은 커널을 거치지 않고는 장치나 다른 프로세스의 메모리에 손댈 수 없다(<a href="kernel.html">2장</a>). 그러면 커널은 시스템 콜이 들어올 때마다 ‘이 요청을 들어줘도 되는가’를 판단해야 한다. 이 판단을 정리하는 틀부터 보자.</p>
+    <p>요청하는 쪽을 <span class="term">주체</span><span class="en">(subject)</span>, 요청받는 쪽을 <span class="term">객체</span><span class="en">(object)</span>라고 한다. 주체는 보통 어떤 사용자로 실행 중인 프로세스이고, 객체는 파일, 디렉터리, 포트, 다른 프로세스 같은 자원이다. 주체가 객체에 할 수 있는 연산의 집합을 <span class="term">권리</span><span class="en">(rights)</span>라고 하고, 한 주체가 가진 권리 전체를 그 주체의 <span class="term">보호 영역</span><span class="en">(protection domain)</span>이라고 한다. 1971년 버틀러 램프슨(Butler Lampson)은 이것을 주체를 행으로, 객체를 열로 하는 표, 곧 <span class="term">접근 행렬</span><span class="en">(access matrix)</span>로 정리했다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 312" style="min-width:600px" role="img" aria-label="모아앨범 서버의 접근 행렬. 열은 객체마다 붙는 ACL, 행은 주체가 들고 다니는 능력 목록">
+        <rect x="200" y="40" width="140" height="216" class="f-acc-soft"/>
+        <rect x="20" y="80" width="740" height="44" class="f-acc2-soft"/>
+        <g class="s-line" fill="none"><path d="M20 80 H760 M20 124 H760 M20 168 H760 M20 212 H760 M20 256 H760"/><path d="M200 40 V256 M340 40 V256 M480 40 V256 M620 40 V256"/></g>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="270" y="65">/srv/moa 사진</text><text x="410" y="65">DB 파일</text><text x="550" y="65">/etc/shadow</text><text x="690" y="65">80번 포트</text></g>
+        <text x="30" y="65" class="t-dim">주체 / 객체</text>
+        <g class="t" style="font-weight:700"><text x="30" y="107">moa-web</text><text x="30" y="151">postgres</text><text x="30" y="195">백업 작업</text><text x="30" y="239">root(관리자)</text></g>
+        <g class="t" text-anchor="middle">
+          <text x="270" y="107">읽기·쓰기</text><text x="410" y="107" class="t-dim">—</text><text x="550" y="107" class="t-dim">—</text><text x="690" y="107">열기</text>
+          <text x="270" y="151" class="t-dim">—</text><text x="410" y="151">읽기·쓰기</text><text x="550" y="151" class="t-dim">—</text><text x="690" y="151" class="t-dim">—</text>
+          <text x="270" y="195">읽기</text><text x="410" y="195">읽기</text><text x="550" y="195" class="t-dim">—</text><text x="690" y="195" class="t-dim">—</text>
+          <text x="270" y="239">모두</text><text x="410" y="239">모두</text><text x="550" y="239">읽기·쓰기</text><text x="690" y="239">열기</text>
+        </g>
+        <text x="200" y="280" class="t-acc">열 하나 = 접근 제어 목록(ACL): 객체에 붙여 둔다</text>
+        <text x="200" y="302" class="t-dim">행 하나 = 능력 목록(capability list): 주체가 들고 다닌다</text>
+      </svg></div>
+      <figcaption><b>그림 18-1.</b> 모아앨범 서버의 접근 행렬(일부). 대부분의 칸은 비어 있으므로 표를 통째로 저장하지 않는다. 열 단위로 잘라 객체에 붙이면 <b>ACL</b>(유닉스 파일 권한이 이 방식이다), 행 단위로 잘라 주체에게 주면 <b>능력 목록</b>이다. 맨 아래 root 행은 거의 모든 칸이 차 있다. 이 행을 줄이는 것이 이 장의 주제 가운데 하나다.</figcaption>
+    </figure>
+    <p>표를 저장하는 방법은 둘이다. 열을 잘라 객체마다 ‘누가 무엇을 할 수 있는지’ 적어 두는 것이 <span class="term">접근 제어 목록</span><span class="en">(access control list, ACL)</span>이다. 객체를 열 때 그 목록과 요청한 주체를 맞춰 본다. 행을 잘라 주체마다 ‘무엇에 무엇을 할 수 있는지’ 증표를 들려 주는 것이 <span class="term">능력</span><span class="en">(capability)</span> 방식이다. 증표를 가진 주체는 그것을 내밀기만 하면 된다. 유닉스의 파일 권한은 ACL이고, 이미 연 파일 디스크립터는 능력에 가깝다. <code>open()</code> 때 한 번 검사한 뒤로는 디스크립터를 가진 프로세스가 그 파일을 읽고 쓸 수 있고, 디스크립터를 다른 프로세스에 넘겨줄 수도 있다. 그래서 파일의 권한을 나중에 바꿔도 이미 열어 둔 디스크립터로는 계속 쓸 수 있다.</p>
+    <p>어느 방식이든 검사는 우회할 수 없는 한 곳에서, 모든 접근마다 이뤄져야 한다. 이 역할을 하는 부분을 <span class="term">참조 모니터</span><span class="en">(reference monitor)</span>라고 하며, 운영체제에서는 시스템 콜을 처리하는 커널이 그 자리에 있다. 1975년 제롬 솔처(Jerome Saltzer)와 마이클 슈뢰더(Michael Schroeder)는 보호 시스템을 설계할 때 지킬 원칙 여덟 가지를 정리했다. 그중 이 장에서 거듭 만날 것은 넷이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>원칙</th><th>뜻</th><th>이 장에서 만나는 곳</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">최소 권한</span><span class="en">(least privilege)</span></td><td>일에 꼭 필요한 권리만 준다</td><td>capabilities, 권한 내려놓기</td></tr>
+        <tr><td>안전한 기본값<span class="en">(fail-safe defaults)</span></td><td>명시적으로 허락하지 않은 것은 거부한다</td><td>umask, seccomp 허용 목록</td></tr>
+        <tr><td>완전한 중재<span class="en">(complete mediation)</span></td><td>모든 접근을 검사한다</td><td>참조 모니터, 열린 디스크립터의 예외</td></tr>
+        <tr><td>메커니즘의 경제성<span class="en">(economy of mechanism)</span></td><td>검사하는 코드를 작고 단순하게 둔다</td><td>시스템 콜 줄이기</td></tr>
+      </tbody>
+    </table></div>
+    <p>보호와 보안은 조금 다르다. <b>보호</b>는 정해진 정책을 지키는 메커니즘이고, <b>보안</b>은 그 메커니즘이 실수와 악의 앞에서 실제로 버티는가의 문제다. 사용자가 누구인지 확인하는 <span class="term">인증</span><span class="en">(authentication)</span>과, 확인된 사용자에게 무엇을 허락할지 정하는 <span class="term">인가</span><span class="en">(authorization)</span>도 구분하자. 로그인 과정이 인증이고, 이 장의 대부분은 인가와 그 우회를 다룬다.</p>
+  </section>
+
+  <section id="perm">
+    <h2>사용자, 그룹, 그리고 rwx</h2>
+    <p>유닉스에서 프로세스는 자격 증명으로 <span class="term">사용자 ID</span><span class="en">(UID)</span>와 <span class="term">그룹 ID</span><span class="en">(GID)</span>, 그리고 덧붙은 그룹 목록을 가진다(<a href="process.html">3장</a>). 파일의 inode에는 소유자 UID, 소유 그룹 GID, 그리고 12비트짜리 <span class="term">모드</span><span class="en">(mode)</span>가 있다(<a href="fs.html">16장</a>). 아래 9비트가 권한이다. 소유자·그룹·그 밖의 사용자, 세 부류마다 읽기(r)·쓰기(w)·실행(x) 비트가 하나씩 있다. 세 비트를 4·2·1의 무게로 더하면 0–7 사이의 숫자 하나가 되므로 권한 전체를 8진수 세 자리로 쓸 수 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="ls -l이 보여 주는 모드 문자열 -rw-r-----를 종류, 소유자, 그룹, 그 밖의 세 칸으로 나누고 4, 2, 1 무게로 더해 0640을 얻는 과정">
+        <g class="t-dim" text-anchor="middle"><text x="60" y="38">종류</text><text x="172" y="38">소유자(moa)</text><text x="332" y="38">그룹(photo)</text><text x="492" y="38">그 밖</text></g>
+        <rect x="40" y="50" width="40" height="48" rx="5" class="f-surface"/>
+        <g class="f-acc-soft"><rect x="104" y="50" width="40" height="48" rx="5"/><rect x="152" y="50" width="40" height="48" rx="5"/></g>
+        <rect x="200" y="50" width="40" height="48" rx="5" class="f-surface"/>
+        <rect x="264" y="50" width="40" height="48" rx="5" class="f-acc-soft"/>
+        <g class="f-surface"><rect x="312" y="50" width="40" height="48" rx="5"/><rect x="360" y="50" width="40" height="48" rx="5"/><rect x="424" y="50" width="40" height="48" rx="5"/><rect x="472" y="50" width="40" height="48" rx="5"/><rect x="520" y="50" width="40" height="48" rx="5"/></g>
+        <g class="t" text-anchor="middle" style="font-family:var(--mono);font-size:22px;font-weight:700"><text x="60" y="82">-</text><text x="124" y="82">r</text><text x="172" y="82">w</text><text x="220" y="82">-</text><text x="284" y="82">r</text><text x="332" y="82">-</text><text x="380" y="82">-</text><text x="444" y="82">-</text><text x="492" y="82">-</text><text x="540" y="82">-</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="124" y="118">4</text><text x="172" y="118">2</text><text x="220" y="118">1</text><text x="284" y="118">4</text><text x="332" y="118">2</text><text x="380" y="118">1</text><text x="444" y="118">4</text><text x="492" y="118">2</text><text x="540" y="118">1</text></g>
+        <g class="s-line" fill="none"><path d="M104 128 V134 H240 V128 M172 134 V142"/><path d="M264 128 V134 H400 V128 M332 134 V142"/><path d="M424 128 V134 H560 V128 M492 134 V142"/></g>
+        <g class="t" text-anchor="middle"><text x="172" y="160">4+2 = 6</text><text x="332" y="160">4 = 4</text><text x="492" y="160">0</text></g>
+        <text x="600" y="82" class="t" style="font-family:var(--mono);font-size:22px;font-weight:700">= 0640</text>
+        <text x="600" y="108" class="t-dim">IMG_0412.jpg</text>
+        <text x="40" y="198" class="t" style="font-weight:700">커널의 검사 순서(처음 맞는 칸 하나만 본다)</text>
+        <g class="t-dim"><text x="40" y="222">① 유효 UID가 0(root)이면 → 읽기·쓰기는 통과, 실행은 x 비트가 하나라도 있어야</text><text x="40" y="242">② 유효 UID가 파일 소유자이면 → 소유자 칸만 본다   ③ 아니고 그룹에 속하면 → 그룹 칸만 본다</text><text x="40" y="262">④ 둘 다 아니면 → 그 밖 칸을 본다</text></g>
+      </svg></div>
+      <figcaption><b>그림 18-2.</b> <code>ls -l</code>이 보여 주는 <code>-rw-r-----</code>는 8진수 0640이다. 맨 앞 글자는 파일 종류(<code>-</code> 일반 파일, <code>d</code> 디렉터리)다. 검사는 위에서부터 처음 맞는 부류 하나의 칸만 본다. 소유자에게 거부된 권리를 그룹이나 그 밖 칸이 대신 허락해 주지 않는다.</figcaption>
+    </figure>
+    <p>그림의 마지막 줄이 중요하다. 커널은 세 칸을 모두 보고 하나라도 허락하면 통과시키는 것이 아니라, <b>요청한 프로세스가 속하는 첫 부류의 칸만</b> 본다. 그래서 모드가 0047인 파일은 이상한 일을 만든다. 그 밖의 사용자는 읽고 쓰고 실행할 수 있는데, 소유자 자신은 아무것도 못 한다. 실제로 쓸 일은 거의 없지만 규칙을 확인하기 좋은 예다(소유자는 <code>chmod</code>로 권한을 언제든 되돌릴 수 있다).</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">파일 <code>IMG_0412.jpg</code>의 소유자는 alice이고 모드는 0047(<code>----r--rwx</code>)이다. alice가 이 파일을 읽으려고 하면?</p><p class="wi-hint">아래 시뮬레이터에서 모드 0047을 고르고 사용자를 alice, 연산을 읽기로 맞춰 보자.</p><div class="opts">
+      <button class="opt">허용된다. 그 밖 칸에 r이 있으니 누구나 읽을 수 있다</button><button class="opt">허용된다. alice는 photo 그룹에도 속하고 그룹 칸에 r이 있다</button><button class="opt" data-correct>거부된다. alice는 소유자이므로 소유자 칸(---)만 본다</button>
+    </div><div class="quiz-exp">커널은 처음 맞는 부류의 칸만 본다. alice는 소유자이므로 그룹이나 그 밖 칸은 보지 않는다. 소유자 칸이 비어 있으니 거부된다. 같은 파일을 carol(그 밖)은 읽고 쓰고 실행할 수 있고, photo 그룹의 bob은 읽을 수만 있다.</div></div>
+
+    <div class="sim" id="sim-perm">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>커널은 어느 칸을 보는가</h3></div>
+      <div class="sim-view"><canvas id="cv-pm"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>요청하는 사용자</span><div class="seg" id="pm-who"><button data-value="alice" class="on">alice(소유자)</button><button data-value="bob">bob(photo 그룹)</button><button data-value="carol">carol(그 밖)</button><button data-value="root">root</button></div></div>
+        <div class="ctrl"><span>연산</span><div class="seg" id="pm-op"><button data-value="r" class="on">읽기 r</button><button data-value="w">쓰기 w</button><button data-value="x">실행 x</button></div></div>
+        <div class="ctrl"><span>모드 고르기(아래 칸을 눌러 비트를 하나씩 바꿀 수도 있다)</span><div class="seg" id="pm-preset"><button data-value="640" class="on">0640</button><button data-value="644">0644</button><button data-value="750">0750</button><button data-value="600">0600</button><button data-value="047">0047</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">모드</span><span class="v" id="pm-o1">—</span></div>
+        <div class="stat"><span class="k">커널이 보는 칸</span><span class="v" id="pm-o2">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="pm-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 0047에서 사용자를 alice, bob, carol로 바꿔 보자. 권리가 가장 많은 사람은 그 밖의 carol이다. ② alice는 photo 그룹에도 속하지만 소유자이므로 그룹 칸은 보지 않는다. 0640에서 소유자 칸의 r을 눌러 꺼 보자. ③ root로 바꾸면 읽기·쓰기는 칸과 상관없이 통과한다. 실행은 0600처럼 x 비트가 하나도 없으면 root도 거부된다. 이 모형은 일반 파일 하나와 기본 유닉스 권한만 다룬다. POSIX ACL로 사용자를 더 붙인 파일이나, SELinux·AppArmor 같은 추가 검사는 넣지 않았다.</div>
+    </div>
+
+    <p>디렉터리에서는 같은 세 비트의 뜻이 달라진다. 디렉터리는 ‘이름 → inode 번호’ 항목의 목록이기 때문이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>비트</th><th>일반 파일</th><th>디렉터리</th></tr></thead>
+      <tbody>
+        <tr><td>r</td><td>내용을 읽는다</td><td>안에 있는 이름의 목록을 본다(<code>ls</code>)</td></tr>
+        <tr><td>w</td><td>내용을 고친다</td><td>항목을 만들고 지우고 이름을 바꾼다(x도 함께 있어야 한다)</td></tr>
+        <tr><td>x</td><td>프로그램으로 실행한다</td><td>디렉터리를 지나간다: 이름을 알면 그 안의 파일에 닿을 수 있다</td></tr>
+      </tbody>
+    </table></div>
+    <p>두 가지 결과가 눈에 띈다. 첫째, 파일을 지우는 권리는 파일이 아니라 <b>디렉터리</b>의 w에서 나온다. 지우기는 디렉터리 항목을 없애는 일이기 때문이다. 그래서 누구나 쓸 수 있는 <code>/tmp</code>에서는 다른 사람의 파일을 지울 수 있게 된다. 이를 막는 것이 <span class="term">스티키 비트</span><span class="en">(sticky bit)</span>다. 모드 1777(<code>drwxrwxrwt</code>)인 디렉터리에서는 파일의 소유자, 디렉터리의 소유자, root만 그 파일을 지우거나 이름을 바꿀 수 있다. 둘째, x 없이 r만 있는 디렉터리는 이름 목록은 보여 주지만 안의 파일은 열 수 없고, r 없이 x만 있으면 목록은 못 보지만 이름을 아는 파일은 열 수 있다.</p>
+    <p>새로 만드는 파일의 권한은 <span class="term">umask</span>가 정한다. 프로그램은 보통 일반 파일을 0666, 디렉터리를 0777로 만들어 달라고 요청하고, 커널은 프로세스의 umask에 켜진 비트를 지운다.</p>
+    <div class="formula">\[ \text{새 파일의 모드} = \text{요청한 모드} \;\&\; \lnot\,\text{umask} \]<div class="where">umask 022이면 파일 0666 → <b>0644</b>, 디렉터리 0777 → <b>0755</b>. umask 027이면 0640과 0750, 077이면 0600과 0700이다. 빼기가 아니라 비트 지우기다. 요청이 0644인데 umask가 022라도 0622가 되지 않고 0644 그대로다.</div></div>
+    <p>모아앨범의 사진 저장소에는 umask 027을 쓰는 것이 좋다. 그러면 웹 서버가 만든 사진은 0640이 되어 같은 그룹의 백업 작업만 읽을 수 있고 서버의 다른 사용자는 아예 볼 수 없다. ‘명시적으로 허락하지 않은 것은 거부한다’는 안전한 기본값 원칙을 파일 생성에 적용한 것이다.</p>
+  </section>
+
+  <section id="privilege">
+    <h2>권한 빌려주기와 쪼개기: setuid와 capabilities</h2>
+    <p>일반 사용자는 자기 비밀번호를 바꿀 수 있어야 한다. 그런데 비밀번호 해시가 들어 있는 <code>/etc/shadow</code>는 root만 쓸 수 있다(보통 모드 0640이나 0000이다). 유닉스의 해법이 <span class="term">setuid</span> 비트다. 모드에 4000을 더한 실행 파일(<code>-rwsr-xr-x</code>, 4755)을 실행하면 프로세스의 <b>유효 UID</b>가 실행한 사람이 아니라 파일 소유자로 바뀐다. 프로세스는 UID를 셋 가진다.</p>
+    <ul>
+      <li><span class="term">실제 UID</span><span class="en">(real UID)</span>: 프로세스를 실행한 사용자. 누가 시켰는지를 기억한다.</li>
+      <li><span class="term">유효 UID</span><span class="en">(effective UID)</span>: 권한 검사에 쓰는 UID. setuid 파일을 실행하면 소유자의 UID가 된다.</li>
+      <li><span class="term">저장된 UID</span><span class="en">(saved set-user-ID)</span>: 권한을 잠깐 내려놓았다가 다시 올릴 수 있도록 보관해 두는 값.</li>
+    </ul>
+    <p><code>passwd</code>는 소유자가 root인 setuid 프로그램이다. 실행하면 유효 UID가 0이 되어 <code>/etc/shadow</code>를 고칠 수 있고, 실제 UID를 보고 ‘이 사용자의 비밀번호만’ 바꾼다. 같은 방식으로 그룹을 바꾸는 setgid(2000)도 있다. 편리하지만 위험하다. setuid root 프로그램에 버그가 하나라도 있으면 일반 사용자가 그 버그로 root가 될 수 있다. 그래서 보안 점검은 늘 시스템의 setuid 파일 목록부터 확인한다.</p>
+    <p>더 근본적인 문제는 root가 ‘전부 아니면 전무’라는 점이다. 모아앨범 웹 서버가 80번 포트를 열려면 root여야 한다. 리눅스에서 1024 미만의 포트는 특권이 필요하기 때문이다. 그런데 포트 하나 때문에 root로 돌리면 이 프로세스를 빼앗은 공격자는 모든 파일을 읽고 고치고, 커널에 모듈을 올릴 수도 있다. 리눅스는 2.2(1999년)부터 root의 힘을 40개가 넘는 조각으로 나눈 <span class="term">capabilities</span>를 제공한다. 이름은 같지만 앞 절의 능력 목록과는 다른, root 권한의 단위라는 뜻이다. 권한 검사 코드는 ‘UID가 0인가’ 대신 ‘이 조각을 가졌는가’를 묻는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>capability</th><th>허락하는 일</th><th>위험도</th></tr></thead>
+      <tbody>
+        <tr><td><code>CAP_NET_BIND_SERVICE</code></td><td>1024 미만 포트 열기</td><td>낮음</td></tr>
+        <tr><td><code>CAP_KILL</code></td><td>다른 사용자의 프로세스에 시그널 보내기</td><td>서비스를 멈출 수 있다</td></tr>
+        <tr><td><code>CAP_NET_RAW</code></td><td>raw 소켓 열기(<code>ping</code> 등)</td><td>패킷을 엿보고 위조할 수 있다</td></tr>
+        <tr><td><code>CAP_DAC_READ_SEARCH</code></td><td>파일 읽기와 디렉터리 탐색 권한 검사를 건너뛰기</td><td>모든 파일을 읽는다(비밀번호 해시 포함)</td></tr>
+        <tr><td><code>CAP_DAC_OVERRIDE</code></td><td>파일 읽기·쓰기·실행 권한 검사를 건너뛰기</td><td>사실상 root</td></tr>
+        <tr><td><code>CAP_SYS_PTRACE</code></td><td>아무 프로세스나 추적하고 메모리를 읽고 쓰기</td><td>사실상 root</td></tr>
+        <tr><td><code>CAP_SYS_ADMIN</code></td><td>마운트를 비롯한 잡다한 관리 작업</td><td>사실상 root(‘새로운 root’라고 불린다)</td></tr>
+      </tbody>
+    </table></div>
+    <p>‘사실상 root’라고 적은 것들은 그 하나만으로 결국 root가 될 수 있다고 알려진 조각이다. 예를 들어 모든 파일을 고칠 수 있으면 시스템 설정이나 setuid 프로그램을 바꿔치기할 수 있다. 그러니 capabilities로 쪼갰다고 다 안전한 것은 아니고, 정말 필요한 조각만 골라야 한다. 모아앨범 웹 서버라면 두 가지 방법이 있다.</p>
+    <ol class="steps-box">
+      <li><b>권한 내려놓기</b>: root로 시작해 80번 포트를 연 다음, 일하기 전에 <code>setgroups</code> → <code>setgid</code> → <code>setuid</code> 순서로 moa 사용자로 바꾼다. 순서가 중요하다. <code>setuid</code>를 먼저 하면 더는 root가 아니어서 그룹을 바꿀 수 없고, 프로세스는 root 그룹을 쥔 채로 남는다. 바꾼 뒤에는 반드시 반환값을 확인한다.</li>
+      <li><b>조각만 주기</b>: 처음부터 moa 사용자로 실행하고 <code>CAP_NET_BIND_SERVICE</code> 하나만 준다. 실행 파일에 <code>setcap 'cap_net_bind_service=+ep' /usr/local/bin/moa-web</code>으로 붙이거나, systemd 서비스라면 <code>AmbientCapabilities=CAP_NET_BIND_SERVICE</code>로 준다.</li>
+    </ol>
+    <div class="sim" id="sim-caps">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>웹 서버를 빼앗기면 어디까지 닿을까</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-cp"></canvas></div>
+        <div class="sim-controls">
+          <div class="ctrl"><span>moa-web을 어떻게 실행할까</span><div class="seg" id="cp-id"><button data-value="root" class="on">root로 계속</button><button data-value="drop">root → moa</button><button data-value="caps">moa + 조각</button></div></div>
+          <label class="check"><input type="checkbox" id="cp-c0"> CAP_NET_BIND_SERVICE</label>
+          <label class="check"><input type="checkbox" id="cp-c1"> CAP_DAC_READ_SEARCH</label>
+          <label class="check"><input type="checkbox" id="cp-c2"> CAP_KILL</label>
+          <label class="check"><input type="checkbox" id="cp-c3"> CAP_NET_RAW</label>
+          <label class="check"><input type="checkbox" id="cp-c4"> CAP_DAC_OVERRIDE</label>
+          <label class="check"><input type="checkbox" id="cp-c5"> CAP_SYS_PTRACE</label>
+          <label class="check"><input type="checkbox" id="cp-c6"> CAP_SYS_ADMIN</label>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">서비스가 도는가</span><span class="v" id="cp-o1">—</span></div>
+        <div class="stat"><span class="k">빼앗기면 닿는 곳</span><span class="v" id="cp-o2">—</span></div>
+        <div class="stat"><span class="k">판정</span><span class="v" id="cp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘root로 계속’은 서비스가 돌지만 여섯 곳에 모두 닿는다. ② ‘moa + 조각’으로 바꾸고 아무것도 켜지 않으면 80번 포트를 못 열어 서비스가 서지 않는다. <code>CAP_NET_BIND_SERVICE</code>만 켜면 서비스가 돌고 닿는 곳은 하나로 준다. ③ 여기에 <code>CAP_SYS_PTRACE</code>나 <code>CAP_DAC_OVERRIDE</code>를 하나 더 켜 보자. 다시 여섯 곳이 된다. ④ 어떻게 해도 ‘모아앨범 사진’ 줄은 빨간색이다. 서비스가 원래 하는 일이기 때문이다. 최소 권한은 피해를 서비스 자신의 데이터로 가둘 뿐이므로 그 데이터는 백업으로 지킨다. 이 모형은 moa 사용자가 /srv/moa만 소유하고, ‘사실상 root’ 조각을 가지면 결국 모든 곳에 닿는다고 본다. 커널 버그로 권한을 높이는 경우는 넣지 않았다.</div>
+    </div>
+  </section>
+
+  <section id="memory">
+    <h2>버퍼 넘침과 메모리 보호</h2>
+    <p>권한 검사가 완벽해도, 권한을 가진 프로그램이 공격자의 뜻대로 움직이면 소용이 없다. 가장 오래되고 유명한 방법이 <span class="term">버퍼 넘침</span><span class="en">(buffer overflow)</span>이다. 1988년 11월 인터넷을 마비시킨 모리스 웜은 여러 경로로 퍼졌는데, 그중 하나가 <code>fingerd</code> 서버가 길이를 검사하지 않는 <code>gets()</code>로 입력을 받는 점을 이용한 버퍼 넘침이었다. <code>gets()</code>는 결국 C 표준(C11)에서 빠졌다.</p>
+    <p>원리는 함수의 스택 프레임에 있다. x86-64에서 함수를 부르면 스택에 돌아갈 곳의 주소(<span class="term">반환 주소</span><span class="en">(return address)</span>)가 쌓이고, 그 아래에 호출된 함수의 지역 변수가 놓인다. 스택은 낮은 주소 쪽으로 자라지만 배열은 낮은 주소에서 높은 주소로 채워진다. 그래서 16바이트 배열에 그보다 긴 입력을 검사 없이 복사하면, 넘친 바이트가 위쪽의 저장된 프레임 포인터와 반환 주소를 덮는다. 함수가 돌아갈 때 CPU는 덮어쓴 주소로 뛴다. 그 값을 입력으로 정할 수 있다면 프로그램의 흐름을 빼앗을 수 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="x86-64 스택 프레임. 위에서부터 호출한 함수의 프레임, 반환 주소, 저장된 프레임 포인터, 카나리, 16바이트 버퍼. 입력은 버퍼에서 위쪽으로 채워지며 세 가지 방어가 각각 지키는 곳">
+        <text x="250" y="20" class="t-dim" text-anchor="middle">높은 주소</text>
+        <rect x="120" y="30" width="260" height="40" class="f-surface"/>
+        <rect x="120" y="70" width="260" height="40" class="f-warn-soft"/>
+        <rect x="120" y="110" width="260" height="40" class="f-surface"/>
+        <rect x="120" y="150" width="260" height="40" class="f-ok-soft"/>
+        <rect x="120" y="190" width="260" height="80" class="f-acc-soft"/>
+        <g class="s-line" fill="none"><path d="M120 30 H380 V270 H120 Z M120 70 H380 M120 110 H380 M120 150 H380 M120 190 H380"/><path d="M120 230 H380" stroke-dasharray="3 3"/></g>
+        <g class="t" text-anchor="middle"><text x="250" y="55" class="t-dim">호출한 함수의 프레임</text><text x="250" y="95" style="font-weight:700">반환 주소 (8바이트)</text><text x="250" y="135">저장된 프레임 포인터</text><text x="250" y="175">카나리 (8바이트)</text><text x="250" y="216" style="font-weight:700">char buf[16]</text></g>
+        <g class="t-mono"><text x="390" y="95">+32</text><text x="390" y="135">+24</text><text x="390" y="175">+16</text><text x="390" y="266">+0</text></g>
+        <text x="250" y="292" class="t-dim" text-anchor="middle">낮은 주소 (스택은 이쪽으로 자란다)</text>
+        <path d="M96 262 V84" class="s-acc" fill="none" stroke-width="2"/><path d="M96 76 L90 88 H102 Z" class="f-acc"/>
+        <text x="84" y="180" class="t-acc" text-anchor="middle" transform="rotate(-90 84 180)">입력이 채워지는 방향</text>
+        <g class="s-line" fill="none" stroke-dasharray="4 4"><path d="M424 90 H452"/><path d="M424 170 H452"/><path d="M424 230 H452"/></g>
+        <g class="t"><text x="460" y="86" style="font-weight:700">ASLR</text><text x="460" y="166" style="font-weight:700">스택 카나리</text><text x="460" y="226" style="font-weight:700">NX(실행 금지)</text></g>
+        <g class="t-dim"><text x="460" y="106">어느 주소로 덮어야 할지 미리 알 수 없게</text><text x="460" y="186">돌아가기 직전에 값이 그대로인지 검사</text><text x="460" y="246">스택에 넣은 바이트는 명령으로 실행되지 않음</text></g>
+      </svg></div>
+      <figcaption><b>그림 18-3.</b> 16바이트 버퍼를 가진 함수의 스택 프레임(개념도). 버퍼에서 넘친 입력은 위로 올라가며 카나리, 저장된 프레임 포인터, 반환 주소를 차례로 덮는다. 세 가지 방어는 각각 다른 단계를 막는다. 실제 프레임의 배치와 크기는 컴파일러와 최적화 옵션에 따라 다르다.</figcaption>
+    </figure>
+    <p>가장 좋은 방어는 물론 넘침 자체를 없애는 것이다. 길이를 받는 함수(<code>fgets</code>, <code>snprintf</code>)를 쓰고, 경계를 검사하는 언어로 옮기는 것이 근본 대책이다. 그래도 C로 쓴 거대한 코드가 남아 있으므로 운영체제와 컴파일러는 세 겹의 완화 기법을 더했다.</p>
+    <ul>
+      <li><span class="term">스택 카나리</span><span class="en">(stack canary)</span>: 버퍼와 반환 주소 사이에 프로그램을 시작할 때 정한 무작위 값을 두고, 함수가 돌아가기 직전에 그 값이 그대로인지 확인한다. 달라졌으면 넘침이 일어난 것이므로 그 자리에서 프로그램을 멈춘다. 탄광의 카나리아처럼 먼저 죽어서 위험을 알린다는 뜻이다. 1998년 StackGuard 연구로 알려졌고, 지금은 GCC와 Clang의 <code>-fstack-protector-strong</code> 옵션으로 넣는다.</li>
+      <li><span class="term">NX 비트</span><span class="en">(no-execute)</span>: 페이지 테이블 항목의 63번 비트(<a href="paging.html">12장</a>)로 데이터 페이지를 실행 금지로 표시한다. 스택과 힙에 넣은 바이트로 뛰어도 CPU가 명령으로 실행하지 않고 페이지 폴트를 낸다. 쓸 수 있는 페이지는 실행할 수 없고 실행할 수 있는 페이지는 쓸 수 없게 하는 원칙을 W^X(write xor execute)라고 한다.</li>
+      <li><span class="term">주소 공간 배치 무작위화</span><span class="en">(address space layout randomization, ASLR)</span>: 스택, 힙, 공유 라이브러리, (PIE로 빌드했다면) 실행 파일 자체의 시작 주소를 실행할 때마다 무작위로 바꾼다. 리눅스는 2005년부터 기본으로 켜고, <code>/proc/sys/kernel/randomize_va_space</code>가 2이면 힙까지 무작위로 놓는다.</li>
+    </ul>
+    <p>NX가 나오자 공격자는 코드를 넣는 대신 프로그램과 라이브러리에 <b>이미 있는</b> 코드 조각을 이어 붙여 쓰는 방법(코드 재사용, 2007년 체계화된 반환 지향 프로그래밍)으로 옮겨 갔다. 이미 실행 가능한 코드이므로 NX로는 막을 수 없다. 대신 그 조각들의 <b>주소</b>를 알아야 한다. ASLR이 바로 그 주소를 숨긴다. 세 방어는 서로를 보완한다.</p>
+
+    <div class="sim" id="sim-stack">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>16바이트 버퍼에 긴 입력을 넣으면</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-sk"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>입력 길이 <output id="sk-len-out"></output></span><input type="range" id="sk-len" min="0" max="48" value="12"></label>
+          <label class="check"><input type="checkbox" id="sk-can"> 스택 카나리</label>
+          <label class="check"><input type="checkbox" id="sk-nx"> NX(스택 실행 금지)</label>
+          <label class="check"><input type="checkbox" id="sk-aslr"> ASLR</label>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">쓴 바이트(끝의 0 포함)</span><span class="v" id="sk-o1">—</span></div>
+        <div class="stat"><span class="k">덮인 칸</span><span class="v" id="sk-o2">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="sk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 방어를 모두 끄고 입력 길이를 15에서 16으로 늘려 보자. 문자열 끝의 0 한 바이트 때문에 16글자부터 넘친다. ② 31글자 이상이면 반환 주소 8바이트가 모두 입력으로 바뀐다. 이때 NX를 켜면 주입한 코드는 막히지만 기존 코드 재사용은 남고, ASLR을 켜면 덮어쓸 주소를 맞혀야 한다. ③ 카나리를 켜면 프레임에 8바이트 칸이 생기고, 16글자부터 바로 ‘넘침을 알아채고 멈춤’이 된다. 이 모형은 문자열을 경계 검사 없이 버퍼 시작부터 이어 쓰는 경우만 다룬다. 배열 인덱스로 한 칸만 골라 쓰는 버그는 카나리를 건드리지 않으므로 카나리로 잡지 못한다. 칸 배치는 그림 18-3을 단순화한 것이다.</div>
+    </div>
+
+    <p>ASLR의 힘은 <span class="term">엔트로피</span><span class="en">(entropy)</span>, 곧 시작 주소가 몇 비트만큼 흔들리는가에 달려 있다. \(n\)비트라면 가능한 위치가 \(2^n\)곳이다. x86-64 리눅스는 공유 라이브러리가 놓이는 mmap 영역의 시작을 기본 28비트(<code>vm.mmap_rnd_bits</code>, 페이지 단위)만큼 흔들고, 32비트 프로세스는 주소 공간이 좁아 기본 8비트뿐이다. 2004년 섀첨(Hovav Shacham) 등은 32비트 시스템의 ASLR을 무작정 추측해 몇 분 만에 뚫을 수 있음을 보였다.</p>
+    <p>추측에 드는 시도 수는 서버가 실패한 뒤 어떻게 다시 뜨는가에 따라 달라진다. 실패할 때마다 프로세스를 새로 <code>exec</code>하면 배치가 <b>다시 섞이므로</b> 매번 \(2^{-n}\) 확률의 독립 시행이다. 반대로 <code>fork</code>로 자식을 만들어 요청을 처리하는 서버는 자식이 부모의 주소 공간을 그대로 복사하므로(<a href="mmap.html">14장</a>) 모든 자식의 배치가 <b>같다</b>. 공격자는 틀린 주소를 지워 가며 시도할 수 있다.</p>
+    <div class="formula">\[ P_{\text{다시 섞기}}(k) = 1-(1-2^{-n})^{k}, \qquad P_{\text{고정}}(k) = \frac{k}{2^{n}} \]<div class="where">\(k\)번 시도해 한 번이라도 맞힐 확률. 성공 확률 50%에 필요한 시도는 다시 섞으면 \(\lceil \ln 0.5 / \ln(1-2^{-n}) \rceil \approx 0.693 \times 2^n\)번, 고정이면 \(2^{n-1}\)번이다.</div></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">엔트로피가 8비트(256곳)인 두 서버가 있다. A는 실패할 때마다 프로세스를 새로 실행해 배치를 다시 섞고, B는 같은 배치를 물려받은 자식을 fork로 다시 만든다. 공격자의 성공 확률이 50%에 이르는 시도 수는?</p><p class="wi-hint">아래 시뮬레이터에서 엔트로피를 8비트로 맞추고 두 곡선이 0.5를 지나는 곳을 보자.</p><div class="opts">
+      <button class="opt">A 128번, B 178번</button><button class="opt" data-correct>A 178번, B 128번</button><button class="opt">둘 다 128번</button><button class="opt">둘 다 256번</button>
+    </div><div class="quiz-exp">A는 매번 1/256 확률의 독립 시행이라 \(\lceil \ln 0.5 / \ln(255/256) \rceil = 178\)번이 필요하다. 앞에서 틀린 주소가 다음 시도에서 정답이 될 수도 있으니 지워 나갈 수 없다. B는 배치가 고정되어 있어 틀린 주소를 지워 가면 128번이면 정확히 절반을 훑는다. 다시 섞으면 오히려 더 오래 버틴다.</div></div>
+
+    <div class="sim" id="sim-aslr">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>ASLR을 추측으로 뚫는 데 드는 시도</h3></div>
+      <div class="sim-view"><canvas id="cv-as"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>실패마다 다시 섞기(exec)</span><span><i style="background:var(--c2)"></i>배치 고정(fork한 자식)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>엔트로피 <output id="as-bits-out"></output></span><input type="range" id="as-bits" min="4" max="32" value="8"></label>
+        <div class="ctrl"><span>공격자의 초당 시도</span><div class="seg" id="as-rate"><button data-value="10">10번</button><button data-value="1000" class="on">1,000번</button><button data-value="100000">10만 번</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">50%까지(다시 섞기)</span><span class="v" id="as-o1">—</span></div>
+        <div class="stat"><span class="k">50%까지(고정)</span><span class="v" id="as-o2">—</span></div>
+        <div class="stat"><span class="k">걸리는 시간(다시 섞기)</span><span class="v" id="as-o3">—</span></div>
+        <div class="stat"><span class="k">실패로 죽는 프로세스</span><span class="v" id="as-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 8비트에서 두 곡선을 비교하자. 50% 지점이 178번과 128번이다. ② 엔트로피를 1비트 늘릴 때마다 곡선이 오른쪽으로 두 배씩 밀린다. ③ 28비트, 초당 1,000번이면 다시 섞어도 50%까지 약 51.7시간이다. 버틸 수는 있지만 넘을 수 없는 벽은 아니다. 그 사이 실패한 시도마다 프로세스가 비정상 종료하므로, 비정상 종료가 잦으면 경보를 울리고 재시작을 늦추는 것이 함께 가야 한다. 이 모형은 공격자가 주소 하나를 맞혀야 하고 추측 외에 단서가 없다고 가정한다. 메모리 내용이 새어 포인터 하나만 알려져도 같은 영역 전체의 위치가 드러나므로, 실제로는 정보 누출을 막는 것이 엔트로피보다 중요할 때가 많다.</div>
+    </div>
+  </section>
+
+  <section id="syscall">
+    <h2>쓸 수 있는 시스템 콜 줄이기: seccomp</h2>
+    <p>지금까지는 공격자가 프로세스를 빼앗지 못하게 막는 방법이었다. 빼앗긴 뒤에도 마지막 관문이 있다. 프로세스가 바깥 세상에 무엇을 하든 결국 시스템 콜을 거쳐야 한다. 그런데 리눅스에는 시스템 콜이 수백 개 있고, 썸네일을 만드는 프로세스에 필요한 것은 그중 몇십 개뿐이다. 나머지는 쓸모없는 문이다. 커널의 버그는 대개 이런 문 가운데 하나에서 나온다. 공격자가 닿을 수 있는 코드의 양을 <span class="term">공격 표면</span><span class="en">(attack surface)</span>이라고 하며, 쓰지 않는 시스템 콜을 닫는 것은 공격 표면을 줄이는 가장 직접적인 방법이다.</p>
+    <p>리눅스의 <span class="term">seccomp</span><span class="en">(secure computing mode)</span>가 이 일을 한다. 2005년에 들어간 처음 형태(엄격 모드)는 <code>read</code>, <code>write</code>, <code>_exit</code>, <code>sigreturn</code> 네 가지만 허락했다. 이미 연 파일 디스크립터로 계산 결과만 주고받는 프로그램에나 맞는 강한 제한이다. 2012년 리눅스 3.5부터는 <b>seccomp-bpf</b>로 프로세스가 직접 필터를 건다. 필터는 커널 안에서 도는 작은 BPF 프로그램으로, 시스템 콜 번호와 인자를 보고 허용, 오류로 거부, 프로세스 종료 같은 결정을 돌려준다.</p>
+    <pre class="codebox"><span class="c"># 썸네일 작업 프로세스의 seccomp 정책(개념). 위에서부터 처음 맞는 규칙을 따른다</span>
+CPU 아키텍처가 x86-64가 아니다            → 프로세스 종료   <span class="c"># 32비트 호환 번호로 우회하지 못하게</span>
+read, write, close, fstat, mmap, munmap,
+brk, exit_group, ...                     → 허용
+그 밖의 모든 시스템 콜                    → EPERM 오류로 거부  <span class="c"># 기본값은 거부</span></pre>
+    <p>설계에서 눈여겨볼 점이 셋 있다. 첫째, <b>허용 목록</b>으로 쓴다. 위험한 것만 막는 거부 목록은 나중에 커널에 새 시스템 콜이 추가되면 그대로 열려 버린다. 안전한 기본값 원칙이다. 둘째, 아키텍처를 먼저 확인한다. 같은 x86-64 커널이 32비트 프로그램의 시스템 콜도 받는데 번호 체계가 다르므로, 번호만 보는 필터는 다른 번호 체계로 우회될 수 있다. 셋째, 필터는 한 번 걸면 풀 수 없고 <code>fork</code>와 <code>exec</code>를 지나도 자식에게 물려진다. 일반 사용자가 필터를 걸려면 먼저 ‘이후 setuid 프로그램을 실행해도 권한이 늘지 않는다’는 <code>no_new_privs</code> 표시를 켜야 한다. 필터를 건 채로 setuid 프로그램을 실행해 그 프로그램을 헷갈리게 만드는 일을 막기 위해서다.</p>
+    <p>seccomp는 많은 곳에서 기본 방어로 쓰인다. 웹 브라우저는 웹 페이지를 그리는 렌더러 프로세스를 seccomp로 묶고, 컨테이너 런타임은 기본 프로파일로 위험한 시스템 콜을 막으며(<a href="virt.html">19장</a>), systemd는 서비스 파일 한 줄(<code>SystemCallFilter=</code>)로 필터를 건다. 필터 하나를 통과하는 비용은 시스템 콜 자체의 비용(<a href="kernel.html">2장</a>)에 비하면 대개 작다.</p>
+  </section>
+
+  <section id="sidechannel">
+    <h2>권한 검사를 비켜 가는 길: 사이드 채널</h2>
+    <p>지금까지의 방어는 모두 ‘허락되지 않은 접근은 거부한다’는 전제에 서 있다. <span class="term">사이드 채널</span><span class="en">(side channel)</span>은 이 전제를 비켜 간다. 데이터를 직접 읽지 않고, 계산이 남기는 부수 효과(걸린 시간, 전력, 캐시의 상태)를 재서 비밀을 알아낸다. 금고의 번호를 몰라도 다이얼을 돌릴 때 나는 소리로 맞히는 것과 같다.</p>
+    <p>운영체제에서 가장 중요한 사이드 채널은 <b>캐시 타이밍</b>이다. 캐시에 있는 데이터는 수 ns 만에 읽히고 메모리에서 가져오면 100 ns 가까이 걸린다(<a href="paging.html">12장</a>의 어림값). 다른 프로세스와 함께 쓰는 메모리 줄을 캐시에서 쫓아낸 뒤 상대가 일하기를 기다렸다가 다시 읽는 시간을 재면, 그 사이 상대가 그 줄을 썼는지 알 수 있다. 시간을 재는 것은 아무 권한도 필요 없는 평범한 연산이다.</p>
+    <p>2018년 1월에 공개된 <b>Meltdown</b>과 <b>Spectre</b>는 이 채널을 CPU의 <span class="term">투기적 실행</span><span class="en">(speculative execution)</span>과 엮었다. 요즘 CPU는 기다리지 않으려고 분기의 결과나 권한 검사가 끝나기 전에 뒤쪽 명령을 미리 실행한다. 추측이 틀리면 결과를 버려 레지스터와 메모리는 원래대로 돌아가지만, 그동안 캐시에 가져온 줄은 남는다. 버려진 계산이 캐시에 발자국을 남기는 셈이다.</p>
+    <ul>
+      <li><b>Meltdown</b>: 영향을 받는 CPU(주로 당시의 인텔 CPU)에서는 사용자 모드 코드가 커널 주소를 읽으면, 권한 위반으로 막히기 전의 짧은 순간에 그 값을 쓴 뒤속 명령이 투기적으로 실행되었다. 그 명령이 값에 따라 다른 캐시 줄을 건드리게 하면, 버려진 값이 캐시 타이밍으로 새어 나온다. 당시 리눅스는 시스템 콜을 빨리 처리하려고 커널 메모리를 모든 프로세스의 페이지 테이블에 ‘특권 모드 전용’ 표시만 해 둔 채 매핑해 두었으므로, 사실상 커널 메모리 전체가 위험했다. AMD는 자사 CPU가 Meltdown의 영향을 받지 않는다고 발표했다.</li>
+      <li><b>Spectre</b>: 분기 예측기를 훈련시켜 피해 프로그램이 ‘범위를 검사하는 if 문’의 결과를 잘못 추측하게 만든다. 그러면 피해 프로그램 자신이 범위를 벗어난 메모리를 투기적으로 읽어 캐시에 흔적을 남긴다. 거의 모든 현대 CPU가 투기적 실행을 하므로 영향 범위가 넓고, 한 번에 고치는 방법이 없어 여러 완화 기법을 조합한다.</li>
+    </ul>
+    <p>타이밍 측정에는 잡음이 많다. 다른 프로세스, 인터럽트, 타이머의 해상도가 모두 잡음이 된다. 그러나 잡음은 비밀을 지켜 주지 못한다. 같은 측정을 \(r\)번 반복해 평균하면 잡음의 표준편차는 \(\sqrt{r}\)분의 1로 줄어든다(평균의 표준오차). 신호가 0이 아닌 한, 공격자는 반복을 늘려 언젠가 잡음을 이긴다.</p>
+    <div class="formula">\[ \sigma_{\text{평균}} = \frac{\sigma}{\sqrt{r}} \]<div class="where">\(\sigma\)는 측정 한 번의 잡음(표준편차), \(r\)은 반복 횟수. 잡음을 10배로 늘리는 방어는 같은 정확도에 필요한 반복을 100배로 늘릴 뿐이다.</div></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">캐시 적중과 실패의 차이(신호)는 80 ns인데, 측정 한 번의 잡음(표준편차)은 800 ns다. 같은 측정을 1,000번 반복해 평균하면 잡음은 얼마가 될까?</p><p class="wi-hint">아래 시뮬레이터에서 반복 횟수를 1,000으로 올려 ‘평균의 잡음’ 칸을 보자.</p><div class="opts">
+      <button class="opt">0.8 ns(1/1,000)</button><button class="opt">80 ns(1/10)</button><button class="opt" data-correct>약 25 ns(약 1/32)</button><button class="opt">그대로 800 ns</button>
+    </div><div class="quiz-exp">평균의 잡음은 \(800/\sqrt{1000} \approx 800/31.6 \approx 25.3\) ns다. 신호 80 ns보다 작아졌으므로 16개 후보 중 비밀 칸을 약 89% 확률로 맞힌다. 반복 한 번으로는 7.4%로, 아무렇게나 고른 6.25%와 거의 같다.</div></div>
+
+    <div class="sim" id="sim-side">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>잡음 속에서 캐시 줄 하나 찾기</h3></div>
+      <div class="sim-view"><canvas id="cv-sd"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>비밀이 건드린 줄(정답)</span><span><i style="background:var(--text-dim)"></i>다른 줄</span><span><i style="background:var(--c2)"></i>반복 횟수에 따른 맞힐 확률</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>반복 횟수 <output id="sd-reps-out"></output></span><input type="range" id="sd-reps" min="0" max="5" step="0.1" value="0"></label>
+        <label class="ctrl"><span>측정 한 번의 잡음 <output id="sd-noise-out"></output></span><input type="range" id="sd-noise" min="50" max="2000" step="50" value="800"></label>
+        <div class="ctrl"><span>방어</span><div class="seg" id="sd-def"><button data-value="none" class="on">없음</button><button data-value="timer">타이머 거칠게</button><button data-value="kpti">비밀을 매핑하지 않기</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="sd-again">다시 측정</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균의 잡음</span><span class="v" id="sd-o1">—</span></div>
+        <div class="stat"><span class="k">맞힐 확률(이론)</span><span class="v" id="sd-o2">—</span></div>
+        <div class="stat"><span class="k">이번 측정</span><span class="v" id="sd-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 반복 1번에서 ‘다시 측정’을 여러 번 눌러 보자. 가장 빠른 줄은 거의 늘 정답이 아니다. ② 반복을 300번, 1,000번으로 올리면 맞힐 확률이 50%, 89%로 오른다. ③ ‘타이머 거칠게’는 잡음을 √10배로 키운 것과 같다. 1,000번으로는 26%로 떨어지지만 10,000번이면 다시 89%다. ④ ‘비밀을 매핑하지 않기’는 신호 자체를 없앤다. 반복을 아무리 늘려도 1/16 = 6.25%에 머문다. 이 모형은 16개 줄 중 하나만 캐시에 남아 20 ns(나머지는 100 ns)에 읽히고, 측정 잡음은 정규분포라고 가정한다. 평균값은 정규분포의 성질에 따라 표준편차 σ/√r인 정규분포에서 바로 뽑았다(시드 고정). 투기적 실행으로 비밀을 캐시에 남기는 단계는 다루지 않는다.</div>
+    </div>
+
+    <p>시뮬레이터가 보여 주듯, 방어에는 두 종류가 있다. <b>잡음을 늘리는</b> 방어는 공격을 늦춘다. 브라우저들은 2018년 초 웹 페이지가 쓰는 타이머(<code>performance.now()</code>)의 해상도를 낮추고, 정밀한 타이머를 만드는 데 쓰일 수 있는 <code>SharedArrayBuffer</code>를 한동안 꺼 두었다. <b>신호를 없애는</b> 방어는 공격을 막는다. Meltdown에 대한 운영체제의 답이 이쪽이다.</p>
+    <p>리눅스는 2018년 1월 4.15에 <span class="term">커널 페이지 테이블 격리</span><span class="en">(kernel page-table isolation, KPTI)</span>를 넣었다. 그 전 해에 커널 주소 무작위화를 지키려고 제안된 KAISER 연구를 바탕으로 한 것이다. 생각은 단순하다. 사용자 모드에서 쓰는 페이지 테이블에서 커널 영역을 아예 빼 버리면, 투기적으로도 읽을 수 없다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="KPTI 전에는 페이지 테이블 하나에 사용자 영역과 커널 영역이 함께 매핑되어 있고, KPTI 후에는 사용자 모드용 페이지 테이블에 진입 코드만 남고 커널 모드용 페이지 테이블에 둘 다 있다">
+        <text x="190" y="30" class="t" text-anchor="middle" style="font-weight:700">KPTI 전: 페이지 테이블 하나</text>
+        <text x="605" y="30" class="t" text-anchor="middle" style="font-weight:700">KPTI 후: 두 벌</text>
+        <rect x="120" y="50" width="140" height="90" rx="4" class="f-warn-soft"/>
+        <rect x="120" y="150" width="140" height="100" rx="4" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle"><text x="190" y="90">커널 영역</text><text x="190" y="200">사용자 영역</text></g>
+        <text x="190" y="110" class="t-dim" text-anchor="middle">특권 모드 전용 표시</text>
+        <text x="190" y="270" class="t-dim" text-anchor="middle">사용자 모드에서도 매핑됨</text>
+        <rect x="450" y="50" width="120" height="90" rx="4" class="f-surface" stroke-dasharray="4 4" style="stroke:var(--border)"/>
+        <rect x="450" y="50" width="120" height="18" rx="3" class="f-warn-soft"/>
+        <rect x="450" y="150" width="120" height="100" rx="4" class="f-acc-soft"/>
+        <g class="t-dim" text-anchor="middle"><text x="510" y="63" style="font-size:11px">진입 코드만</text><text x="510" y="105">매핑 없음</text></g>
+        <text x="510" y="200" class="t" text-anchor="middle">사용자 영역</text>
+        <text x="510" y="270" class="t-dim" text-anchor="middle">사용자 모드용</text>
+        <rect x="640" y="50" width="120" height="90" rx="4" class="f-warn-soft"/>
+        <rect x="640" y="150" width="120" height="100" rx="4" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle"><text x="700" y="100">커널 영역</text><text x="700" y="200">사용자 영역</text></g>
+        <text x="700" y="270" class="t-dim" text-anchor="middle">커널 모드용</text>
+        <path d="M576 170 H634" class="s-acc" fill="none" stroke-width="2"/><path d="M640 170 L630 164 V176 Z" class="f-acc"/>
+        <path d="M634 190 H576" class="s-acc" fill="none" stroke-width="2"/><path d="M570 190 L580 184 V196 Z" class="f-acc"/>
+        <text x="605" y="160" class="t-acc" text-anchor="middle" style="font-size:12px">CR3 교체</text>
+        <text x="605" y="214" class="t-dim" text-anchor="middle" style="font-size:11px">진입·복귀마다</text>
+        <line x1="400" y1="44" x2="400" y2="280" class="s-line" stroke-dasharray="3 5"/>
+      </svg></div>
+      <figcaption><b>그림 18-4.</b> 커널 페이지 테이블 격리. KPTI 전에는 커널 영역이 모든 프로세스의 페이지 테이블에 ‘특권 모드 전용’으로 매핑되어 있어, 권한 검사보다 앞서 달리는 투기적 실행이 그 내용을 건드릴 수 있었다. KPTI 후에는 사용자 모드용 페이지 테이블에 시스템 콜과 인터럽트로 들어가는 데 필요한 작은 진입 코드만 남는다. 커널에 들어갈 때와 나올 때마다 페이지 테이블의 뿌리를 가리키는 CR3 레지스터를 바꾼다.</figcaption>
+    </figure>
+    <p>대가는 성능이다. 시스템 콜과 인터럽트마다 페이지 테이블을 바꾸므로, 그대로라면 TLB(<a href="paging.html">12장</a>)를 매번 비워야 한다. 다행히 x86의 PCID 기능은 TLB 항목에 주소 공간 번호를 붙여, 페이지 테이블을 바꿔도 다른 주소 공간의 항목을 버리지 않게 해 준다. 그래서 KPTI의 비용은 시스템 콜이 잦은 작업일수록 크고, PCID를 지원하는 CPU에서는 줄어든다. 하드웨어에서 Meltdown을 고친 이후의 CPU와 영향을 받지 않는 CPU에서는 리눅스가 KPTI를 켜지 않는다. Spectre에는 이런 단일 해법이 없어, 컴파일러가 간접 분기를 바꾸는 retpoline, 배열 인덱스를 범위 안으로 깎는 코드, CPU 마이크로코드 업데이트, 브라우저의 사이트별 프로세스 분리 같은 대책을 겹쳐 쓴다.</p>
+  </section>
+
+  <section id="layers">
+    <h2>겹겹이 막기: 모아앨범 서버 단단하게 하기</h2>
+    <p>지금까지 본 방어 가운데 완벽한 것은 없다. 카나리는 한 칸만 골라 쓰는 버그를 못 잡고, ASLR은 정보 누출에 무너지고, 최소 권한은 서비스 자신의 데이터를 못 지킨다. 그래서 방어를 여러 겹으로 쌓아 하나가 뚫려도 다음 겹이 버티게 한다. 이를 <span class="term">심층 방어</span><span class="en">(defense in depth)</span>라고 한다. 모아앨범 서버에 적용하면 다음과 같다.</p>
+    <ol class="steps-box">
+      <li><b>사용자 나누기</b>: 웹 서버(moa), 데이터베이스(postgres), 백업 작업을 서로 다른 사용자로 돌린다. 하나를 빼앗겨도 다른 서비스의 파일은 권한 검사에서 막힌다.</li>
+      <li><b>파일 권한 좁히기</b>: 사진 디렉터리는 0750, 사진은 0640, 서비스의 umask는 027로 둔다. 설정 파일의 비밀번호는 0600으로 서비스 사용자만 읽게 한다.</li>
+      <li><b>root 쓰지 않기</b>: 80번 포트는 <code>CAP_NET_BIND_SERVICE</code> 하나로 연다. 이미지 처리처럼 위험한 일은 권한이 더 적은 별도 프로세스로 떼어 낸다.</li>
+      <li><b>컴파일 옵션</b>: C·C++로 쓴 부분은 <code>-fstack-protector-strong</code>, <code>-D_FORTIFY_SOURCE=2</code>(최적화와 함께), PIE(<code>-fPIE -pie</code>), 재배치 정보를 읽기 전용으로 만드는 <code>-Wl,-z,relro,-z,now</code>로 빌드한다. 많은 배포판이 패키지를 이미 이렇게 빌드한다.</li>
+      <li><b>시스템 콜 줄이기</b>: seccomp 허용 목록과 <code>no_new_privs</code>를 건다.</li>
+      <li><b>고치고 지켜보기</b>: 커널과 CPU 마이크로코드를 업데이트하고, 비정상 종료가 잦으면 경보를 울린다. 컨테이너로 더 나누는 방법은 <a href="virt.html">19장</a>에서 본다.</li>
+    </ol>
+    <p>systemd로 서비스를 돌린다면 위의 3·5단계와 일부 파일 보호를 서비스 파일 몇 줄로 적을 수 있다. 아래 지시어는 모두 systemd 문서에 있는 것이다. 다만 지원 여부는 systemd 버전에 따라 다르므로 <code>systemd-analyze security moa-web</code>으로 실제로 적용되었는지 확인한다.</p>
+    <pre class="codebox"><span class="c"># /etc/systemd/system/moa-web.service 의 일부</span>
+[Service]
+User=moa
+Group=moa
+UMask=0027
+AmbientCapabilities=CAP_NET_BIND_SERVICE      <span class="c"># 받을 조각</span>
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE    <span class="c"># 그 밖의 조각은 다시 얻을 수도 없게</span>
+NoNewPrivileges=yes                           <span class="c"># setuid 프로그램을 실행해도 권한이 늘지 않음</span>
+SystemCallFilter=@system-service              <span class="c"># 일반 서비스에 필요한 시스템 콜만 허용</span>
+ProtectSystem=strict                          <span class="c"># 파일 시스템 전체를 읽기 전용으로</span>
+ReadWritePaths=/srv/moa                       <span class="c"># 사진 저장소만 쓰기 허용</span>
+PrivateTmp=yes                                <span class="c"># 다른 서비스와 /tmp를 나눠 쓰지 않음</span></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>방어</th><th>막는 것</th><th>못 막는 것</th></tr></thead>
+      <tbody>
+        <tr><td>파일 권한·사용자 분리</td><td>다른 서비스와 사용자의 파일 접근</td><td>같은 사용자로 도는 코드, root</td></tr>
+        <tr><td>capabilities</td><td>root의 나머지 힘</td><td>서비스 자신의 데이터, ‘사실상 root’ 조각을 준 경우</td></tr>
+        <tr><td>스택 카나리</td><td>버퍼에서 이어지는 넘침</td><td>한 칸만 골라 쓰는 버그, 카나리 값의 누출</td></tr>
+        <tr><td>NX</td><td>주입한 코드의 실행</td><td>기존 코드 재사용</td></tr>
+        <tr><td>ASLR</td><td>주소를 알아야 하는 재사용</td><td>정보 누출, 낮은 엔트로피에 대한 반복 추측</td></tr>
+        <tr><td>seccomp</td><td>쓰지 않는 시스템 콜 속 커널 버그</td><td>허용한 시스템 콜로 할 수 있는 일</td></tr>
+        <tr><td>KPTI</td><td>Meltdown으로 커널 메모리 읽기</td><td>Spectre 계열(따로 완화)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout warn"><strong>보안은 기능이 아니라 과정이다</strong><p>표의 오른쪽 열이 비어 있는 줄은 하나도 없다. 그래서 운영체제의 보안은 ‘다 막았다’로 끝나지 않는다. 새 취약점이 공개되면 업데이트하고, 로그를 보고, 백업에서 복구해 본다. 그리고 각 겹이 무엇을 막고 무엇을 못 막는지 알아야 어디에 다음 겹을 둘지 정할 수 있다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>보호는 주체(프로세스)가 객체(파일·포트·프로세스)에 무엇을 할 수 있는지를 정하는 접근 행렬로 표현한다. 열을 객체에 붙이면 ACL, 행을 주체에게 주면 능력 목록이다. 커널은 모든 접근을 검사하는 참조 모니터다.</li>
+    <li>유닉스 파일 권한은 소유자·그룹·그 밖의 rwx 9비트이고 8진수로 쓴다(0640 = <code>rw-r-----</code>). 커널은 처음 맞는 부류 하나의 칸만 보므로 0047 파일의 소유자는 읽지 못한다.</li>
+    <li>디렉터리의 w는 항목을 만들고 지우는 권리라서 파일 삭제는 디렉터리 권한이 정한다. 스티키 비트(1777)는 공용 디렉터리에서 남의 파일을 지우지 못하게 한다. 새 파일의 모드는 요청한 모드 &amp; ~umask다.</li>
+    <li>setuid는 유효 UID를 파일 소유자로 바꿔 권한을 빌려준다. setuid root 프로그램의 버그는 곧 root 탈취다. capabilities는 root를 조각내 필요한 것만 주게 한다. 다만 <code>CAP_SYS_ADMIN</code>, <code>CAP_DAC_OVERRIDE</code>, <code>CAP_SYS_PTRACE</code> 같은 조각은 사실상 root다.</li>
+    <li>버퍼 넘침은 넘친 입력으로 반환 주소를 덮어 흐름을 빼앗는다. 스택 카나리는 이어지는 넘침을 돌아가기 전에 잡고, NX는 주입한 코드의 실행을 막고, ASLR은 재사용할 코드의 주소를 숨긴다.</li>
+    <li>ASLR의 힘은 엔트로피다. \(n\)비트를 다시 섞어 가며 추측하면 50%까지 약 0.693 × 2ⁿ번, 배치가 고정된 fork 서버라면 2ⁿ⁻¹번이다(8비트에서 178번 대 128번). 정보 누출 하나는 엔트로피를 무력하게 만든다.</li>
+    <li>seccomp는 프로세스가 부를 수 있는 시스템 콜을 줄여 공격 표면을 좁힌다. 허용 목록으로 쓰고 아키텍처를 먼저 확인하며, 한 번 건 필터는 풀 수 없고 자식에게 물려진다.</li>
+    <li>사이드 채널은 권한 검사를 거치지 않고 시간 같은 부수 효과로 비밀을 읽는다. 평균하면 잡음은 √r분의 1로 줄어들므로 잡음을 늘리는 방어는 늦출 뿐이다. KPTI는 사용자 모드 페이지 테이블에서 커널을 빼 Meltdown의 신호 자체를 없애고, 그 대가로 시스템 콜마다 페이지 테이블을 바꾼다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>파일의 소유자는 alice, 그룹은 photo이고 모드는 0604다. photo 그룹에 속한 bob이 이 파일을 읽으려 하면?</p><div class="opts">
+      <button class="opt">허용된다. 그 밖 칸에 r이 있다</button><button class="opt" data-correct>거부된다. bob은 그룹에 해당하므로 그룹 칸(---)만 본다</button><button class="opt">허용된다. 세 칸 중 하나라도 허락하면 통과한다</button><button class="opt">거부된다. 0604는 소유자만 읽을 수 있다는 뜻이다</button>
+    </div><div class="quiz-exp">bob은 소유자가 아니고 photo 그룹에 속하므로 그룹 칸만 본다. 그룹 칸이 0이라 거부된다. 그 밖 칸의 r은 photo 그룹에 속하지 않는 사용자(예: carol)에게만 적용된다. 0604는 소유자가 아니라 ‘소유자와 그 밖’이 읽을 수 있다는 뜻이다.</div></div>
+    <div class="quiz-q"><p>업로드용 디렉터리 <code>/srv/moa/inbox</code>의 모드가 0733(<code>drwx-wx-wx</code>)이다. 소유자도 그룹도 아닌 carol이 할 수 있는 일은?</p><div class="opts">
+      <button class="opt">디렉터리 안의 파일 이름 목록을 본다</button><button class="opt">아무것도 할 수 없다</button><button class="opt">디렉터리 안의 모든 파일 내용을 읽는다</button><button class="opt" data-correct>목록은 볼 수 없지만 새 파일을 만들 수 있고, 이름을 아는 파일은 지울 수도 있다</button>
+    </div><div class="quiz-exp">그 밖 칸은 -wx다. r이 없으니 목록은 못 보지만, w와 x가 있으니 항목을 만들고 지울 수 있다. 스티키 비트가 없으므로 남의 파일도 이름만 알면 지울 수 있다. 업로드 디렉터리라면 1733처럼 스티키 비트를 더하는 것이 좋다. 파일 내용을 읽을 수 있는지는 각 파일의 권한이 정한다.</div></div>
+    <div class="quiz-q"><p>moa-web은 80번 포트만 열면 되고 나머지는 모두 /srv/moa 안에서 일한다. 최소 권한 원칙에 가장 맞는 실행 방법은?</p><div class="opts">
+      <button class="opt" data-correct>moa 사용자로 실행하고 CAP_NET_BIND_SERVICE 하나만 준다</button><button class="opt">root로 실행하되 방화벽으로 80번 외의 포트를 막는다</button><button class="opt">실행 파일을 setuid root로 만든다</button><button class="opt">moa 사용자로 실행하고 CAP_SYS_ADMIN을 준다</button>
+    </div><div class="quiz-exp">필요한 권리는 낮은 포트 열기와 /srv/moa 접근뿐이다. moa 사용자가 /srv/moa를 소유하고 CAP_NET_BIND_SERVICE로 포트를 열면 된다. root와 setuid root는 프로세스를 빼앗긴 순간 시스템 전체를 내주고, CAP_SYS_ADMIN은 사실상 root다. 방화벽은 네트워크 접근을 막을 뿐 프로세스의 권한을 줄이지 않는다.</div></div>
+    <div class="quiz-q"><p>스택 카나리로 막지 <b>못하는</b> 경우는?</p><div class="opts">
+      <button class="opt">버퍼에서 반환 주소까지 이어서 덮어쓰는 문자열 복사</button><button class="opt">버퍼에서 저장된 프레임 포인터까지 이어지는 넘침</button><button class="opt" data-correct>범위 검사 없는 배열 인덱스로 반환 주소 칸 하나만 골라 쓰는 버그</button><button class="opt">버퍼 끝을 몇 바이트 넘는 <code>gets()</code> 입력</button>
+    </div><div class="quiz-exp">카나리는 버퍼와 반환 주소 사이에 놓여, 이어서 덮어쓰는 넘침이 지나가면 값이 바뀌는 것을 이용한다. 인덱스로 특정 칸만 쓰면 카나리를 건드리지 않고 반환 주소를 바꿀 수 있어 검사를 통과한다. 나머지 셋은 모두 카나리를 지나가야 하므로 함수가 돌아가기 전에 잡힌다.</div></div>
+    <div class="quiz-q"><p>NX가 켜진 시스템에서 공격자가 프로그램에 이미 있는 코드 조각을 이어 붙여 쓰려 한다. 이 공격을 가장 직접적으로 어렵게 만드는 것은?</p><div class="opts">
+      <button class="opt">umask를 077로 바꾸기</button><button class="opt">페이지 크기를 2 MiB로 키우기</button><button class="opt">스택을 실행 금지로 표시하기</button><button class="opt" data-correct>ASLR로 코드 조각의 주소를 실행할 때마다 바꾸기</button>
+    </div><div class="quiz-exp">코드 재사용은 이미 실행 가능한 코드를 쓰므로 NX(스택 실행 금지)로는 막을 수 없다. 대신 조각들의 주소를 알아야 한다. ASLR(그리고 실행 파일까지 무작위로 놓는 PIE)이 그 주소를 숨긴다. umask와 페이지 크기는 이 공격과 관계가 없다.</div></div>
+    <div class="quiz-q"><p>요청마다 fork로 자식을 만드는 서버가 있다. 자식이 비정상 종료하면 곧바로 새 자식을 fork한다. ASLR 관점에서 이 구조의 약점은?</p><div class="opts">
+      <button class="opt">fork할 때마다 ASLR이 꺼진다</button><button class="opt" data-correct>모든 자식이 부모의 배치를 그대로 물려받아, 공격자가 틀린 추측을 지워 가며 시도할 수 있다</button><button class="opt">자식마다 엔트로피가 절반으로 준다</button><button class="opt">fork는 스택 카나리를 없앤다</button>
+    </div><div class="quiz-exp">무작위화는 exec할 때 일어나고, fork는 주소 공간을 그대로 복사한다. 그래서 모든 자식의 배치(그리고 카나리 값)가 같다. 공격자는 틀린 주소를 다시 시도할 필요가 없으므로 n비트를 2ⁿ⁻¹번이면 절반 확률로 뚫는다. 매번 새로 exec하면 0.693 × 2ⁿ번이 필요하다.</div></div>
+    <div class="quiz-q"><p>seccomp 필터를 ‘위험한 시스템 콜 몇 개만 막는’ 거부 목록으로 만들었을 때의 문제는?</p><div class="opts">
+      <button class="opt" data-correct>커널에 나중에 추가되는 시스템 콜이나 다른 번호 체계의 호출은 막히지 않는다</button><button class="opt">거부 목록은 필터가 너무 느려 쓸 수 없다</button><button class="opt">거부 목록을 쓰면 나중에 필터를 풀 수 없다</button><button class="opt">거부 목록 필터는 root만 걸 수 있다</button>
+    </div><div class="quiz-exp">거부 목록은 ‘명시적으로 막지 않은 것은 허용’이라 안전한 기본값 원칙에 어긋난다. 새 시스템 콜이나, 아키텍처를 확인하지 않을 때의 32비트 호환 번호처럼 목록 작성자가 생각하지 못한 길이 열린다. 필터를 풀 수 없는 것은 목록 방식과 상관없는 seccomp의 성질이고, no_new_privs를 켜면 일반 사용자도 필터를 걸 수 있다.</div></div>
+    <div class="quiz-q"><p>커널 페이지 테이블 격리(KPTI)가 바꾸는 것은?</p><div class="opts">
+      <button class="opt">커널 코드를 사용자 프로세스의 메모리로 복사한다</button><button class="opt">CPU의 투기적 실행을 끈다</button><button class="opt" data-correct>사용자 모드에서 쓰는 페이지 테이블에서 커널 영역 대부분을 빼고, 커널에 드나들 때마다 페이지 테이블을 바꾼다</button><button class="opt">커널 메모리를 캐시에 올리지 못하게 한다</button>
+    </div><div class="quiz-exp">Meltdown은 매핑되어 있지만 ‘특권 모드 전용’인 커널 메모리를 투기적 실행으로 건드렸다. KPTI는 사용자 모드 페이지 테이블에 진입 코드만 남겨 읽을 것 자체를 없앤다. 투기적 실행은 그대로이고, 대가로 시스템 콜과 인터럽트마다 CR3를 바꾸는 비용이 든다(PCID가 이를 줄인다).</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  /* 권한 검사 */
+  {
+    let mode = 0o640, view = null, cells = [];
+    const draw = () => view && view.redraw();
+    const who = ST.seg("pm-who", draw), op = ST.seg("pm-op", draw);
+    const preset = ST.seg("pm-preset", (v) => { mode = parseInt(v, 8); draw(); });
+    const CLS = { owner: "소유자 칸", group: "그룹 칸", other: "그 밖 칸", root: "칸을 보지 않음(root)" };
+    const OPN = { r: "읽기", w: "쓰기", x: "실행" };
+    view = ST.canvas("#cv-pm", (ctx, w, h) => {
+      const P = ST.palette(), u = who(), o = op(), r = permCheck(mode, u, o), small = w < 520;
+      cells = [];
+      ST.text(ctx, modeString(mode, "-"), 16, 24, { mono: true, size: small ? 17 : 20, bold: true });
+      ST.text(ctx, octal(mode), small ? 150 : 190, 24, { mono: true, size: small ? 14 : 16, color: P.dim });
+      ST.text(ctx, small ? "소유자 alice · 그룹 photo" : "IMG_0412.jpg · 소유자 alice · 그룹 photo(구성원 alice, bob)", 16, 48, { size: 12, color: P.dim });
+      const gap = small ? 8 : 14, gw = (w - 32 - 2 * gap) / 3, y0 = 66, cy = y0 + 24, chh = small ? 40 : 46;
+      ["owner", "group", "other"].forEach((cls, g) => {
+        const gx = 16 + g * (gw + gap), shift = 6 - 3 * g, on = r.cls === cls;
+        ST.text(ctx, small ? ["소유자", "그룹", "그 밖"][g] : ["소유자(alice)", "그룹(photo)", "그 밖"][g], gx + 2, y0 + 8, { size: small ? 11.5 : 13, bold: on, color: on ? P.text : P.dim });
+        ["r", "w", "x"].forEach((b, k) => {
+          const bit = 4 >> k, set = ((mode >> shift) & bit) !== 0, cw = (gw - 8) / 3, x = gx + k * (cw + 4);
+          const focus = on && b === o;
+          ST.box(ctx, x, cy, cw, chh, { fill: set ? P.bg : P.surface, stroke: focus ? (r.allowed ? P.ok : P.bad) : on ? P.text : P.border, lw: focus ? 3 : on ? 1.5 : 1, r: 6, text: set ? b : "-", mono: true, bold: set, size: small ? 15 : 18, color: set ? P.text : P.faint });
+          cells.push({ x, y: cy, w: cw, h: chh, mask: bit << shift });
+        });
+      });
+      // 검사 순서
+      const sy = cy + chh + 30, steps = [["root?", "root"], ["소유자?", "owner"], ["그룹?", "group"], ["그 밖", "other"]];
+      const n = steps.length + 1, sw = (w - 32 - (n - 1) * (small ? 14 : 22)) / n, sg = small ? 14 : 22;
+      const hitIdx = steps.findIndex((s) => s[1] === r.cls);
+      steps.forEach(([t], i) => {
+        const x = 16 + i * (sw + sg), active = i === hitIdx, passed = i < hitIdx;
+        ST.box(ctx, x, sy, sw, 34, { fill: active ? P.bg : P.surface, stroke: active ? P.accent : P.border, lw: active ? 2.5 : 1, text: t, size: small ? 11.5 : 13, bold: active, color: passed ? P.faint : P.text });
+        ST.arrow(ctx, x + sw + 2, sy + 17, x + sw + sg - 2, sy + 17, { head: 6, color: i < hitIdx ? P.faint : P.dim });
+      });
+      const rx = 16 + steps.length * (sw + sg);
+      ST.box(ctx, rx, sy, sw, 34, { fill: P.surface, stroke: r.allowed ? P.ok : P.bad, lw: 2.5, text: r.allowed ? "허용" : "거부", bold: true, size: small ? 12 : 14, color: r.allowed ? P.ok : P.bad });
+      const why = r.cls === "root" ? (o === "x" ? ((mode & 0o111) ? "root: 실행 비트가 하나라도 있으니 통과" : "root라도 실행 비트가 하나도 없으면 거부") : "root: 읽기·쓰기는 칸과 상관없이 통과")
+        : u + "는 " + { owner: "소유자", group: "그룹 구성원", other: "그 밖의 사용자" }[r.cls] + " → " + CLS[r.cls] + "의 " + o + (r.allowed ? " 켜짐" : " 꺼짐");
+      ST.text(ctx, why, 16, sy + 58, { size: small ? 11.5 : 13, color: P.dim });
+      ST.stat("pm-o1", "<span style=\"font-family:var(--mono)\">" + octal(mode) + "</span>");
+      ST.stat("pm-o2", CLS[r.cls]);
+      ST.stat("pm-o3", (r.allowed ? "<span style=\"color:var(--ok)\">허용</span>" : "<span style=\"color:var(--bad)\">거부</span>") + "<small> " + OPN[o] + "</small>");
+    }, { aspect: 0.4, minHeight: 250, maxHeight: 270 });
+    $("cv-pm").addEventListener("click", (e) => {
+      const b = e.currentTarget.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+      const c = cells.find((q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
+      if (c) { mode ^= c.mask; preset.set("", false); draw(); }
+    });
+    function octal(m) { return "0" + (m & 0o7777).toString(8).padStart(3, "0"); }
+  }
+  // 모드 mode(숫자)의 파일에 사용자 who가 연산 op(r·w·x)를 할 수 있는가. alice는 소유자(photo 그룹에도 속함), bob은 photo 그룹, carol은 그 밖
+  function permCheck(mode, who, op) {
+    const bit = { r: 4, w: 2, x: 1 }[op];
+    if (who === "root") return { cls: "root", allowed: op !== "x" || (mode & 0o111) !== 0 };
+    const cls = who === "alice" ? "owner" : who === "bob" ? "group" : "other";
+    const shift = { owner: 6, group: 3, other: 0 }[cls];
+    return { cls, allowed: ((mode >> shift) & bit) !== 0 };
+  }
+  // ls -l 모양의 모드 문자열. type은 "-"(일반 파일)나 "d"(디렉터리)
+  function modeString(mode, type) {
+    const tri = (shift, special, ch) => {
+      const v = (mode >> shift) & 7, x = (v & 1) !== 0;
+      return (v & 4 ? "r" : "-") + (v & 2 ? "w" : "-") + (special ? (x ? ch : ch.toUpperCase()) : x ? "x" : "-");
+    };
+    return type + tri(6, mode & 0o4000, "s") + tri(3, mode & 0o2000, "s") + tri(0, mode & 0o1000, "t");
+  }
+  function umaskApply(requested, umask) { return requested & ~umask & 0o7777; }
+
+  /* capabilities */
+  {
+    let view = null;
+    const NAMES = ["CAP_NET_BIND_SERVICE", "CAP_DAC_READ_SEARCH", "CAP_KILL", "CAP_NET_RAW", "CAP_DAC_OVERRIDE", "CAP_SYS_PTRACE", "CAP_SYS_ADMIN"];
+    const boxes = ["cp-c0", "cp-c1", "cp-c2", "cp-c3", "cp-c4", "cp-c5", "cp-c6"].map($);
+    const draw = () => view && view.redraw();
+    const sync = () => { boxes.forEach((b) => { b.disabled = id() !== "caps"; b.parentElement.style.opacity = id() === "caps" ? "" : "0.5"; }); draw(); };
+    const id = ST.seg("cp-id", sync);
+    boxes.forEach((b) => b.addEventListener("change", draw));
+    const GOALS = ["모아앨범 사진 읽기·지우기", "/etc/shadow(비밀번호 해시) 읽기", "시스템 프로그램 바꿔치기", "다른 프로세스 멈추기", "네트워크 패킷 엿보기·위조", "커널에 코드 올리기"];
+    const GOALS_S = ["사진 읽기·지우기", "비밀번호 해시 읽기", "시스템 프로그램 바꾸기", "다른 프로세스 멈추기", "패킷 엿보기·위조", "커널에 코드 올리기"];
+    view = ST.canvas("#cv-cp", (ctx, w, h) => {
+      const P = ST.palette(), caps = NAMES.filter((_, i) => boxes[i].checked), r = capsReach(id(), caps), small = w < 520;
+      const who = id() === "root" ? "uid 0 (root): 권한 검사를 거의 모두 건너뛴다" : id() === "drop" ? "root로 80번 포트를 연 뒤 moa(uid 1001)로 바꿨다" : "moa(uid 1001)" + (caps.length ? " + " + caps.length + "개 조각" : ", 조각 없음");
+      ST.box(ctx, 12, 10, w - 24, 34, { fill: P.surface, stroke: r.rootEq ? P.bad : P.border, lw: r.rootEq ? 2 : 1 });
+      ST.text(ctx, who, 24, 27, { size: small ? 11.5 : 13, bold: true });
+      const row = small ? 24 : 27;
+      const lx = 16, ly = 64, rx = small ? 16 : w / 2 + 12, ry = small ? 64 + 20 + 2 * row + 14 : 64;
+      ST.text(ctx, "서비스에 필요한 일", lx, ly, { size: 12, color: P.dim, bold: true });
+      const needEnd = small ? w - 24 : w / 2 - 16;
+      [["80번 포트 열기", r.port], ["/srv/moa 사진 읽고 쓰기", r.photos]].forEach(([t, g], i) => {
+        const y = ly + 20 + i * row;
+        ctx.fillStyle = g ? P.ok : P.bad; ctx.beginPath(); ctx.arc(lx + 7, y, 6, 0, 7); ctx.fill();
+        ST.text(ctx, t, lx + 20, y, { size: small ? 11.5 : 13 });
+        ST.text(ctx, g ? "가능" : "불가", needEnd, y, { size: small ? 11 : 12, align: "right", color: g ? P.ok : P.bad, bold: true });
+      });
+      ST.text(ctx, "빼앗기면 공격자가 닿는 곳", rx, ry, { size: 12, color: P.dim, bold: true });
+      r.goals.forEach((g, i) => {
+        const y = ry + 20 + i * row;
+        ctx.fillStyle = g ? P.bad : P.ok; ctx.beginPath(); ctx.arc(rx + 7, y, 6, 0, 7); ctx.fill();
+        ST.text(ctx, (small ? GOALS_S : GOALS)[i], rx + 20, y, { size: small ? 11.5 : 13, color: g ? P.text : P.dim });
+        ST.text(ctx, g ? "닿음" : "막힘", w - 24, y, { size: small ? 11 : 12, align: "right", color: g ? P.bad : P.ok, bold: true });
+      });
+      ST.stat("cp-o1", r.works ? "<span style=\"color:var(--ok)\">돈다</span>" : "<span style=\"color:var(--bad)\">80번 포트를 못 연다</span>");
+      ST.stat("cp-o2", r.reach + "<small> / 6곳</small>");
+      ST.stat("cp-o3", r.rootEq ? "<span style=\"color:var(--bad)\">사실상 root</span>" : !r.works ? "서비스 불가" : r.reach === 1 ? "<span style=\"color:var(--ok)\">최소 권한</span>" : "<span style=\"color:var(--warn)\">불필요한 조각</span>");
+    }, { aspect: 0.36, minHeight: 300, maxHeight: 320 });
+    sync();
+  }
+  // 실행 방법 id(root·drop·caps)와 조각 목록 caps로 서비스가 도는지, 빼앗겼을 때 여섯 목표 중 어디에 닿는지
+  function capsReach(id, caps) {
+    const has = (c) => id === "caps" && caps.includes(c);
+    const rootEq = id === "root" || ["CAP_DAC_OVERRIDE", "CAP_CHOWN", "CAP_SYS_PTRACE", "CAP_SYS_MODULE", "CAP_SYS_ADMIN"].some(has);
+    const port = id === "root" || id === "drop" || has("CAP_NET_BIND_SERVICE");
+    const photos = true; // root는 모든 파일을, drop·caps는 /srv/moa를 소유한 moa로 돈다
+    const goals = [true, rootEq || has("CAP_DAC_READ_SEARCH"), rootEq, rootEq || has("CAP_KILL"), rootEq || has("CAP_NET_RAW"), rootEq];
+    return { port, photos, works: port && photos, goals, reach: goals.filter(Boolean).length, rootEq };
+  }
+
+  /* 버퍼 넘침 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const len = ST.range("sk-len", (v) => v + "글자", draw);
+    const can = $("sk-can"), nx = $("sk-nx"), aslr = $("sk-aslr");
+    [can, nx, aslr].forEach((b) => b.addEventListener("change", draw));
+    const OUT = {
+      ok: ["정상: 버퍼 안에 다 들어간다", "ok"],
+      abort: ["넘침을 알아채고 멈춤: 카나리 값이 바뀌었다", "ok"],
+      fp: ["프레임 포인터 손상: 돌아간 뒤 비정상 종료하기 쉽다", "warn"],
+      partial: ["반환 주소 일부가 바뀜: 엉뚱한 곳으로 뛰어 비정상 종료", "warn"],
+      guess: ["반환 주소를 덮었지만 어디로 뛸지 맞혀야 한다(ASLR)", "warn"],
+      reuse: ["주입한 코드는 실행 금지, 기존 코드 재사용은 가능", "bad"],
+      inject: ["흐름 탈취: 버퍼에 넣은 바이트로 뛸 수 있다", "bad"],
+    };
+    view = ST.canvas("#cv-sk", (ctx, w, h) => {
+      const P = ST.palette(), L = stackLayout(can.checked), res = overflowResult(len(), can.checked, nx.checked, aslr.checked), small = w < 480;
+      const rows = 7, rh = small ? 25 : 29, lw = small ? 78 : 150, x0 = 12 + lw, cw = (w - x0 - 16) / 8, top = 14;
+      const slotOf = (b) => (b < 16 ? "buf" : b >= L.top ? "caller" : b >= L.ret ? "ret" : b >= L.fp ? "fp" : "canary");
+      const LAB = { buf: small ? "buf" : "buf[16]", canary: "카나리", fp: small ? "프레임 ptr" : "저장된 프레임 포인터", ret: "반환 주소", caller: small ? "호출자" : "호출한 함수의 프레임" };
+      for (let i = rows - 1; i >= 0; i--) {
+        const y = top + (rows - 1 - i) * rh, slot = slotOf(i * 8), hit = res.w > i * 8;
+        const stroke = slot === "ret" && hit ? P.bad : slot === "canary" && hit ? P.ok : P.border;
+        if (slot !== "caller" || i === rows - 1) ST.text(ctx, LAB[slot], 12, y + rh / 2, { size: small ? 10.5 : 12, bold: slot === "ret" || slot === "canary", color: slot === "caller" ? P.dim : P.text });
+        if (!small) ST.text(ctx, "+" + i * 8, x0 - 8, y + rh / 2, { size: 10.5, mono: true, align: "right", color: P.faint });
+        for (let j = 0; j < 8; j++) {
+          const b = i * 8 + j, x = x0 + j * cw, written = b < res.w, nul = b === res.w - 1;
+          ctx.fillStyle = slot === "canary" ? P.surface : P.bg; ctx.fillRect(x + 1, y + 1, cw - 2, rh - 2);
+          if (written) { ctx.save(); ctx.globalAlpha = nul ? 0.25 : 0.45; ctx.fillStyle = P.c1; ctx.fillRect(x + 1, y + 1, cw - 2, rh - 2); ctx.restore(); }
+          if (written) ST.text(ctx, nul ? "\\0" : "A", x + cw / 2, y + rh / 2, { size: small ? 10 : 12, mono: true, align: "center", color: P.text });
+        }
+        ctx.strokeStyle = stroke; ctx.lineWidth = stroke === P.border ? 1 : 2; ctx.strokeRect(x0 + 0.5, y + 0.5, cw * 8 - 1, rh - 1);
+      }
+      const vy = top + rows * rh + 22, [msg, v] = OUT[res.kind];
+      ctx.fillStyle = P[v]; ctx.beginPath(); ctx.arc(20, vy, 7, 0, 7); ctx.fill();
+      const words = msg.split(": ");
+      ST.text(ctx, words[0], 34, vy, { size: small ? 12.5 : 14, bold: true });
+      if (words[1]) ST.text(ctx, words[1], 34, vy + 20, { size: small ? 11 : 12.5, color: P.dim });
+      const hitSlots = ["canary", "fp", "ret", "caller"].filter((s) => s !== "canary" || L.canary >= 0).filter((s) => { const start = { canary: L.canary, fp: L.fp, ret: L.ret, caller: L.top }[s]; return res.w > start; });
+      ST.stat("sk-o1", res.w + "<small>바이트</small>");
+      ST.stat("sk-o2", hitSlots.length ? hitSlots.map((s) => LAB[s].replace("[16]", "")).join(", ") : "없음");
+      ST.stat("sk-o3", "<span style=\"color:var(--" + v + ")\">" + words[0] + "</span>");
+    }, { aspect: 0.6, minHeight: 280, maxHeight: 290 });
+  }
+  // 프레임의 칸 시작 위치(버퍼 시작 기준 바이트). 카나리를 끄면 그 칸이 없어진다
+  function stackLayout(canary) { return canary ? { canary: 16, fp: 24, ret: 32, top: 40 } : { canary: -1, fp: 16, ret: 24, top: 32 }; }
+  // 길이 len인 문자열(끝의 0 한 바이트 포함)을 16바이트 버퍼에 경계 검사 없이 복사한 결과
+  function overflowResult(len, canary, nx, aslr) {
+    const L = stackLayout(canary), w = len + 1;
+    let kind;
+    if (w <= 16) kind = "ok";
+    else if (canary) kind = "abort";
+    else if (w <= L.ret) kind = "fp";
+    else if (w < L.ret + 8) kind = "partial";
+    else if (aslr) kind = "guess";
+    else kind = nx ? "reuse" : "inject";
+    return { kind, w };
+  }
+
+  /* ASLR 추측 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const bits = ST.range("as-bits", (v) => v + "비트(" + (v <= 20 ? ST.num(2 ** v) : "2^" + v) + "곳)", draw), rate = ST.seg("as-rate", draw);
+    view = ST.canvas("#cv-as", (ctx, w, h) => {
+      const P = ST.palette(), b = bits(), n = 2 ** b, xmax = n * 8;
+      const xs = OS.range(121, (i) => Math.pow(xmax, i / 120));
+      const hR = aslrHalf(b, "rerand"), hF = aslrHalf(b, "fixed");
+      ST.chart(ctx, null, { x: [1, xmax], y: [0, 1], logX: true, xLabel: "시도 횟수(로그 눈금)", yLabel: "한 번이라도 맞힐 확률", yFmt: (v) => Math.round(v * 100) + "%",
+        xFmt: (v) => (v >= 1e4 ? "1e" + Math.round(Math.log10(v)) : String(v)),
+        series: [{ data: xs.map((k) => [k, aslrSuccess(b, k, "rerand")]), color: P.c1, width: 2.5 }, { data: xs.map((k) => [k, aslrSuccess(b, k, "fixed")]), color: P.c2, width: 2.5 }],
+        hlines: [{ y: 0.5, color: P.faint }], points: [{ x: hR, y: 0.5, color: P.c1, r: 5 }, { x: hF, y: 0.5, color: P.c2, r: 5 }] });
+      ST.stat("as-o1", ST.num(hR) + "<small>번</small>");
+      ST.stat("as-o2", ST.num(hF) + "<small>번</small>");
+      ST.stat("as-o3", OS.dur(hR / +rate()));
+      ST.stat("as-o4", "약 " + ST.num(hR) + "<small>개</small>");
+    }, { aspect: 0.45, minHeight: 280, maxHeight: 360 });
+  }
+  // n비트 엔트로피에서 k번 시도해 한 번이라도 맞힐 확률. rerand는 매번 다시 섞기, fixed는 배치가 고정되어 틀린 주소를 지워 가는 경우
+  function aslrSuccess(bits, k, mode) {
+    const n = Math.pow(2, bits);
+    return mode === "fixed" ? Math.min(1, k / n) : -Math.expm1(k * Math.log1p(-1 / n));
+  }
+  // 성공 확률 50%에 이르는 가장 작은 시도 수
+  function aslrHalf(bits, mode) {
+    const n = Math.pow(2, bits);
+    return mode === "fixed" ? Math.ceil(n / 2) : Math.ceil(Math.log(0.5) / Math.log1p(-1 / n));
+  }
+
+  /* 캐시 타이밍 */
+  {
+    let view = null, seed = 1;
+    const draw = () => view && view.redraw();
+    const repsOf = (v) => Math.round(Math.pow(10, v));
+    const reps = ST.range("sd-reps", (v) => ST.num(repsOf(v)) + "번", draw), noise = ST.range("sd-noise", (v) => ST.num(v) + " ns", draw), def = ST.seg("sd-def", draw);
+    $("sd-again").onclick = () => { seed++; draw(); };
+    view = ST.canvas("#cv-sd", (ctx, w, h) => {
+      const P = ST.palette(), r = repsOf(reps()), sd = sideNoise(noise(), def()), gap = sideGap(def()), s = sd / Math.sqrt(r);
+      const m = sideMeasure(gap, sd, r, seed);
+      const h1 = Math.round((h - 120) * 0.52), lo = Math.min(0, 100 - 3.5 * s), hi = Math.max(140, 100 + 3.5 * s);
+      const pts = m.vals.map((v, i) => ({ x: i, y: ST.clamp(v, lo, hi), color: i === m.secret ? P.c1 : P.dim, r: i === m.secret ? 6 : 4.5 }));
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 76, h: h1 }, { x: [-0.5, 15.5], y: [lo, hi], xTicks: [0, 3, 6, 9, 12, 15], xFmt: (v) => String(v), xLabel: "캐시 줄 번호", yLabel: "평균 읽기 시간(ns)", yFmt: (v) => String(Math.round(v)),
+        hlines: [{ y: 100, color: P.faint }, { y: 20, color: P.faint }], points: pts });
+      ST.text(ctx, "점선: 적중 20 ns · 실패 100 ns", w - 22, 24, { size: 11, align: "right", color: P.dim });
+      ctx.strokeStyle = m.guess === m.secret ? P.ok : P.bad; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(ch.X(m.guess), ch.Y(ST.clamp(m.vals[m.guess], lo, hi)), 10, 0, 7); ctx.stroke();
+      const y2 = 14 + h1 + 58, h2 = h - y2 - 48, rs = OS.range(41, (i) => Math.pow(10, (i / 40) * 5));
+      ST.chart(ctx, { x: 58, y: y2, w: w - 76, h: h2 }, { x: [1, 1e5], y: [0, 1], logX: true, xLabel: "반복 횟수(로그 눈금)", yLabel: "맞힐 확률", yFmt: (v) => Math.round(v * 100) + "%", xFmt: (v) => (v >= 1e4 ? "1e" + Math.round(Math.log10(v)) : String(v)),
+        series: [{ data: rs.map((q) => [q, sideP(gap, sd, q, 16)]), color: P.c2, width: 2.5 }], hlines: [{ y: 1 / 16, color: P.faint }], vlines: [{ x: r, color: P.dim }], points: [{ x: r, y: sideP(gap, sd, r, 16), color: P.c2, r: 5 }] });
+      ST.stat("sd-o1", ST.fmt(s, 3) + "<small> ns</small>");
+      ST.stat("sd-o2", ST.pct(sideP(gap, sd, r, 16), 1));
+      ST.stat("sd-o3", m.guess === m.secret ? "<span style=\"color:var(--ok)\">맞힘</span><small> " + m.guess + "번 줄</small>" : "<span style=\"color:var(--bad)\">틀림</span><small> 고른 줄 " + m.guess + ", 정답 " + m.secret + "</small>");
+    }, { aspect: 0.62, minHeight: 440, maxHeight: 520 });
+  }
+  // 방어에 따른 측정 한 번의 잡음과 신호. 거친 타이머는 표준편차 2,400 ns의 잡음을 더한 것과 같다고 본다
+  function sideNoise(sd, defense) { return defense === "timer" ? Math.sqrt(sd * sd + 2400 * 2400) : sd; }
+  function sideGap(defense) { return defense === "kpti" ? 0 : 80; }
+  // 16줄 중 비밀 줄(20 ns)과 나머지(100 ns)를 r번 평균한 값. 평균은 N(평균, sd/√r)에서 바로 뽑는다
+  function sideMeasure(gap, sd, reps, seed) {
+    const rng = OS.rng(seed), secret = rng.int(16), s = sd / Math.sqrt(reps);
+    const vals = OS.range(16, (i) => 100 - (i === secret ? gap : 0) + rng.n(0, s));
+    let guess = 0; vals.forEach((v, i) => { if (v < vals[guess]) guess = i; });
+    return { secret, vals, guess };
+  }
+  // 가장 빠른 줄을 고를 때 비밀 줄을 맞힐 확률: 비밀 줄 값 x에 대해 나머지 slots−1개가 모두 x보다 클 확률을 적분한다
+  function sideP(gap, sd, reps, slots) {
+    const s = sd / Math.sqrt(reps);
+    if (gap <= 0) return 1 / slots;
+    const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)), y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x < 0 ? -y : y; };
+    const above = (z) => 0.5 * (1 - erf(z / Math.SQRT2));
+    const N = 800, dz = 16 / N;
+    let p = 0;
+    for (let i = 0; i <= N; i++) {
+      const z = -8 + i * dz, wgt = i === 0 || i === N ? 0.5 : 1;
+      p += wgt * Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI) * Math.pow(above(z - gap / s), slots - 1) * dz;
+    }
+    return Math.min(1, p);
+  }
+})();
+</script>
+</body>
+</html>

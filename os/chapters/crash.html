@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>충돌 일관성과 저널링 · OSBook</title>
+<meta name="description" content="쓰는 도중 전원이 꺼질 때 파일 시스템이 망가지는 방식과 fsck, 저널링의 세 가지 모드, 쓰기 시 복사 파일 시스템, fsync와 rename으로 파일을 안전하게 바꾸는 법, RAID를 직접 전원을 끊어 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="crash">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 17</div>
+    <h1>충돌 일관성과 저널링</h1>
+    <p class="lead">모아앨범 서버의 전원 공급 장치가 새벽 세 시에 갑자기 멈췄다. 그 순간에도 사진 수십 장이 업로드되고 있었다. 다시 켜진 서버는 어떤 상태일까? 어떤 사진은 온전하고, 어떤 사진은 사라졌을 것이다. 더 나쁜 경우도 있다. 한 사진 파일 안에 다른 사람의 사진 조각이 들어 있거나, 파일 시스템의 장부가 서로 맞지 않아 같은 블록을 두 파일이 나눠 쓰게 될 수도 있다. 이 장에서는 쓰기 도중에 전원이 꺼져도 파일 시스템이 일관된 상태로 돌아오게 만드는 방법을 배운다.</p>
+    <ul class="objectives">
+      <li>블록 하나를 덧붙이는 데 필요한 쓰기 세 번이 일부만 끝났을 때 생기는 상태를 모두 나열하고 각각의 피해를 설명한다.</li>
+      <li>fsck가 하는 일과 한계, 그리고 복구 시간이 디스크 크기에 비례하는 이유를 안다.</li>
+      <li>저널링의 쓰기 순서(시작 블록 → 내용 → 커밋 블록 → 체크포인트)와 복구 규칙을 설명한다.</li>
+      <li>데이터·순서·나중 쓰기 저널링 모드가 무엇을 보장하고 얼마를 치르는지 비교한다.</li>
+      <li>쓰기 시 복사 파일 시스템이 일관성을 지키는 방식과 그 비용을 안다.</li>
+      <li><code>fsync</code>와 <code>rename</code>으로 설정 파일을 안전하게 바꾸는 순서를 쓰고, RAID의 용량·내결함성·작은 쓰기 비용을 계산한다.</li>
+    </ul>
+  </header>
+
+  <section id="problem">
+    <h2>쓰기 세 번 중 하나만 끝나면</h2>
+    <p>사진 파일 끝에 4 KiB 블록 하나를 덧붙인다고 하자. <a href="fs.html">16장</a>에서 본 단순한 파일 시스템이라면 디스크의 서로 다른 세 곳을 고쳐야 한다.</p>
+    <ul>
+      <li><b>데이터 비트맵</b>(B): 새로 쓸 블록 5번이 사용 중이라고 표시한다.</li>
+      <li><b>inode</b>(I): 파일의 블록 목록에 5번을 넣고 크기를 늘린다.</li>
+      <li><b>데이터 블록</b>(Db): 5번 블록에 새 내용을 쓴다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="블록 하나를 덧붙일 때 고쳐야 하는 데이터 비트맵, inode, 데이터 블록의 위치">
+        <text x="20" y="28" class="t-dim">디스크(블록 번호 순서)</text>
+        <g class="f-surface"><rect x="20" y="44" width="80" height="60" rx="6"/><rect x="104" y="44" width="80" height="60" rx="6"/><rect x="292" y="44" width="160" height="60" rx="6"/><rect x="456" y="44" width="324" height="60" rx="6"/></g>
+        <rect x="188" y="44" width="100" height="60" rx="6" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle"><text x="60" y="72">슈퍼블록</text><text x="144" y="72">inode</text><text x="144" y="90" class="t-dim">비트맵</text><text x="238" y="72" style="font-weight:700">데이터</text><text x="238" y="90" class="t-dim">비트맵 (B)</text><text x="372" y="72">inode 표</text><text x="618" y="72">데이터 블록</text></g>
+        <g class="t-mono"><text x="196" y="120">0 1 2 3 4 5 6 7</text><text x="196" y="138">1 1 1 1 1 <tspan style="fill:var(--accent);font-weight:700">0→1</tspan> 0 0</text></g>
+        <rect x="350" y="112" width="96" height="76" rx="6" class="f-acc-soft"/>
+        <g class="t-mono"><text x="358" y="130">inode 12 (I)</text><text x="358" y="148">블록: 4, <tspan style="fill:var(--accent);font-weight:700">5</tspan></text><text x="358" y="166">크기: 4→<tspan style="fill:var(--accent);font-weight:700">8</tspan> KiB</text><text x="358" y="182">링크: 1</text></g>
+        <g class="f-surface"><rect x="466" y="120" width="44" height="44" rx="4"/><rect x="514" y="120" width="44" height="44" rx="4"/><rect x="562" y="120" width="44" height="44" rx="4"/><rect x="610" y="120" width="44" height="44" rx="4"/><rect x="658" y="120" width="44" height="44" rx="4"/></g>
+        <rect x="706" y="120" width="44" height="44" rx="4" class="f-acc-soft"/>
+        <g class="t-mono" text-anchor="middle"><text x="488" y="115">0</text><text x="536" y="115">1</text><text x="584" y="115">2</text><text x="632" y="115">3</text><text x="680" y="115">4</text><text x="728" y="115" style="fill:var(--accent);font-weight:700">5 (Db)</text></g>
+        <path d="M274 146 V200 H722 V168" class="s-line" stroke-dasharray="4 4"/>
+        <path d="M398 188 V214 H734 V168" class="s-line" stroke-dasharray="4 4"/>
+        <text x="20" y="236" class="t-dim">세 곳은 디스크에서 멀리 떨어져 있다. 디스크는 한 번에 한 블록(섹터)씩만 원자적으로 쓴다.</text>
+      </svg></div>
+      <figcaption><b>그림 17-1.</b> 4 KiB 블록 하나를 덧붙이는 갱신. 데이터 비트맵의 5번 비트(B), inode 12의 블록 목록과 크기(I), 데이터 블록 5번(Db)을 따로따로 써야 한다. 세 블록 중 무엇이 먼저 디스크에 닿을지는 커널의 쓰기 순서와 디스크의 내부 스케줄링이 정한다.</figcaption>
+    </figure>
+    <p>운영체제는 이 세 블록을 <a href="mmap.html">14장</a>의 페이지 캐시에서 고친 뒤 나중에 디스크로 내보낸다. 디스크는 섹터 하나쯤을 원자적으로 쓸 수 있을 뿐, 떨어져 있는 세 블록을 한꺼번에 쓰는 명령은 없다. 그러니 셋 사이 어디에서든 전원이 꺼질 수 있다. 세 쓰기가 각각 끝났거나 끝나지 않았으므로 가능한 상태는 \(2^3 = 8\)가지이고, 그중 아무것도 안 했거나 전부 끝낸 두 가지를 빼면 <b>중간 상태가 6가지</b>다. 이렇게 갱신 도중에 멈춰도 파일 시스템을 일관된 상태로 되돌리는 문제를 <span class="term">충돌 일관성</span><span class="en">(crash consistency)</span> 문제라고 한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>디스크에 닿은 쓰기</th><th>파일 시스템 장부</th><th>파일을 읽으면</th><th>피해</th></tr></thead>
+      <tbody>
+        <tr><td>Db만</td><td>일관됨</td><td>추가 전 내용</td><td>추가가 사라졌을 뿐이다. 아무도 5번을 가리키지 않는다</td></tr>
+        <tr><td>I만</td><td>불일치(inode는 쓰는데 비트맵은 비었다)</td><td>5번에 남아 있던 옛 내용</td><td>쓰레기를 읽고, 5번이 다른 파일에 또 배정될 수 있다</td></tr>
+        <tr><td>B만</td><td>불일치(비트맵은 쓴다는데 아무도 안 쓴다)</td><td>추가 전 내용</td><td><span class="term">공간 누수</span><span class="en">(space leak)</span>: 5번은 영영 배정되지 않는다</td></tr>
+        <tr><td>I와 B</td><td><b>일관됨</b></td><td>5번에 남아 있던 옛 내용</td><td>장부는 맞는데 내용이 쓰레기다. 장부만 보는 검사로는 찾을 수 없다</td></tr>
+        <tr><td>I와 Db</td><td>불일치</td><td>새 내용</td><td>내용은 맞지만 5번이 비어 있다고 적혀 있어 다른 파일과 겹칠 수 있다</td></tr>
+        <tr><td>B와 Db</td><td>불일치</td><td>추가 전 내용</td><td>공간 누수. 쓴 데이터는 어느 파일에도 속하지 않는다</td></tr>
+      </tbody>
+    </table></div>
+    <p>가장 고약한 것은 넷째 줄이다. 장부끼리는 서로 맞으니 파일 시스템은 아무 문제가 없다고 믿는다. 그런데 사용자의 사진 끝 4 KiB에는 예전에 지운 다른 파일의 내용이 들어 있다. 쓰레기일 수도 있고, 다른 사람의 개인 정보일 수도 있다. 충돌 일관성은 장부를 맞추는 문제이면서 동시에 보안 문제다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">inode(I)와 데이터 비트맵(B)은 디스크에 닿았고 데이터 블록(Db)은 닿지 못했다. 다시 켠 뒤 장부만 검사하는 도구를 돌리면 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 I와 B만 켜고 ‘fsck 실행’을 눌러 보자.</p><div class="opts">
+      <button class="opt">inode와 비트맵이 맞지 않으므로 고친다</button><button class="opt">데이터 블록이 비어 있음을 알아채고 파일을 줄인다</button><button class="opt" data-correct>아무 문제도 찾지 못하고, 파일 끝은 쓰레기로 남는다</button>
+    </div><div class="quiz-exp">I와 B가 모두 5번 블록을 ‘사용 중’이라고 말하므로 장부는 일관된다. 장부만 보는 검사는 5번 블록에 무엇이 들어 있어야 하는지 모른다. 그래서 그 블록에 남아 있던 옛 내용이 파일의 일부가 된다. 블록에 체크섬을 함께 적는 파일 시스템만 이런 경우를 알아챌 수 있다.</div></div>
+
+    <div class="sim" id="sim-states">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>세 블록 중 무엇이 디스크에 닿았나</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-st"></canvas></div>
+        <div class="sim-controls">
+          <label class="check"><input type="checkbox" id="st-d"> 데이터 블록 Db를 썼다</label>
+          <label class="check"><input type="checkbox" id="st-i" checked> inode I를 썼다</label>
+          <label class="check"><input type="checkbox" id="st-b" checked> 데이터 비트맵 B를 썼다</label>
+          <div class="btn-row"><button class="btn primary" id="st-fsck">fsck 실행</button><button class="btn" id="st-reset">fsck 전으로</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">장부(inode와 비트맵)</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">파일 끝 4 KiB를 읽으면</span><span class="v" id="st-o2">—</span></div>
+        <div class="stat"><span class="k">fsck가 알아챌까</span><span class="v" id="st-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 체크 상자 세 개를 켜고 꺼서 아래 표의 여덟 상태를 모두 만들어 보자. 지금 상태는 표에서 굵은 테두리로 표시된다. ② I만 켜고 fsck를 실행하면 fsck는 inode를 믿고 비트맵에 사용 표시를 한다. 장부는 맞춰지지만 파일 끝의 쓰레기는 그대로다. ③ B만 켜면 fsck가 아무도 쓰지 않는 블록을 찾아 비트맵에서 지운다. 이 모형은 블록 하나를 덧붙이는 갱신 하나만 다루고, fsck는 inode를 비트맵보다 믿는다고 가정했다(실제 e2fsck도 inode가 가리키는 블록으로 비트맵을 다시 만든다).</div>
+    </div>
+  </section>
+
+  <section id="fsck">
+    <h2>나중에 고치기: fsck</h2>
+    <p>초기 유닉스 파일 시스템의 답은 단순했다. 쓰는 순서는 신경 쓰지 말고, 다시 켤 때 전체를 검사해 고치자. 이 도구가 <span class="term">fsck</span><span class="en">(file system consistency check)</span>다. 리눅스의 ext 계열 파일 시스템에서는 <code>e2fsck</code>가 이 일을 하며, 문서에 따르면 다섯 단계로 나뉜다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>단계</th><th>검사하는 것</th><th>고치는 예</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>모든 inode와 inode가 가리키는 블록</td><td>범위를 벗어난 블록 번호, 두 inode가 같은 블록을 가리키는 경우</td></tr>
+        <tr><td>2</td><td>디렉터리의 구조</td><td>망가진 디렉터리 항목, 없는 inode를 가리키는 항목</td></tr>
+        <tr><td>3</td><td>디렉터리의 연결</td><td>루트에서 닿지 않는 디렉터리를 <code>lost+found</code>로 옮긴다</td></tr>
+        <tr><td>4</td><td>참조 수</td><td>inode의 링크 수를 실제로 가리키는 디렉터리 항목 수로 맞춘다</td></tr>
+        <tr><td>5</td><td>그룹 요약 정보</td><td>inode가 실제로 쓰는 블록으로 비트맵과 빈 블록 수를 다시 만든다</td></tr>
+      </tbody>
+    </table></div>
+    <p>fsck에는 두 가지 한계가 있다. 첫째, 앞 절의 ‘I와 B’ 상태처럼 장부가 맞는 쓰레기는 고치지 못한다. fsck는 <b>일관성</b>을 되찾을 뿐 <b>올바른 내용</b>을 되찾지는 못한다. 둘째, 너무 느리다. 블록 하나를 고치다 멈췄어도 fsck는 어디가 틀렸는지 모르므로 모든 메타데이터를 읽어야 한다.</p>
+    <p>얼마나 느린지 하한을 어림해 보자. ext4는 보통 데이터 16 KiB마다 inode 하나를 만들고(<code>mke2fs</code>의 기본 inode 비율), inode 하나는 256바이트다. 그러면 inode 표의 크기는 디스크 용량의 1/64이다. 4 TB(4×10¹²바이트) 디스크라면 inode는 약 2억 4,414만 개, inode 표만 62.5 GB다. 하드디스크에서 초당 150 MB로 쭉 읽기만 해도 약 417초(약 6.9분)가 걸린다. 실제 fsck는 디렉터리를 따라가며 무작위로 읽는 일이 많아 이보다 훨씬 오래 걸릴 수 있다. 반대로 요즘 ext4는 쓰지 않는 블록 그룹의 inode 표를 건너뛰는 기능이 있어 비어 있는 디스크는 빨리 끝난다.</p>
+    <div class="formula">\[ \text{fsck가 읽을 inode 표} \approx \frac{\text{용량}}{16\,\text{KiB}} \times 256\,\text{B} = \frac{\text{용량}}{64} \]<div class="where">고친 양이 아니라 <b>디스크 크기</b>에 비례한다. 집 열쇠를 하나 잃어버렸다고 온 집을 뒤지는 셈이다.</div></div>
+    <div class="sim" id="sim-recovery">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>복구 시간: 전체 검사와 저널 재생</h3></div>
+      <div class="sim-view"><canvas id="cv-rc"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>fsck: inode 표 전체 읽기(하한)</span><span><i style="background:var(--c2)"></i>저널 재생: 저널 전체 읽기(상한)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>디스크 용량 <output id="rc-cap-out"></output></span><input type="range" id="rc-cap" min="1" max="20" value="4"></label>
+        <label class="ctrl"><span>저널 크기 <output id="rc-j-out"></output></span><input type="range" id="rc-j" min="32" max="1024" step="32" value="128"></label>
+        <div class="ctrl"><span>장치의 순차 읽기 속도</span><div class="seg" id="rc-dev"><button data-value="150" class="on">HDD 150 MB/s</button><button data-value="500">SATA SSD 500 MB/s</button><button data-value="3000">NVMe 3,000 MB/s</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">inode 수</span><span class="v" id="rc-o1">—</span></div>
+        <div class="stat"><span class="k">inode 표 크기</span><span class="v" id="rc-o2">—</span></div>
+        <div class="stat"><span class="k">fsck 읽기 시간</span><span class="v" id="rc-o3">—</span></div>
+        <div class="stat"><span class="k">저널 재생 시간</span><span class="v" id="rc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 용량을 1 TB에서 20 TB로 늘려 보자. fsck 선은 용량에 비례해 올라가지만 저널 재생 선은 그대로다. 세로축은 로그 눈금이다. 장치를 NVMe로 바꾸면 두 선이 함께 내려가지만 둘 사이의 간격(배수)은 그대로다. 이 모형은 inode 비율 16 KiB, inode 256바이트를 가정하고 순차 읽기 시간만 셌다. fsck의 디렉터리 검사와 무작위 읽기, 저널을 재생하며 제자리에 쓰는 시간은 넣지 않았다. 저널 재생은 저널 전체를 읽는다고 본 상한이다.</div>
+    </div>
+  </section>
+
+  <section id="journal">
+    <h2>먼저 적고 나중에 고치기: 저널링</h2>
+    <p>은행 창구 직원이 계좌 두 개 사이에서 돈을 옮기다 정전이 났다고 하자. 직원이 미리 장부 옆 메모장에 “A에서 10만 원 빼서 B에 넣는다”라고 적고 서명까지 해 두었다면, 불이 들어온 뒤 메모를 보고 일을 끝마치면 된다. 서명이 없는 메모라면 무시하면 된다. 이것이 <span class="term">미리 쓰기 로그</span><span class="en">(write-ahead logging, WAL)</span>, 파일 시스템에서는 <span class="term">저널링</span><span class="en">(journaling)</span>이라고 부르는 방식이다. 데이터베이스가 오래전부터 써 온 생각을 파일 시스템이 가져왔다. 리눅스의 ext3·ext4, XFS, 윈도의 NTFS가 모두 저널을 쓴다.</p>
+    <p>디스크의 한 구역을 저널로 떼어 두고, 갱신 하나를 <span class="term">트랜잭션</span><span class="en">(transaction)</span>으로 묶어 다음 순서로 쓴다.</p>
+    <ol class="steps-box">
+      <li><b>저널 쓰기</b>: 트랜잭션 시작 블록(TxB)과 고칠 블록들의 새 내용(I′, B′, 모드에 따라 Db′)을 저널에 쓴다.</li>
+      <li><b>커밋</b>: 1단계가 디스크에 <b>다 닿은 뒤에</b> 트랜잭션 끝 블록(TxE, <span class="term">커밋 블록</span><span class="en">(commit block)</span>)을 쓴다. TxE까지 닿으면 이 트랜잭션은 확정된 것이다.</li>
+      <li><b>체크포인트</b>: 블록들을 원래 자리(제자리)에 쓴다. 이를 <span class="term">체크포인트</span><span class="en">(checkpoint)</span>라고 한다.</li>
+      <li><b>해제</b>: 체크포인트가 끝나면 저널의 그 자리를 비워 다음 트랜잭션에 쓴다. 저널은 둥글게 돌아가며 쓰는 고리 모양 버퍼다.</li>
+    </ol>
+    <p>다시 켤 때의 규칙은 단 하나다. 저널을 앞에서부터 읽어 <b>TxB와 TxE가 모두 있는 트랜잭션은 다시 적용하고</b>(<span class="term">저널 재생</span><span class="en">(journal replay)</span>), TxE가 없는 트랜잭션은 버린다. 체크포인트 도중에 꺼졌다면 같은 블록을 한 번 더 쓰게 될 뿐이다. 같은 내용을 두 번 써도 결과가 같으므로(멱등) 문제가 없다. 그래서 복구는 디스크 전체가 아니라 <b>저널 크기</b>에 비례한다. 앞 절의 예에서 저널이 128 MiB라면 초당 150 MB로 읽어도 1초가 채 안 걸린다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:640px" role="img" aria-label="데이터 저널링 모드에서 트랜잭션 하나를 쓰는 순서와 전원이 꺼진 시점에 따른 복구 결과">
+        <g class="t" style="font-weight:700"><text x="20" y="72">저널</text><text x="20" y="162">제자리</text></g>
+        <path d="M90 100 H780" class="s-axis"/><path d="M90 190 H780" class="s-axis"/>
+        <g class="f-acc-soft"><rect x="96" y="52" width="58" height="40" rx="5"/><rect x="160" y="52" width="58" height="40" rx="5"/><rect x="224" y="52" width="58" height="40" rx="5"/><rect x="288" y="52" width="58" height="40" rx="5"/></g>
+        <rect x="380" y="52" width="58" height="40" rx="5" class="f-acc"/>
+        <g class="f-acc2-soft"><rect x="472" y="142" width="58" height="40" rx="5"/><rect x="536" y="142" width="58" height="40" rx="5"/><rect x="600" y="142" width="58" height="40" rx="5"/></g>
+        <rect x="690" y="52" width="80" height="40" rx="5" class="f-surface"/>
+        <g class="t-mono" text-anchor="middle"><text x="125" y="77">TxB</text><text x="189" y="77">I′</text><text x="253" y="77">B′</text><text x="317" y="77">Db′</text><text x="409" y="77" style="fill:var(--on-accent);font-weight:700">TxE</text><text x="501" y="167">I</text><text x="565" y="167">B</text><text x="629" y="167">Db</text><text x="730" y="77">비우기</text></g>
+        <g class="s-line" stroke-dasharray="3 3"><path d="M363 40 V200"/><path d="M455 40 V200"/></g>
+        <g class="t-dim" text-anchor="middle"><text x="363" y="32">장벽</text><text x="455" y="32">장벽</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="221" y="122">① 저널 쓰기</text><text x="409" y="122">② 커밋</text><text x="565" y="122">③ 체크포인트</text><text x="730" y="122">④ 해제</text></g>
+        <g class="s-acc"><path d="M260 210 V226"/><path d="M420 210 V226"/><path d="M590 210 V226"/></g>
+        <g class="t" text-anchor="middle"><text x="260" y="244">여기서 꺼지면</text><text x="420" y="244">여기서 꺼지면</text><text x="590" y="244">여기서 꺼지면</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="260" y="262">TxE 없음 → 버림(옛 상태)</text><text x="420" y="262">TxE 있음 → 재생(새 상태)</text><text x="590" y="262">재생으로 마저 씀(새 상태)</text></g>
+      </svg></div>
+      <figcaption><b>그림 17-2.</b> 데이터 저널링 모드의 트랜잭션 하나. 점선의 장벽은 앞의 쓰기가 모두 디스크에 닿기를 기다린다는 뜻이다. 커밋 블록 TxE가 닿는 순간이 ‘옛 상태’와 ‘새 상태’의 경계다. 어디서 꺼지든 복구 뒤에는 둘 중 하나가 된다.</figcaption>
+    </figure>
+    <p>여기서 가장 중요한 것은 2단계의 ‘다 닿은 뒤에’다. 다섯 블록을 한꺼번에 내보내면 디스크는 TxE를 먼저 쓰고 I′를 나중에 쓸 수도 있다. 그 사이에 꺼지면 복구 과정은 TxE를 보고 확정된 트랜잭션이라고 믿은 채 아직 쓰이지 않은 저널 블록, 즉 쓰레기를 inode 자리에 덮어쓴다. 저널이 오히려 파일 시스템을 망가뜨린다. 그래서 커널은 TxE를 쓰기 전에 <span class="term">쓰기 장벽</span><span class="en">(write barrier)</span>을 세운다. 앞서 보낸 쓰기가 장치의 휘발성 캐시를 지나 실제 저장 매체에 닿을 때까지 기다리는 것이다(장치 캐시를 비우는 flush 명령, 또는 그 쓰기 하나만 캐시를 건너뛰게 하는 FUA). 장벽을 아끼려고 TxE에 트랜잭션 전체의 체크섬을 적는 방법도 있다. 복구할 때 체크섬이 맞지 않으면 그 트랜잭션을 버리면 된다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">순서 모드에서 커밋 블록(TxE)까지 저널에 쓴 직후, 체크포인트를 시작하기 전에 전원이 꺼졌다. 다시 켜면?</p><p class="wi-hint">아래 시뮬레이터의 순서 모드에서 ‘전원을 끈 시점’을 TxE 바로 뒤로 옮겨 보자.</p><div class="opts">
+      <button class="opt">제자리에 아무것도 안 썼으므로 갱신은 사라진다</button><button class="opt" data-correct>저널을 재생해 갱신이 완성된다</button><button class="opt">저널과 제자리가 달라 fsck를 돌려야 한다</button>
+    </div><div class="quiz-exp">TxB와 TxE가 모두 저널에 있으므로 트랜잭션은 확정되었다. 복구 과정이 저널의 I′와 B′를 제자리에 써서 갱신을 마친다. 순서 모드에서는 데이터 블록을 커밋 전에 먼저 써 두므로 새 inode가 가리키는 내용도 이미 디스크에 있다.</div></div>
+
+    <div class="sim" id="sim-journal">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>저널링 한 단계씩, 아무 데서나 전원 끄기</h3></div>
+      <div class="sim-view"><canvas id="cv-jm"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>저널에 쓰기</span><span><i style="background:var(--c2)"></i>제자리에 쓰기</span><span><i style="background:var(--ok)"></i>옛 상태 또는 새 상태(일관)</span><span><i style="background:var(--warn)"></i>장부는 맞지만 데이터가 쓰레기</span><span><i style="background:var(--bad)"></i>메타데이터 손상</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>저널링 모드</span><div class="seg" id="jm-mode"><button data-value="journal">데이터</button><button data-value="ordered" class="on">순서</button><button data-value="writeback">나중 쓰기</button></div></div>
+        <label class="ctrl"><span>전원을 끈 시점(쓴 블록 수) <output id="jm-k-out"></output></span><input type="range" id="jm-k" min="0" max="7" value="5"></label>
+        <label class="check"><input type="checkbox" id="jm-nobar"> 장벽 없음(디스크가 순서를 바꾼 최악의 경우)</label>
+        <div class="btn-row"><button class="btn primary" id="jm-step">한 블록 더 쓰기</button><button class="btn" id="jm-play">자동 재생</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">트랜잭션 확정(TxB·TxE)</span><span class="v" id="jm-o1">—</span></div>
+        <div class="stat"><span class="k">복구 뒤 상태</span><span class="v" id="jm-o2">—</span></div>
+        <div class="stat"><span class="k">1 MiB를 덧붙일 때 쓰는 블록</span><span class="v" id="jm-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 순서 모드에서 시점을 0부터 끝까지 옮겨 보자. 위 줄은 쓴 블록, 가운데는 꺼진 순간의 디스크, 아래 막대는 모든 시점을 하나씩 끊어 본 결과다. ② 나중 쓰기 모드로 바꾸면 데이터 블록이 맨 끝에 쓰이는 경우 커밋 뒤의 세 시점에서 쓰레기 데이터가 나온다. ③ ‘장벽 없음’을 켜면 TxE가 저널 내용보다 먼저 디스크에 닿는 경우를 보여 준다. 복구가 쓰지 않은 저널 블록을 제자리에 덮어써 메타데이터가 망가진다. 이 모형은 블록 하나를 덧붙이는 트랜잭션 하나를 다루며, 나중 쓰기 모드에서 데이터를 가장 늦게 쓰는 경우를 보여 준다. 오른쪽 아래 블록 수는 데이터 256블록(1 MiB), 메타데이터 3블록이라고 보고 계산했다.</div>
+    </div>
+  </section>
+
+  <section id="modes">
+    <h2>무엇까지 저널에 적을까: 세 가지 모드</h2>
+    <p>데이터 블록까지 저널에 적으면 모든 데이터를 <b>두 번</b> 쓴다. 한 번은 저널에, 한 번은 제자리에. 사진처럼 큰 파일을 많이 쓰는 서버에는 무거운 값이다. 그래서 리눅스 ext4는 마운트 옵션 <code>data=</code>로 세 가지 모드를 고르게 한다. 기본값은 <code>data=ordered</code>다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>모드</th><th>저널에 적는 것</th><th>쓰는 순서</th><th>충돌 뒤 보장</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">데이터 저널링</span> <span class="en">(data=journal)</span></td><td>메타데이터와 데이터</td><td>저널 → 커밋 → 제자리</td><td>메타데이터와 데이터가 모두 옛 상태 아니면 새 상태</td></tr>
+        <tr><td><span class="term">순서 모드</span> <span class="en">(data=ordered)</span></td><td>메타데이터만</td><td><b>데이터를 제자리에 먼저</b> → 저널 → 커밋 → 제자리</td><td>메타데이터는 일관되고, 쓰지 않은 블록을 가리키는 일이 없다</td></tr>
+        <tr><td><span class="term">나중 쓰기 모드</span> <span class="en">(data=writeback)</span></td><td>메타데이터만</td><td>데이터는 아무 때나</td><td>메타데이터는 일관되지만, 파일 끝에 옛 쓰레기가 보일 수 있다</td></tr>
+      </tbody>
+    </table></div>
+    <p>순서 모드의 핵심은 한 가지 규칙이다. <b>새로 할당한 블록을 가리키는 메타데이터는 그 블록의 내용이 디스크에 닿은 뒤에만 커밋한다.</b> 그러면 ‘I와 B는 닿고 Db는 못 닿은’ 상태가 생길 수 없다. 데이터를 저널에 두 번 쓰지 않고도 쓰레기를 막는다. 다만 이미 있는 블록을 제자리에서 덮어쓰는 경우, 그 데이터 자체는 저널로 보호받지 못한다. 덮어쓰던 도중에 꺼지면 블록 안에 옛 내용과 새 내용이 섞일 수 있다. 데이터베이스가 파일 시스템과 별도로 자기 로그를 쓰는 이유다.</p>
+    <p>비용을 계산해 보자. 1 MiB(4 KiB 블록 256개)를 덧붙이고 메타데이터 블록 3개(inode, 비트맵, 그룹 요약)가 바뀐다고 하자. 데이터 저널링은 저널에 TxB·메타데이터 3·데이터 256·TxE로 261블록, 체크포인트에서 259블록, 합쳐서 <b>520블록</b>을 쓴다. 순서 모드는 데이터 256블록을 제자리에 한 번, 저널에 TxB·메타데이터 3·TxE로 5블록, 체크포인트에서 3블록, 합쳐서 <b>264블록</b>을 쓴다. 쓰는 양이 약 1.97배 차이 난다.</p>
+    <div class="formula">\[ W_{\text{데이터}} = (2 + m + d) + (m + d), \qquad W_{\text{순서}} = d + (2 + m) + m \]<div class="where">\(d\)는 데이터 블록 수, \(m\)은 메타데이터 블록 수, 2는 TxB와 TxE. \(d\)가 \(m\)보다 훨씬 크면 데이터 저널링은 쓰는 양을 거의 두 배로 만든다. 대신 저널은 순차 쓰기이고, 짧은 쓰기를 기다리는 응답 시간은 데이터 저널링이 더 짧을 때도 있다.</div></div>
+    <div class="callout warn"><strong>저널링이 지켜 주는 것은 파일 시스템이다</strong><p>저널링은 파일 시스템의 <b>장부</b>를 지킨다. 애플리케이션이 원하는 ‘이 파일은 옛 내용이거나 새 내용이어야 한다’는 보장은 파일 시스템이 대신 해 주지 않는다. 그 보장은 애플리케이션이 <code>fsync</code>와 <code>rename</code>으로 직접 만들어야 한다(이 장 뒷부분).</p></div>
+  </section>
+
+  <section id="cow">
+    <h2>덮어쓰지 않기: 쓰기 시 복사 파일 시스템</h2>
+    <p>저널링은 같은 내용을 두 곳에 쓴다. 아예 다른 길도 있다. <b>제자리를 절대 덮어쓰지 않는 것</b>이다. 블록 하나를 고치려면 빈 곳에 새 블록을 쓰고, 그 블록을 가리키던 부모 노드도 새로 써서 새 블록을 가리키게 하고, 그 부모의 부모도… 루트까지 올라간다. 마지막으로 디스크의 정해진 자리에 있는 루트 포인터(슈퍼블록) 하나만 원자적으로 바꾼다. 이것이 <span class="term">쓰기 시 복사 파일 시스템</span><span class="en">(copy-on-write file system)</span>이다. 썬 마이크로시스템즈가 만든 ZFS, 리눅스의 Btrfs, 애플의 APFS가 이 방식을 쓴다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="쓰기 시 복사 파일 시스템에서 잎 하나를 바꿀 때 루트까지 새로 쓰는 노드 다섯 개와 공유하는 노드 스물여섯 개">
+        <g class="t" style="font-weight:700"><text x="20" y="30">갱신 전</text><text x="420" y="30">갱신 후</text></g>
+        <g class="t-dim"><text x="20" y="48">바뀔 경로(옛 노드는 스냅숏이 계속 가리킬 수 있다)</text><text x="420" y="48">새로 쓴 노드 5개, 옛 트리와 공유하는 노드 26개</text></g>
+        <path d="M200.0 70 L112.0 114" class="s-line"/><path d="M200.0 70 L288.0 114" class="s-line"/><path d="M112.0 114 L68.0 158" class="s-line"/><path d="M112.0 114 L156.0 158" class="s-line"/><path d="M288.0 114 L244.0 158" class="s-line"/><path d="M288.0 114 L332.0 158" class="s-line"/>
+        <path d="M68.0 158 L46.0 202" class="s-line"/><path d="M68.0 158 L90.0 202" class="s-line"/><path d="M156.0 158 L134.0 202" class="s-line"/><path d="M156.0 158 L178.0 202" class="s-line"/><path d="M244.0 158 L222.0 202" class="s-line"/><path d="M244.0 158 L266.0 202" class="s-line"/><path d="M332.0 158 L310.0 202" class="s-line"/><path d="M332.0 158 L354.0 202" class="s-line"/>
+        <path d="M46.0 202 L35.0 246" class="s-line"/><path d="M46.0 202 L57.0 246" class="s-line"/><path d="M90.0 202 L79.0 246" class="s-line"/><path d="M90.0 202 L101.0 246" class="s-line"/><path d="M134.0 202 L123.0 246" class="s-line"/><path d="M134.0 202 L145.0 246" class="s-line"/><path d="M178.0 202 L167.0 246" class="s-line"/><path d="M178.0 202 L189.0 246" class="s-line"/>
+        <path d="M222.0 202 L211.0 246" class="s-line"/><path d="M222.0 202 L233.0 246" class="s-line"/><path d="M266.0 202 L255.0 246" class="s-line"/><path d="M266.0 202 L277.0 246" class="s-line"/><path d="M310.0 202 L299.0 246" class="s-line"/><path d="M310.0 202 L321.0 246" class="s-line"/><path d="M354.0 202 L343.0 246" class="s-line"/><path d="M354.0 202 L365.0 246" class="s-line"/>
+        <g class="f-surface"><circle cx="112.0" cy="114" r="7"/><circle cx="68.0" cy="158" r="7"/><circle cx="156.0" cy="158" r="7"/><circle cx="332.0" cy="158" r="7"/><circle cx="46.0" cy="202" r="7"/><circle cx="90.0" cy="202" r="7"/><circle cx="134.0" cy="202" r="7"/><circle cx="178.0" cy="202" r="7"/><circle cx="222.0" cy="202" r="7"/><circle cx="310.0" cy="202" r="7"/><circle cx="354.0" cy="202" r="7"/>
+          <rect x="28.0" y="239" width="14" height="14" rx="2"/><rect x="50.0" y="239" width="14" height="14" rx="2"/><rect x="72.0" y="239" width="14" height="14" rx="2"/><rect x="94.0" y="239" width="14" height="14" rx="2"/><rect x="116.0" y="239" width="14" height="14" rx="2"/><rect x="138.0" y="239" width="14" height="14" rx="2"/><rect x="160.0" y="239" width="14" height="14" rx="2"/><rect x="182.0" y="239" width="14" height="14" rx="2"/><rect x="204.0" y="239" width="14" height="14" rx="2"/><rect x="226.0" y="239" width="14" height="14" rx="2"/><rect x="248.0" y="239" width="14" height="14" rx="2"/><rect x="292.0" y="239" width="14" height="14" rx="2"/><rect x="314.0" y="239" width="14" height="14" rx="2"/><rect x="336.0" y="239" width="14" height="14" rx="2"/><rect x="358.0" y="239" width="14" height="14" rx="2"/></g>
+        <g class="f-elev"><circle cx="200.0" cy="70" r="7"/><circle cx="288.0" cy="114" r="7"/><circle cx="244.0" cy="158" r="7"/><circle cx="266.0" cy="202" r="7"/><rect x="270.0" y="239" width="14" height="14" rx="2"/></g>
+        <g class="f-warn-soft"><circle cx="200.0" cy="70" r="7"/><circle cx="288.0" cy="114" r="7"/><circle cx="244.0" cy="158" r="7"/><circle cx="266.0" cy="202" r="7"/><rect x="270.0" y="239" width="14" height="14" rx="2"/></g>
+        <path d="M600.0 70 L512.0 114" class="s-line"/><path d="M600.0 70 L688.0 114" class="s-acc"/><path d="M512.0 114 L468.0 158" class="s-line"/><path d="M512.0 114 L556.0 158" class="s-line"/><path d="M688.0 114 L644.0 158" class="s-acc"/><path d="M688.0 114 L732.0 158" class="s-line"/>
+        <path d="M468.0 158 L446.0 202" class="s-line"/><path d="M468.0 158 L490.0 202" class="s-line"/><path d="M556.0 158 L534.0 202" class="s-line"/><path d="M556.0 158 L578.0 202" class="s-line"/><path d="M644.0 158 L622.0 202" class="s-line"/><path d="M644.0 158 L666.0 202" class="s-acc"/><path d="M732.0 158 L710.0 202" class="s-line"/><path d="M732.0 158 L754.0 202" class="s-line"/>
+        <path d="M446.0 202 L435.0 246" class="s-line"/><path d="M446.0 202 L457.0 246" class="s-line"/><path d="M490.0 202 L479.0 246" class="s-line"/><path d="M490.0 202 L501.0 246" class="s-line"/><path d="M534.0 202 L523.0 246" class="s-line"/><path d="M534.0 202 L545.0 246" class="s-line"/><path d="M578.0 202 L567.0 246" class="s-line"/><path d="M578.0 202 L589.0 246" class="s-line"/>
+        <path d="M622.0 202 L611.0 246" class="s-line"/><path d="M622.0 202 L633.0 246" class="s-line"/><path d="M666.0 202 L655.0 246" class="s-line"/><path d="M666.0 202 L677.0 246" class="s-acc"/><path d="M710.0 202 L699.0 246" class="s-line"/><path d="M710.0 202 L721.0 246" class="s-line"/><path d="M754.0 202 L743.0 246" class="s-line"/><path d="M754.0 202 L765.0 246" class="s-line"/>
+        <g class="f-surface"><circle cx="512.0" cy="114" r="7"/><circle cx="468.0" cy="158" r="7"/><circle cx="556.0" cy="158" r="7"/><circle cx="732.0" cy="158" r="7"/><circle cx="446.0" cy="202" r="7"/><circle cx="490.0" cy="202" r="7"/><circle cx="534.0" cy="202" r="7"/><circle cx="578.0" cy="202" r="7"/><circle cx="622.0" cy="202" r="7"/><circle cx="710.0" cy="202" r="7"/><circle cx="754.0" cy="202" r="7"/>
+          <rect x="428.0" y="239" width="14" height="14" rx="2"/><rect x="450.0" y="239" width="14" height="14" rx="2"/><rect x="472.0" y="239" width="14" height="14" rx="2"/><rect x="494.0" y="239" width="14" height="14" rx="2"/><rect x="516.0" y="239" width="14" height="14" rx="2"/><rect x="538.0" y="239" width="14" height="14" rx="2"/><rect x="560.0" y="239" width="14" height="14" rx="2"/><rect x="582.0" y="239" width="14" height="14" rx="2"/><rect x="604.0" y="239" width="14" height="14" rx="2"/><rect x="626.0" y="239" width="14" height="14" rx="2"/><rect x="648.0" y="239" width="14" height="14" rx="2"/><rect x="692.0" y="239" width="14" height="14" rx="2"/><rect x="714.0" y="239" width="14" height="14" rx="2"/><rect x="736.0" y="239" width="14" height="14" rx="2"/><rect x="758.0" y="239" width="14" height="14" rx="2"/></g>
+        <g class="f-acc"><circle cx="600.0" cy="70" r="7"/><circle cx="688.0" cy="114" r="7"/><circle cx="644.0" cy="158" r="7"/><circle cx="666.0" cy="202" r="7"/><rect x="670.0" y="239" width="14" height="14" rx="2"/></g>
+        <g class="t-dim"><text x="20" y="280">루트 1 · 중간 노드 14 · 데이터 블록 16 = 노드 31개</text><text x="420" y="280">마지막에 슈퍼블록의 루트 포인터만 바꾼다</text></g>
+      </svg></div>
+      <figcaption><b>그림 17-3.</b> 높이 4인 이진 트리(노드 31개)에서 데이터 블록 하나를 바꾸는 쓰기 시 복사. 바뀐 블록과 그 위의 조상 4개, 모두 5개를 빈 곳에 새로 쓰고, 나머지 26개는 옛 트리와 함께 쓴다. 루트 포인터를 바꾸기 전에 꺼지면 옛 트리가, 바꾼 뒤에 꺼지면 새 트리가 남는다.</figcaption>
+    </figure>
+    <p>쓰기 시 복사에서 전원이 꺼지면 어떻게 될까? 루트 포인터를 바꾸기 전이라면 새로 쓴 블록들은 아무도 가리키지 않는 빈 공간일 뿐이고 옛 트리가 그대로 남아 있다. 바꾼 뒤라면 새 트리가 완성되어 있다. 중간 상태가 없으므로 fsck도 저널도 필요 없다. 루트 포인터를 바꾸기 전에 새 블록들이 디스크에 닿도록 장벽을 세우는 일만 지키면 된다.</p>
+    <p>덤으로 <span class="term">스냅숏</span><span class="en">(snapshot)</span>이 거의 공짜가 된다. 옛 루트를 버리지 않고 보관하기만 하면 그 순간의 파일 시스템 전체가 남는다. 그림 17-3에서 옛 루트를 보관하면 두 버전이 노드 26개를 함께 쓰므로, 스냅숏 하나에 추가로 드는 공간은 바뀐 경로 5개뿐이다. ZFS와 Btrfs는 블록마다 체크섬도 부모 노드에 적어 두어, 앞에서 fsck가 찾지 못한 ‘장부는 맞는 쓰레기’까지 읽을 때 알아챈다.</p>
+    <p>대가도 있다. 데이터 블록 하나를 고칠 때마다 트리의 높이만큼 블록을 더 쓴다(그림에서는 1블록을 고치려고 5블록). 실제로는 여러 갱신을 모아 한 번에 루트까지 올라가므로 위쪽 노드의 비용은 나눠진다. 또 제자리를 덮어쓰지 않으므로 파일의 블록이 디스크 여기저기로 흩어지기 쉽다. 하드디스크에서는 순차 읽기가 느려질 수 있고, 빈 공간을 모아 두는 정리 작업이 필요하다.</p>
+  </section>
+
+  <section id="fsync">
+    <h2>애플리케이션의 몫: fsync와 rename</h2>
+    <p>모아앨범 서버는 설정 파일 <code>config</code>를 자주 고쳐 쓴다. 가장 쉬운 방법은 파일을 <code>O_TRUNC</code>로 열어 내용을 비우고 새 내용을 쓰는 것이다. 이 방법이 위험한 이유는 <a href="mmap.html">14장</a>에서 본 페이지 캐시에 있다. <code>write()</code>가 돌아왔다는 것은 내용이 커널의 메모리에 들어갔다는 뜻일 뿐이다. 실제 디스크 쓰기는 커널이 나중에, <b>자기가 정한 순서로</b> 한다.</p>
+    <ul>
+      <li><code>fsync(fd)</code>: 그 파일의 데이터와 메타데이터가 저장 장치에 닿을 때까지 기다린다. 장치의 휘발성 쓰기 캐시까지 비우게 한다.</li>
+      <li><code>fdatasync(fd)</code>: 데이터와, 데이터를 다시 읽는 데 필요한 메타데이터(파일 크기 등)만 기다린다. 수정 시각 같은 것은 건너뛰어 조금 더 싸다.</li>
+      <li><code>rename(old, new)</code>: <code>new</code>가 이미 있으면 한 번에 바꿔치기한다. POSIX는 다른 프로세스가 중간 상태(<code>new</code>가 없는 순간)를 보지 못하게 보장한다. 하지만 바뀐 이름이 디스크에 남는지는 그 디렉터리를 <code>fsync</code>해야 확실하다.</li>
+    </ul>
+    <p>그래서 파일을 안전하게 바꾸는 표준 순서는 다음과 같다.</p>
+    <pre class="codebox"><span class="k">int</span> fd = open(<span class="s">"config.tmp"</span>, O_WRONLY | O_CREAT | O_TRUNC, <span class="n">0644</span>);
+write(fd, buf, len);             <span class="c">/* ① 임시 파일에 새 내용 */</span>
+fsync(fd);                       <span class="c">/* ② 내용이 디스크에 닿을 때까지 기다린다 */</span>
+close(fd);
+rename(<span class="s">"config.tmp"</span>, <span class="s">"config"</span>);  <span class="c">/* ③ 이름을 한 번에 바꿔치기 */</span>
+<span class="k">int</span> dir = open(<span class="s">"."</span>, O_RDONLY | O_DIRECTORY);
+fsync(dir);                      <span class="c">/* ④ 바뀐 디렉터리 항목도 디스크에 남긴다 */</span>
+close(dir);                      <span class="c">/* 실제 코드에서는 모든 호출의 반환값을 확인한다 */</span></pre>
+    <p>②를 빼면 어떻게 될까? 2009년 초 ext4가 널리 쓰이기 시작했을 때 실제로 일어난 일이다. ext4는 <span class="term">지연 할당</span><span class="en">(delayed allocation)</span>을 한다. 데이터 블록을 어디에 둘지를 <code>write()</code> 때가 아니라 실제로 디스크에 내보낼 때 정해, 블록을 연속으로 모아 두기 좋게 한 것이다. 그러자 ③의 이름 바꾸기는 저널에 먼저 커밋되고, 임시 파일의 블록 할당과 데이터는 수십 초 뒤에야 내려가는 일이 생겼다. 그 사이에 꺼지면 <code>config</code>가 <b>크기 0인 빈 파일</b>이 되었다. 옛 ext3의 기본 설정에서는 사실상 안전했던 습관이 깨진 것이다. ext4는 이 일 뒤에 기존 파일을 <code>rename</code>으로 덮어쓰는 경우를 알아채 데이터를 먼저 내보내는 보완책(<code>auto_da_alloc</code>)을 넣었지만, 이식성 있는 코드라면 ②를 빼지 않는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">지연 할당을 하는 파일 시스템의 순서 모드에서 ‘임시 파일에 쓰기 → rename’만 하고 fsync는 하지 않았다. rename 직후 전원이 꺼지면 config는 어떤 상태일 수 있을까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘임시 파일 + rename’, 순서 모드, 지연 할당을 골라 보자.</p><div class="opts">
+      <button class="opt">옛 내용 또는 새 내용 둘 중 하나</button><button class="opt">새 내용만 가능하다</button><button class="opt" data-correct>옛 내용, 새 내용, 빈 파일 중 하나</button><button class="opt">옛 내용, 새 내용, 쓰레기, 빈 파일 모두 가능</button>
+    </div><div class="quiz-exp">순서 모드는 새 블록을 가리키는 메타데이터를 데이터보다 먼저 커밋하지 않으므로 쓰레기는 막는다. 하지만 지연 할당 때문에 블록 할당이 rename보다 늦게 저널에 들어갈 수 있어, rename만 커밋된 순간에 꺼지면 config는 크기 0인 새 inode를 가리킨다.</div></div>
+
+    <div class="sim" id="sim-replace">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>설정 파일을 바꾸는 네 가지 방법</h3></div>
+      <div class="sim-view"><canvas id="cv-rp"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>옛 내용·새 내용(괜찮음)</span><span><i style="background:var(--bad)"></i>빈 파일·쓰레기(망가짐)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>바꾸는 방법</span><div class="seg" id="rp-how"><button data-value="trunc">덮어쓰기</button><button data-value="truncsync">덮어쓰기 + fsync</button><button data-value="rename">임시 파일 + rename</button><button data-value="safe" class="on">표준 순서</button></div></div>
+        <div class="ctrl"><span>저널링 모드</span><div class="seg" id="rp-mode"><button data-value="writeback">나중 쓰기</button><button data-value="ordered" class="on">순서</button></div></div>
+        <label class="check"><input type="checkbox" id="rp-delay" checked> 지연 할당</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">망가질 수 있는 시점</span><span class="v" id="rp-o1">—</span></div>
+        <div class="stat"><span class="k">fsync 횟수</span><span class="v" id="rp-o2">—</span></div>
+        <div class="stat"><span class="k">마지막 호출 직후 가능한 결과</span><span class="v" id="rp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘덮어쓰기’에서 시작해 네 방법을 차례로 눌러 보자. 줄마다 그 호출 직후에 꺼졌을 때 config가 될 수 있는 상태를 모두 표시한다. ② ‘임시 파일 + rename’에서 지연 할당을 끄고 순서 모드를 고르면 옛 내용 아니면 새 내용만 남는다. 옛 ext3의 기본 설정이 이랬다. ③ ‘덮어쓰기 + fsync’는 마지막 줄만 안전하다. fsync가 끝나기 전에는 여전히 빈 파일이 될 수 있다. 이 모형은 가능한 모든 경우를 따진다. 메타데이터 갱신은 저널에 들어간 순서대로만 디스크에 남고(앞에서부터 일부), 데이터 블록은 fsync 전까지 아무 때나 내려갈 수 있다고 본다. 순서 모드에서는 새 블록을 가리키는 메타데이터가 그 데이터보다 먼저 남지 않는다. 지연 할당을 켜면 블록 할당은 fsync 때나 다른 메타데이터보다 늦게 저널에 들어간다.</div>
+    </div>
+    <div class="callout deep"><strong>fsync가 실패하면</strong><p>2018년 PostgreSQL 개발자들은 리눅스에서 <code>fsync</code>가 쓰기 오류(EIO)를 한 번 돌려준 뒤, 내보내지 못한 페이지가 ‘깨끗함’으로 표시되어 다음 <code>fsync</code>는 성공을 돌려줄 수 있다는 점을 확인했다. 실패한 <code>fsync</code>를 다시 부르는 것으로는 데이터가 저장되었는지 알 수 없다는 뜻이다. PostgreSQL은 이후 <code>fsync</code>가 실패하면 그 자리에서 멈추고 자기 로그로 복구하도록 바꿨다. 영속성이 중요한 프로그램이라면 <code>fsync</code>의 실패를 ‘다시 시도할 일’이 아니라 ‘복구 절차를 밟을 일’로 다뤄야 한다.</p></div>
+    <ol class="steps-box">
+      <li>이 데이터가 사라지면 곤란한가? 캐시나 다시 만들 수 있는 파일이면 <code>fsync</code> 없이 쓴다. <code>fsync</code>는 수 ms가 걸릴 수 있는 비싼 호출이다.</li>
+      <li>파일 전체를 바꾸는가? 임시 파일에 쓰고 <code>fsync</code> → <code>rename</code> → 디렉터리 <code>fsync</code>.</li>
+      <li>새 파일을 만드는가? 파일과 <b>그 파일이 든 디렉터리</b>를 모두 <code>fsync</code>한다. 파일만 남고 이름이 사라질 수 있다.</li>
+      <li>조금씩 덧붙이는 로그인가? 덧붙인 뒤 <code>fdatasync</code>하고, 레코드마다 길이와 체크섬을 적어 마지막 레코드가 반쯤 쓰였는지 읽을 때 확인한다.</li>
+      <li>장치를 믿을 수 있는가? 전원이 끊겨도 캐시를 지키는 장치(전원 손실 보호가 있는 SSD, 배터리가 달린 RAID 컨트롤러)가 아니라면 쓰기 캐시를 비우는 명령이 꺼져 있지 않은지 확인한다.</li>
+    </ol>
+  </section>
+
+  <section id="raid">
+    <h2>디스크가 통째로 죽으면: RAID</h2>
+    <p>저널링은 전원이 꺼지는 경우를 다룬다. 디스크 자체가 고장 나면 저널도 함께 사라진다. 디스크 여러 개를 하나처럼 묶어 이런 고장을 견디는 방법이 <span class="term">RAID</span><span class="en">(redundant array of inexpensive disks)</span>다. 1988년 패터슨, 깁슨, 카츠가 SIGMOD 논문 〈A Case for Redundant Arrays of Inexpensive Disks (RAID)〉에서 이름을 붙였다. 운영체제의 소프트웨어 RAID(리눅스의 md)로도, 별도의 컨트롤러로도 만든다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>수준</th><th>배치</th><th class="num">용량(디스크 n개, 각 S)</th><th>견디는 고장</th><th class="num">작은 쓰기 한 번의 I/O</th></tr></thead>
+      <tbody>
+        <tr><td>RAID 0</td><td>블록을 디스크에 번갈아 나눠 씀(스트라이핑)</td><td class="num">nS</td><td>없음</td><td class="num">1</td></tr>
+        <tr><td>RAID 1</td><td>모든 디스크에 같은 내용(미러링)</td><td class="num">S</td><td>n − 1개</td><td class="num">n</td></tr>
+        <tr><td>RAID 5</td><td>줄마다 패리티 하나, 패리티 위치가 돈다</td><td class="num">(n − 1)S</td><td>1개</td><td class="num">4</td></tr>
+        <tr><td>RAID 6</td><td>줄마다 패리티 둘(P, Q)</td><td class="num">(n − 2)S</td><td>2개</td><td class="num">6</td></tr>
+        <tr><td>RAID 10</td><td>미러 짝을 스트라이핑</td><td class="num">nS/2</td><td>짝마다 1개</td><td class="num">2</td></tr>
+      </tbody>
+    </table></div>
+    <p>RAID 5의 패리티는 같은 줄에 있는 데이터 블록들의 XOR이다. 데이터가 1011, 0110, 1100이면 패리티는 \(1011 \oplus 0110 \oplus 1100 = 0001\)이다. 둘째 디스크가 죽으면 남은 것끼리 XOR해서 \(1011 \oplus 1100 \oplus 0001 = 0110\)을 되살린다. 블록 하나만 바꿀 때는 줄 전체를 읽지 않고 옛 데이터와 옛 패리티만 읽어 새 패리티를 만든다. 둘째 블록을 0011로 바꾸면 \(P' = 0001 \oplus 0110 \oplus 0011 = 0100\)이다. 옛 데이터 읽기, 옛 패리티 읽기, 새 데이터 쓰기, 새 패리티 쓰기로 I/O가 4번 든다. 이것이 RAID 5의 <span class="term">작은 쓰기 문제</span><span class="en">(small-write penalty)</span>다.</p>
+    <div class="formula">\[ P = D_0 \oplus D_1 \oplus D_2, \qquad P' = P \oplus D_1 \oplus D_1' \]<div class="where">XOR은 같은 값을 두 번 하면 사라진다(\(x \oplus x = 0\)). 그래서 옛 \(D_1\)을 한 번 더 XOR해 빼고 새 \(D_1'\)을 더한다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="디스크 네 개로 만든 RAID 5에서 줄마다 패리티 위치가 도는 배치">
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="170" y="30">디스크 0</text><text x="320" y="30">디스크 1</text><text x="470" y="30">디스크 2</text><text x="620" y="30">디스크 3</text></g>
+        <g class="t-dim"><text x="20" y="70">줄 0</text><text x="20" y="120">줄 1</text><text x="20" y="170">줄 2</text><text x="20" y="220">줄 3</text></g>
+        <g class="f-surface"><rect x="110" y="48" width="120" height="36" rx="5"/><rect x="260" y="48" width="120" height="36" rx="5"/><rect x="410" y="48" width="120" height="36" rx="5"/>
+          <rect x="110" y="98" width="120" height="36" rx="5"/><rect x="260" y="98" width="120" height="36" rx="5"/><rect x="560" y="98" width="120" height="36" rx="5"/>
+          <rect x="110" y="148" width="120" height="36" rx="5"/><rect x="410" y="148" width="120" height="36" rx="5"/><rect x="560" y="148" width="120" height="36" rx="5"/>
+          <rect x="260" y="198" width="120" height="36" rx="5"/><rect x="410" y="198" width="120" height="36" rx="5"/><rect x="560" y="198" width="120" height="36" rx="5"/></g>
+        <g class="f-acc-soft"><rect x="560" y="48" width="120" height="36" rx="5"/><rect x="410" y="98" width="120" height="36" rx="5"/><rect x="260" y="148" width="120" height="36" rx="5"/><rect x="110" y="198" width="120" height="36" rx="5"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="170" y="71">D0</text><text x="320" y="71">D1</text><text x="470" y="71">D2</text><text x="620" y="71" style="fill:var(--accent);font-weight:700">P(0–2)</text>
+          <text x="170" y="121">D3</text><text x="320" y="121">D4</text><text x="470" y="121" style="fill:var(--accent);font-weight:700">P(3–5)</text><text x="620" y="121">D5</text>
+          <text x="170" y="171">D6</text><text x="320" y="171" style="fill:var(--accent);font-weight:700">P(6–8)</text><text x="470" y="171">D7</text><text x="620" y="171">D8</text>
+          <text x="170" y="221" style="fill:var(--accent);font-weight:700">P(9–11)</text><text x="320" y="221">D9</text><text x="470" y="221">D10</text><text x="620" y="221">D11</text></g>
+        <text x="700" y="140" class="t-dim">용량 3/4</text>
+      </svg></div>
+      <figcaption><b>그림 17-4.</b> 디스크 네 개로 만든 RAID 5. 줄마다 패리티(P)가 다른 디스크에 놓여, 작은 쓰기가 몰려도 패리티 디스크 하나에 부하가 쏠리지 않는다. 용량의 3/4을 데이터에 쓰고, 어느 디스크 하나가 죽어도 남은 셋으로 모든 블록을 되살린다.</figcaption>
+    </figure>
+    <p>RAID에도 충돌 일관성 문제가 있다. 작은 쓰기의 새 데이터는 썼는데 새 패리티를 쓰기 전에 전원이 꺼지면, 그 줄의 패리티가 데이터와 맞지 않게 된다. 평소에는 티가 나지 않다가 나중에 디스크 하나가 죽어 그 줄을 패리티로 되살릴 때 엉뚱한 값이 나온다. 이를 <span class="term">RAID 5 쓰기 구멍</span><span class="en">(write hole)</span>이라고 한다. 배터리가 달린 컨트롤러 캐시, 쓰기 의도를 먼저 적어 두는 로그(리눅스 md의 저널 기능), 줄 전체를 새로 쓰는 쓰기 시 복사 방식이 이 구멍을 막는다. 같은 문제를 다른 층에서 같은 방법으로 푸는 셈이다.</p>
+    <p>디스크가 하나 죽은 RAID 5는 남은 디스크를 처음부터 끝까지 읽어 새 디스크를 채운다(<span class="term">재구축</span><span class="en">(rebuild)</span>). 이때 남은 디스크에서 <span class="term">읽기 불가 오류</span><span class="en">(unrecoverable read error, URE)</span>가 하나라도 나면 그 줄은 되살릴 길이 없다. 하드디스크 사양서는 보통 이 오류율을 “10¹⁴비트(약 12.5 TB)를 읽을 때 1번 미만” 같은 식으로 적는다. 사양서의 최악값을 그대로 넣어 계산해 보자. 4 TB 디스크 네 개로 만든 RAID 5에서 하나가 죽으면 남은 세 개, 12 TB = 9.6×10¹³비트를 읽어야 한다.</p>
+    <div class="formula">\[ P(\text{재구축 중 URE 없음}) = (1 - p)^{b} \approx e^{-pb} = e^{-10^{-14} \times 9.6 \times 10^{13}} \approx 38.3\% \]<div class="where">\(p\)는 비트당 오류율, \(b\)는 읽어야 하는 비트 수. 사양이 10⁻¹⁵인 디스크라면 약 90.8%다. 사양서의 값은 ‘이보다 나쁘지 않다’는 상한이고 실제 오류는 대개 훨씬 드물다. 그래도 큰 디스크로 RAID 5를 만들면 재구축이 가장 위험한 순간이라는 결론은 바뀌지 않는다. 그래서 큰 디스크에는 RAID 6이 권장된다.</div></div>
+    <div class="sim" id="sim-raid">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>디스크를 직접 고장 내 보는 RAID</h3></div>
+      <div class="sim-view"><canvas id="cv-rd"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>데이터</span><span><i style="background:var(--c2)"></i>패리티·미러 사본</span><span><i style="background:var(--bad)"></i>고장 난 디스크</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>RAID 수준</span><div class="seg" id="rd-lv"><button data-value="0">0</button><button data-value="1">1</button><button data-value="5" class="on">5</button><button data-value="6">6</button><button data-value="10">10</button></div></div>
+        <label class="ctrl"><span>디스크 수 <output id="rd-n-out"></output></span><input type="range" id="rd-n" min="2" max="8" value="4"></label>
+        <label class="ctrl"><span>디스크 하나의 용량 <output id="rd-s-out"></output></span><input type="range" id="rd-s" min="1" max="20" value="4"></label>
+        <div class="ctrl"><span>사양서의 URE 비율</span><div class="seg" id="rd-ure"><button data-value="14" class="on">10⁻¹⁴</button><button data-value="15">10⁻¹⁵</button></div></div>
+        <div class="btn-row"><button class="btn" id="rd-fail">디스크 하나 고장</button><button class="btn" id="rd-reset">모두 고치기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">쓸 수 있는 용량</span><span class="v" id="rd-o1">—</span></div>
+        <div class="stat"><span class="k">작은 쓰기 한 번의 I/O</span><span class="v" id="rd-o2">—</span></div>
+        <div class="stat"><span class="k">데이터</span><span class="v" id="rd-o3">—</span></div>
+        <div class="stat"><span class="k">재구축 중 URE 없이 끝날 확률</span><span class="v" id="rd-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 디스크 그림을 눌러 고장 내고 다시 눌러 고쳐 보자. RAID 5는 하나까지, RAID 6은 둘까지 견딘다. RAID 10은 같은 짝의 두 디스크가 함께 죽을 때만 데이터를 잃는다. ② RAID 5에서 디스크 하나를 고장 낸 채 용량을 1 TB에서 20 TB로 늘려 보자. 재구축 성공 확률이 빠르게 떨어진다. 같은 조건의 RAID 6은 남은 패리티로 URE 하나를 고칠 수 있다. ③ RAID 5는 디스크가 3개 이상, RAID 6과 RAID 10은 4개 이상 필요하다. 모자라면 최소 개수로 맞춘다. RAID 10에서 디스크 수가 홀수이면 마지막 하나는 예비 디스크로 둔다. 확률은 사양서의 오류율이 모든 비트에 독립적으로 적용된다고 보고 계산했다.</div>
+    </div>
+    <div class="callout warn"><strong>RAID는 백업이 아니다</strong><p>RAID는 디스크 고장을 견딜 뿐이다. 실수로 지운 파일, 랜섬웨어가 암호화한 파일, 버그가 덮어쓴 파일은 모든 디스크에 똑같이 기록된다. 다른 장치에 보관하는 백업과, 쓰기 시 복사 파일 시스템의 스냅숏이 따로 필요하다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>블록 하나를 덧붙이는 데도 데이터 비트맵·inode·데이터 블록을 따로 써야 하므로, 전원이 꺼지면 중간 상태 6가지가 생긴다. 그중 ‘inode와 비트맵만 닿은’ 상태는 장부가 맞는데 내용이 쓰레기라 가장 찾기 어렵다.</li>
+    <li>fsck는 모든 메타데이터를 읽어 장부를 맞춘다. 복구 시간이 고친 양이 아니라 디스크 크기에 비례하고, 장부가 맞는 쓰레기는 고치지 못한다.</li>
+    <li>저널링은 고칠 내용을 저널에 먼저 쓰고, 장벽 뒤에 커밋 블록을 쓴 다음, 제자리에 쓴다(체크포인트). 복구는 커밋된 트랜잭션만 재생하므로 저널 크기에 비례해 빠르다.</li>
+    <li>커밋 블록은 반드시 저널 내용이 저장 매체에 닿은 뒤에 써야 한다. 장벽이 없으면 복구가 쓰레기를 재생해 오히려 파일 시스템을 망가뜨린다.</li>
+    <li>데이터 저널링은 모두 지키지만 데이터를 두 번 쓴다. 순서 모드(ext4 기본값)는 데이터를 먼저 쓰고 메타데이터만 저널에 적어 쓰레기를 막는다. 나중 쓰기 모드는 파일 끝에 옛 쓰레기가 보일 수 있다.</li>
+    <li>쓰기 시 복사 파일 시스템은 제자리를 덮어쓰지 않고 루트 포인터 하나를 원자적으로 바꾼다. 스냅숏이 거의 공짜이고, 대신 한 블록을 고칠 때 트리의 높이만큼 더 쓴다.</li>
+    <li>파일 시스템의 일관성과 애플리케이션 데이터의 안전은 다르다. 파일을 바꿀 때는 임시 파일에 쓰고 <code>fsync</code> → <code>rename</code> → 디렉터리 <code>fsync</code> 순서를 지킨다.</li>
+    <li>RAID는 디스크 고장을 견디지만 백업이 아니다. RAID 5는 작은 쓰기에 I/O 4번이 들고, 쓰기 구멍과 큰 디스크의 재구축 위험이 있어 큰 디스크에는 RAID 6을 쓴다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>블록을 덧붙이다 전원이 꺼졌고, 다시 켠 뒤 fsck가 ‘비트맵에는 사용 중인데 어떤 inode도 가리키지 않는 블록’을 찾아 해제했다. 꺼지기 전에 디스크에 닿은 쓰기는 무엇이었을까?</p><div class="opts">
+      <button class="opt" data-correct>비트맵(과 어쩌면 데이터 블록)은 닿았고 inode는 닿지 못했다</button><button class="opt">inode와 비트맵이 닿았고 데이터 블록은 닿지 못했다</button><button class="opt">inode만 닿았다</button><button class="opt">세 블록이 모두 닿았다</button>
+    </div><div class="quiz-exp">아무도 가리키지 않는데 사용 중으로 표시된 블록은 공간 누수다. 비트맵은 닿고 inode는 닿지 못한 경우로, 데이터 블록이 닿았는지는 장부만으로 알 수 없다. inode와 비트맵이 함께 닿았다면 장부가 맞아 fsck가 아무것도 찾지 못하고, inode만 닿았다면 반대로 비트맵에 사용 표시를 더한다.</div></div>
+    <div class="quiz-q"><p>같은 서버의 디스크를 2 TB에서 16 TB로 바꿨다. 갑자기 꺼진 뒤의 복구 시간은 대략 어떻게 달라질까? (파일 시스템은 같고, 꺼질 때 진행 중이던 쓰기의 양도 같다)</p><div class="opts">
+      <button class="opt">fsck도 저널 재생도 그대로다</button><button class="opt">fsck도 저널 재생도 약 8배가 된다</button><button class="opt" data-correct>fsck는 약 8배가 되고, 저널 재생은 크게 변하지 않는다</button><button class="opt">fsck는 그대로이고 저널 재생만 약 8배가 된다</button>
+    </div><div class="quiz-exp">fsck는 어디가 틀렸는지 모르므로 디스크 크기에 비례하는 모든 메타데이터를 읽는다. 저널 재생은 저널에 남은 트랜잭션만 다시 적용하므로 저널 크기에 비례한다. 진행 중이던 쓰기의 양이 같다면 재생할 양도 거의 같다.</div></div>
+    <div class="quiz-q"><p>순서 모드(data=ordered)가 보장하는 것은?</p><div class="opts">
+      <button class="opt">덮어쓰던 데이터 블록도 옛 내용 아니면 새 내용으로 남는다</button><button class="opt">write()가 돌아오면 데이터가 디스크에 있다</button><button class="opt">데이터를 저널에 적으므로 복구할 때 데이터도 재생한다</button><button class="opt" data-correct>메타데이터가 아직 쓰지 않은 새 블록을 가리키는 일은 생기지 않는다</button>
+    </div><div class="quiz-exp">순서 모드는 새로 할당한 블록의 데이터를 먼저 쓰고 나서 그 블록을 가리키는 메타데이터를 커밋한다. 데이터는 저널에 적지 않으므로 제자리 덮어쓰기는 보호받지 못하고, write()는 여전히 페이지 캐시에 쓸 뿐이다.</div></div>
+    <div class="quiz-q"><p>저널링 파일 시스템이 TxB, I′, B′, TxE를 한꺼번에 장치에 보내고 장치가 TxE를 가장 먼저 저장했다. 바로 그때 전원이 꺼지면?</p><div class="opts">
+      <button class="opt">TxE가 있으므로 정상적으로 재생되어 새 상태가 된다</button><button class="opt" data-correct>복구가 아직 쓰이지 않은 저널 블록을 제자리에 덮어써 메타데이터가 망가질 수 있다</button><button class="opt">TxB가 없으면 TxE도 무시되므로 언제나 안전하다</button><button class="opt">장치가 순서를 바꾸는 일은 없으므로 일어나지 않는다</button>
+    </div><div class="quiz-exp">TxB와 TxE가 모두 저장되었고 I′, B′만 빠졌다면 복구는 확정된 트랜잭션으로 보고 쓰레기를 재생한다. 장치는 성능을 위해 쓰기 순서를 바꿀 수 있으므로, 커밋 블록 앞에 장벽(캐시 비우기)을 세우거나 트랜잭션 체크섬으로 이런 경우를 걸러야 한다.</div></div>
+    <div class="quiz-q"><p>동료가 설정 파일을 이렇게 바꾼다. “임시 파일을 만들어 쓰고, close하고, rename으로 덮어쓴 뒤 디렉터리를 fsync한다.” 빠진 것은?</p><div class="opts">
+      <button class="opt">rename 전에 원래 파일을 지워야 한다</button><button class="opt">rename 대신 link와 unlink를 써야 한다</button><button class="opt" data-correct>rename 전에 임시 파일을 fsync해야 한다</button><button class="opt">아무것도 빠지지 않았다</button>
+    </div><div class="quiz-exp">임시 파일의 내용이 디스크에 닿기 전에 rename이 먼저 커밋되면, 꺼진 뒤 config가 빈 파일이나 쓰레기가 될 수 있다. 원래 파일을 먼저 지우면 config가 아예 없는 순간이 생기고, rename은 이미 원자적으로 바꿔치기를 한다.</div></div>
+    <div class="quiz-q"><p>디스크 다섯 개로 만든 RAID 5에서 4 KiB 블록 하나를 고칠 때 드는 디스크 I/O는? (같은 줄의 다른 블록은 캐시에 없다)</p><div class="opts">
+      <button class="opt">1번: 데이터만 쓴다</button><button class="opt">2번: 데이터와 패리티를 쓴다</button><button class="opt">5번: 줄 전체를 다시 쓴다</button><button class="opt" data-correct>4번: 옛 데이터·옛 패리티를 읽고 새 데이터·새 패리티를 쓴다</button>
+    </div><div class="quiz-exp">새 패리티는 P′ = P ⊕ D ⊕ D′로 구할 수 있으므로 옛 데이터와 옛 패리티를 읽어야 한다. 디스크 수와 관계없이 읽기 2번, 쓰기 2번이다. 줄 전체를 다시 계산하는 방법도 있지만 다섯 디스크에서는 읽기 3번과 쓰기 2번으로 더 많다.</div></div>
+    <div class="quiz-q"><p>쓰기 시 복사 파일 시스템에서 스냅숏을 만드는 비용이 작은 이유는?</p><div class="opts">
+      <button class="opt" data-correct>제자리를 덮어쓰지 않으므로 옛 루트를 보관하기만 하면 옛 트리 전체가 남는다</button><button class="opt">스냅숏을 만들 때 모든 블록을 압축하기 때문이다</button><button class="opt">스냅숏은 메타데이터만 보관하고 데이터는 보관하지 않기 때문이다</button><button class="opt">스냅숏을 저널에 기록해 두었다가 필요할 때 재생하기 때문이다</button>
+    </div><div class="quiz-exp">갱신은 언제나 새 블록에 쓰이고 바뀌지 않은 블록은 옛 트리와 새 트리가 함께 쓴다. 옛 루트를 지우지 않고 두기만 하면 그 시점의 데이터와 메타데이터가 모두 남는다. 이후 바뀐 블록만큼만 공간이 더 든다.</div></div>
+    <div class="quiz-q"><p>fsync가 성공을 돌려준 직후 정전이 났는데 다시 켜 보니 방금 쓴 내용이 없었다. 가장 먼저 의심할 것은?</p><div class="opts">
+      <button class="opt">저널링 모드가 나중 쓰기 모드였다</button><button class="opt">파일 시스템이 지연 할당을 했다</button><button class="opt" data-correct>장치의 휘발성 쓰기 캐시가 비워지지 않았다(캐시 비우기가 꺼졌거나 장치가 무시했다)</button><button class="opt">RAID 5의 쓰기 구멍이 생겼다</button>
+    </div><div class="quiz-exp">fsync는 데이터가 장치에 닿고 장치가 캐시를 비웠다고 응답할 때까지 기다린다. 마운트 옵션으로 장벽을 껐거나 장치가 캐시 비우기 명령을 무시하면, fsync가 돌아와도 데이터는 휘발성 캐시에만 있다. 저널링 모드나 지연 할당은 fsync가 끝난 데이터에 영향을 주지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  /* 세 블록의 중간 상태 */
+  {
+    let fsckDone = false, view = null;
+    const boxes = ["st-d", "st-i", "st-b"].map($);
+    const mask = () => (boxes[0].checked ? 1 : 0) | (boxes[1].checked ? 2 : 0) | (boxes[2].checked ? 4 : 0);
+    const READ = { new: "새 내용", junk: "쓰레기", old: "추가 전 내용" };
+    const draw = () => view && view.redraw();
+    boxes.forEach((b) => b.addEventListener("change", () => { fsckDone = false; draw(); }));
+    $("st-fsck").onclick = () => { fsckDone = true; draw(); };
+    $("st-reset").onclick = () => { fsckDone = false; draw(); };
+    view = ST.canvas("#cv-st", (ctx, w, h) => {
+      const P = ST.palette(), m = mask(), s = crashState(m), cur = fsckDone ? s.after : s, small = w < 480;
+      const col = { ok: P.ok, warn: P.warn, bad: P.bad };
+      // 위: 세 블록
+      const bw = (w - 48) / 3, by = 16, bh = small ? 56 : 70;
+      [[small ? "비트맵 B" : "데이터 비트맵 B", cur.B ? (small ? "5: 사용" : "5번: 사용 중") : (small ? "5: 빔" : "5번: 비어 있음"), cur.B], [small ? "inode I" : "inode 12  I", cur.I ? (small ? "4,5·8K" : "블록 4, 5 · 8 KiB") : (small ? "4·4K" : "블록 4 · 4 KiB"), cur.I], [small ? "블록 Db" : "데이터 블록 5  Db", s.D ? (small ? "새 조각" : "새 사진 조각") : (small ? "옛 내용" : "옛 내용(지운 파일)"), s.D]].forEach(([t, v, on], i) => {
+        const x = 16 + i * (bw + 8);
+        ST.box(ctx, x, by, bw, bh, { fill: on ? P.bg : P.surface, stroke: on ? P.accent : P.border, lw: on ? 2 : 1 });
+        ST.text(ctx, t, x + 10, by + 20, { size: small ? 11 : 13, bold: true });
+        ST.text(ctx, v, x + 10, by + bh - 22, { size: small ? 10.5 : 12.5, color: on ? P.text : P.dim, mono: true });
+        if (fsckDone && i === 0 && s.B !== cur.B) ST.text(ctx, "fsck가 고침", x + bw - 8, by + 20, { align: "right", size: 11, color: P.warn, bold: true });
+      });
+      // 판정
+      const vy = by + bh + 26, verdict = fsckDone ? s.afterVerdict : s.verdict;
+      ctx.fillStyle = col[verdict]; ctx.beginPath(); ctx.arc(24, vy, 7, 0, 7); ctx.fill();
+      ST.text(ctx, (fsckDone ? "fsck 뒤: " : "") + (fsckDone ? s.afterName : s.name), 38, vy, { size: small ? 12 : 14, bold: true });
+      // 아래: 여덟 상태
+      const gy = vy + 26, cols = small ? 2 : 4, cw = (w - 32) / cols, ch = small ? 38 : 46;
+      for (let k = 0; k < 8; k++) {
+        const q = crashState(k), x = 16 + (k % cols) * cw, y = gy + Math.floor(k / cols) * (ch + 6);
+        const lab = (k === 0 ? "없음" : [k & 1 ? "Db" : "", k & 2 ? "I" : "", k & 4 ? "B" : ""].filter(Boolean).join("+"));
+        ST.box(ctx, x, y, cw - 6, ch, { fill: P.surface, stroke: k === m ? P.text : P.border, lw: k === m ? 2.5 : 1 });
+        ctx.fillStyle = col[q.verdict]; ctx.fillRect(x + 1, y + 1, 5, ch - 2);
+        ST.text(ctx, lab, x + 14, y + (small ? 11 : 15), { size: small ? 11 : 12, bold: true, mono: true });
+        ST.text(ctx, q.short, x + 14, y + ch - (small ? 9 : 13), { size: small ? 10.5 : 11.5, color: P.dim });
+      }
+      ST.stat("st-o1", cur.consistent ? "일관됨" : "<span style=\"color:var(--bad)\">불일치</span>");
+      ST.stat("st-o2", READ[s.read]);
+      ST.stat("st-o3", s.fsckSees ? "알아챔" : s.consistent && s.read === "junk" ? "<span style=\"color:var(--bad)\">못 찾음</span>" : "고칠 것 없음");
+    }, { aspect: 0.62, minHeight: 330, maxHeight: 380 });
+  }
+  // mask: 1 = 데이터 블록, 2 = inode, 4 = 데이터 비트맵. 장부(inode와 비트맵)가 맞는지, 읽으면 무엇이 나오는지, fsck 뒤의 상태
+  function crashState(mask) {
+    const D = !!(mask & 1), I = !!(mask & 2), B = !!(mask & 4), consistent = I === B, read = I ? (D ? "new" : "junk") : "old";
+    let verdict, name, short;
+    if (D && I && B) { verdict = "ok"; name = "추가 성공"; short = "성공"; }
+    else if (!I && !B) { verdict = "ok"; name = D ? "데이터만 씀: 추가가 사라졌지만 일관됨" : "아무것도 못 씀: 추가가 사라졌지만 일관됨"; short = "추가 사라짐"; }
+    else if (I && B) { verdict = "bad"; name = "장부는 맞지만 파일 끝이 쓰레기"; short = "일관 + 쓰레기"; }
+    else if (I && !D) { verdict = "bad"; name = "불일치 + 파일 끝이 쓰레기"; short = "불일치 + 쓰레기"; }
+    else if (I) { verdict = "warn"; name = "불일치: 블록이 다른 파일에 또 배정될 수 있음"; short = "불일치"; }
+    else { verdict = "warn"; name = "불일치: 공간 누수"; short = "공간 누수"; }
+    // fsck는 inode를 믿는다: inode가 가리키면 비트맵에 표시하고, 아무도 안 가리키면 지운다
+    const after = { I, B: I, consistent: true };
+    const afterVerdict = read === "junk" ? "bad" : "ok";
+    const afterName = !consistent ? (I ? (D ? "비트맵에 사용 표시: 추가 성공" : "비트맵에 사용 표시: 장부는 맞지만 쓰레기가 남음") : "비트맵에서 해제: 추가가 사라짐") : read === "junk" ? "고칠 것 없음: 쓰레기가 그대로 남음" : "고칠 것 없음";
+    return { D, I, B, consistent, read, verdict, name, short, fsckSees: !consistent, after, afterVerdict, afterName };
+  }
+
+  /* 복구 시간 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const cap = ST.range("rc-cap", (v) => v + " TB", draw), jm = ST.range("rc-j", (v) => v + " MiB", draw), dev = ST.seg("rc-dev", draw);
+    view = ST.canvas("#cv-rc", (ctx, w, h) => {
+      const P = ST.palette(), mbps = +dev(), xs = OS.linspace(0.5, 20, 60);
+      const ch = ST.chart(ctx, null, { x: [0, 20], y: [0.01, 20000], logY: true, xLabel: "디스크 용량(TB)", yLabel: "복구에 읽는 시간(초)", yFmt: (v) => (v >= 1000 ? ST.num(v) : String(v)),
+        series: [{ data: xs.map((c) => [c, fsckSeconds(c, mbps)]), color: P.c1, width: 2.5 }, { data: [[0, journalSeconds(jm(), mbps)], [20, journalSeconds(jm(), mbps)]], color: P.c2, width: 2.5 }],
+        vlines: [{ x: cap(), color: P.dim }], points: [{ x: cap(), y: fsckSeconds(cap(), mbps), color: P.c1, r: 5 }, { x: cap(), y: journalSeconds(jm(), mbps), color: P.c2, r: 5 }] });
+      ST.text(ctx, "1분", ch.box.x + 4, ch.Y(60) - 8, { size: 11, color: P.dim }); ctx.strokeStyle = P.grid; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(ch.box.x, ch.Y(60)); ctx.lineTo(ch.box.x + ch.box.w, ch.Y(60)); ctx.stroke(); ctx.setLineDash([]);
+      const inodes = (cap() * 1e12) / 16384;
+      ST.stat("rc-o1", ST.kn(inodes) + "<small>개</small>");
+      ST.stat("rc-o2", ST.fmt((cap() * 1e12) / 64 / 1e9, 3) + "<small> GB</small>");
+      ST.stat("rc-o3", OS.dur(fsckSeconds(cap(), mbps)));
+      ST.stat("rc-o4", OS.dur(journalSeconds(jm(), mbps)));
+    }, { aspect: 0.5, minHeight: 300, maxHeight: 380 });
+  }
+  // 용량(TB, 10¹²바이트)의 inode 표(16 KiB마다 256바이트)를 초당 mbps MB로 읽는 시간
+  function fsckSeconds(capTB, mbps) { return (capTB * 1e12) / 16384 * 256 / (mbps * 1e6); }
+  function journalSeconds(mib, mbps) { return (mib * 1048576) / (mbps * 1e6); }
+
+  /* 저널링 단계 */
+  {
+    let view = null, k = 5, playing = null;
+    const NAME = { jB: "TxB", jI: "I′", jM: "B′", jD: "Db′", jE: "TxE", I: "I", B: "B", D: "Db" };
+    const OUT = { old: ["옛 상태(일관)", "ok"], new: ["새 상태(일관)", "ok"], garbage: ["장부는 맞고 데이터는 쓰레기", "warn"], corrupt: ["메타데이터 손상", "bad"], inconsistent: ["불일치", "bad"] };
+    const kr = ST.range("jm-k", (v) => v + "블록", (v) => { k = v; draw(); });
+    const mode = ST.seg("jm-mode", () => reset()), nobar = $("jm-nobar");
+    const len = () => journalSeq(mode(), !nobar.checked).writes.length;
+    const reset = () => { kr.el.max = len(); if (k > len()) k = len(); kr.set(k); draw(); };
+    const draw = () => view && view.redraw();
+    nobar.addEventListener("change", reset);
+    $("jm-step").onclick = () => { k = k >= len() ? 0 : k + 1; kr.set(k); };
+    const loop = ST.loop($("cv-jm"), (dt, t) => { if (Math.floor(t / 0.9) !== playing) { playing = Math.floor(t / 0.9); k = k >= len() ? 0 : k + 1; kr.set(k); } });
+    loop.stop();
+    $("jm-play").onclick = () => { $("jm-play").textContent = loop.toggle() ? "멈춤" : "자동 재생"; };
+    kr.el.max = len();
+    view = ST.canvas("#cv-jm", (ctx, w, h) => {
+      const P = ST.palette(), bar = !nobar.checked, seq = journalSeq(mode(), bar), r = journalCrash(mode(), k, bar), small = w < 480;
+      const col = { ok: P.ok, warn: P.warn, bad: P.bad };
+      // 1) 쓰기 순서
+      const n = seq.writes.length, cw = Math.min(70, (w - 32) / n), x0 = 16, y0 = 26;
+      ST.text(ctx, "쓰기 순서", x0, 12, { size: 12, bold: true });
+      seq.writes.forEach((id, i) => {
+        const x = x0 + i * cw, done = i < k, journal = id[0] === "j";
+        ST.box(ctx, x + 2, y0, cw - 4, 30, { fill: done ? (journal ? P.c1 : P.c2) : P.surface, stroke: done ? "transparent" : P.border, text: NAME[id], size: small ? 10 : 12, bold: true, mono: true, color: done ? P.bg : P.dim, r: 5 });
+        if (seq.bars.includes(i + 1) && i < n - 1) { ctx.strokeStyle = P.dim; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x + cw, y0 - 6); ctx.lineTo(x + cw, y0 + 36); ctx.stroke(); ctx.setLineDash([]); }
+      });
+      const cx = x0 + k * cw; ctx.strokeStyle = P.bad; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(cx, y0 - 8); ctx.lineTo(cx, y0 + 40); ctx.stroke(); ctx.lineWidth = 1;
+      ST.text(ctx, "⚡ 전원 끔", ST.clamp(cx, 40, w - 40), y0 + 52, { align: "center", size: 11, color: P.bad, bold: true });
+      // 2) 복구 뒤 제자리 상태
+      const sy = y0 + 76; ST.text(ctx, r.committed ? "복구: 커밋된 트랜잭션을 재생" : "복구: 커밋되지 않은 트랜잭션은 버림", x0, sy, { size: 12, bold: true });
+      ["I", "B", "D"].forEach((id, i) => {
+        const v = r.state[id], x = x0 + i * Math.min(120, (w - 32) / 3), c = v === "new" ? P.ok : v === "junk" ? P.bad : P.dim;
+        ST.box(ctx, x, sy + 12, Math.min(112, (w - 40) / 3), 32, { fill: P.surface, stroke: c, lw: 2, text: NAME[id] + ": " + (v === "new" ? "새 것" : v === "junk" ? "쓰레기" : "옛 것"), size: small ? 10.5 : 12, color: P.text });
+      });
+      // 3) 모든 시점의 결과(세 모드)
+      const ty = sy + 66, labels = { journal: "데이터", ordered: "순서", writeback: "나중 쓰기" };
+      ST.text(ctx, "모든 시점을 하나씩 끊어 본 결과" + (bar ? "" : " (장벽 없음)"), x0, ty, { size: 12, bold: true });
+      ["journal", "ordered", "writeback"].forEach((md, j) => {
+        const cnt = journalOutcomes(md, bar), tot = cnt.total, y = ty + 14 + j * 26, lw = small ? 58 : 72, bw = w - 32 - lw - 70;
+        ST.text(ctx, labels[md], x0, y + 9, { size: 12, bold: md === mode(), color: md === mode() ? P.text : P.dim });
+        let x = x0 + lw;
+        [["ok", cnt.old + cnt.new], ["warn", cnt.garbage], ["bad", cnt.corrupt + cnt.inconsistent]].forEach(([c, v]) => { if (!v) return; const ww = (bw * v) / tot; ctx.fillStyle = col[c]; ctx.globalAlpha = 0.85; ctx.fillRect(x, y, ww - 2, 18); ctx.globalAlpha = 1; x += ww; });
+        ST.text(ctx, `${cnt.old + cnt.new}/${tot} 일관`, w - 16, y + 9, { align: "right", size: 11, color: P.dim, mono: true });
+      });
+      const o = OUT[r.out];
+      ST.stat("jm-o1", r.committed ? "예" : "아니요");
+      ST.stat("jm-o2", `<span style="color:var(--${o[1]})">${o[0]}</span>`);
+      const cost = journalCost(256, 3, mode());
+      ST.stat("jm-o3", ST.num(cost.total) + "<small>블록</small>");
+    }, { height: 270 });
+  }
+  // 블록 하나를 덧붙이는 트랜잭션의 쓰기 순서. bars: 그 위치(쓴 블록 수) 뒤에 장벽. barriers=false면 디스크가 순서를 바꾼 최악의 경우
+  function journalSeq(mode, barriers) {
+    if (barriers) {
+      if (mode === "journal") return { writes: ["jB", "jI", "jM", "jD", "jE", "I", "B", "D"], bars: [4, 5] };
+      if (mode === "ordered") return { writes: ["D", "jB", "jI", "jM", "jE", "I", "B"], bars: [1, 4, 5] };
+      return { writes: ["jB", "jI", "jM", "jE", "I", "B", "D"], bars: [3, 4] };
+    }
+    if (mode === "journal") return { writes: ["jB", "jE", "jI", "jM", "jD", "I", "B", "D"], bars: [] };
+    return { writes: ["jB", "jE", "jI", "jM", "I", "B", "D"], bars: [] };
+  }
+  // k블록을 쓴 뒤 전원이 꺼지고 복구한 결과. 커밋되었으면 저널의 블록을 제자리에 다시 쓴다(빠진 저널 블록은 쓰레기로 재생된다)
+  function journalCrash(mode, k, barriers) {
+    const writes = journalSeq(mode, barriers).writes, done = new Set(writes.slice(0, k));
+    const state = { I: done.has("I") ? "new" : "old", B: done.has("B") ? "new" : "old", D: done.has("D") ? "new" : "old" };
+    const committed = done.has("jB") && done.has("jE"), MAP = { jI: "I", jM: "B", jD: "D" };
+    if (committed) Object.keys(MAP).forEach((j) => { if (writes.includes(j)) state[MAP[j]] = done.has(j) ? "new" : "junk"; });
+    let out;
+    if (state.I === "junk" || state.B === "junk") out = "corrupt";
+    else if (state.I === "new" && state.B === "new") out = state.D === "new" ? "new" : "garbage";
+    else if (state.I === "old" && state.B === "old") out = "old";
+    else out = "inconsistent";
+    return { committed, state, out };
+  }
+  function journalOutcomes(mode, barriers) {
+    const n = journalSeq(mode, barriers).writes.length, cnt = { old: 0, new: 0, garbage: 0, corrupt: 0, inconsistent: 0, total: n + 1 };
+    for (let k = 0; k <= n; k++) cnt[journalCrash(mode, k, barriers).out]++;
+    return cnt;
+  }
+  // 데이터 d블록, 메타데이터 m블록을 덧붙일 때 쓰는 블록 수
+  function journalCost(d, m, mode) {
+    if (mode === "journal") { const journal = 2 + m + d, checkpoint = m + d; return { data: 0, journal, checkpoint, total: journal + checkpoint }; }
+    const journal = 2 + m, checkpoint = m; return { data: d, journal, checkpoint, total: d + journal + checkpoint };
+  }
+
+  /* 설정 파일 바꾸기 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const how = ST.seg("rp-how", draw), mode = ST.seg("rp-mode", draw), delay = $("rp-delay");
+    delay.addEventListener("change", draw);
+    const NAME = { old: "옛 내용", new: "새 내용", empty: "빈 파일", junk: "쓰레기" }, KINDS = ["old", "new", "empty", "junk"];
+    view = ST.canvas("#cv-rp", (ctx, w, h) => {
+      const P = ST.palette(), ops = replaceOps(how()), res = replaceOutcomes(how(), mode() === "ordered", delay.checked), small = w < 480;
+      const lw = small ? 112 : Math.min(330, w * 0.45), cw = (w - 24 - lw) / 4, rh = Math.min(32, (h - 40) / ops.length);
+      KINDS.forEach((k, i) => ST.text(ctx, NAME[k], 12 + lw + i * cw + cw / 2, 14, { align: "center", size: small ? 10.5 : 12, bold: true, color: k === "old" || k === "new" ? P.text : P.bad }));
+      ops.forEach((op, i) => {
+        const y = 28 + i * rh, set = res[i + 1];
+        if (i % 2 === 0) { ctx.fillStyle = P.surface; ctx.fillRect(8, y, w - 16, rh); }
+        ST.text(ctx, (i + 1) + ". " + (small ? op.short : op.label + " 뒤"), 14, y + rh / 2, { size: small ? 10 : 12, mono: true, color: op.sync ? P.accent : P.text, bold: op.sync });
+        KINDS.forEach((k, j) => {
+          const x = 12 + lw + j * cw + cw / 2;
+          if (set.includes(k)) { const bad = k === "empty" || k === "junk"; ctx.fillStyle = bad ? P.bad : P.ok; ctx.beginPath(); ctx.arc(x, y + rh / 2, Math.min(9, rh / 2 - 4), 0, 7); ctx.fill(); ST.text(ctx, bad ? "✕" : "✓", x, y + rh / 2 + 1, { align: "center", size: 11, bold: true, color: P.bg }); }
+          else { ctx.fillStyle = P.grid; ctx.beginPath(); ctx.arc(x, y + rh / 2, 3, 0, 7); ctx.fill(); }
+        });
+      });
+      const risky = res.slice(1).filter((s) => s.includes("empty") || s.includes("junk")).length;
+      ST.stat("rp-o1", `${risky}<small>/${ops.length}</small>`);
+      ST.stat("rp-o2", String(ops.filter((o) => o.sync).length));
+      ST.stat("rp-o3", res[ops.length].map((k) => NAME[k]).join(", "));
+    }, { height: 240 });
+  }
+  // 방법별 시스템 콜과 그 호출이 만드는 디스크 쓰기. kind: meta(저널에 들어가는 메타데이터) | data. alloc: 블록을 할당하는 메타데이터(지연 할당 대상)
+  function replaceOps(how) {
+    const trunc = [
+      { label: "open(\"config\", O_TRUNC)", short: "open(O_TRUNC)", w: [{ kind: "meta", set: [["ino", "i1", { size: 0, blk: null }]] }] },
+      { label: "write(새 내용)", short: "write", w: [{ kind: "data", set: [["blk", "b2", "new"]] }, { kind: "meta", alloc: "b2", set: [["ino", "i1", { size: 3, blk: "b2" }]] }] },
+    ];
+    const tmp = [
+      { label: "open(\"config.tmp\", O_CREAT)", short: "open(tmp)", w: [{ kind: "meta", set: [["dir", { config: "i1", "config.tmp": "i2" }], ["ino", "i2", { size: 0, blk: null }]] }] },
+      { label: "write(새 내용)", short: "write", w: [{ kind: "data", set: [["blk", "b2", "new"]] }, { kind: "meta", alloc: "b2", set: [["ino", "i2", { size: 3, blk: "b2" }]] }] },
+    ];
+    const sync = (label) => ({ label, short: label, sync: true, w: [] }), close = { label: "close(fd)", short: "close", w: [] };
+    const ren = { label: "rename(\"config.tmp\", \"config\")", short: "rename", w: [{ kind: "meta", set: [["dir", { config: "i2" }]] }] };
+    if (how === "trunc") return [...trunc, close];
+    if (how === "truncsync") return [...trunc, sync("fsync(fd)"), close];
+    if (how === "rename") return [...tmp, close, ren];
+    return [...tmp, sync("fsync(fd)"), close, ren, sync("fsync(dirfd)")];
+  }
+  // 호출 k개를 마친 직후(k = 0…n) 꺼졌을 때 config가 될 수 있는 상태의 목록
+  function replaceOutcomes(how, ordered, delayed) {
+    const ops = replaceOps(how), out = [];
+    for (let k = 0; k <= ops.length; k++) {
+      const issued = [], forced = new Set();
+      ops.slice(0, k).forEach((op) => { op.w.forEach((x) => issued.push(x)); if (op.sync) issued.forEach((x) => forced.add(x)); });
+      const pend = issued.filter((x) => !forced.has(x));
+      let meta = pend.filter((x) => x.kind === "meta");
+      if (delayed) meta = meta.filter((x) => !x.alloc).concat(meta.filter((x) => x.alloc));
+      const data = pend.filter((x) => x.kind === "data"), seen = new Set();
+      for (let p = 0; p <= meta.length; p++) for (let s = 0; s < 1 << data.length; s++) {
+        const inc = new Set([...meta.slice(0, p), ...data.filter((_, i) => s & (1 << i))]);
+        if (ordered && [...forced, ...meta.slice(0, p)].some((x) => x.alloc && !issued.some((d) => d.kind === "data" && d.set[0][1] === x.alloc && (forced.has(d) || inc.has(d))))) continue;
+        const st = { dir: { config: "i1" }, ino: { i1: { size: 3, blk: "b1" } }, blk: { b1: "old" } };
+        const apply = (x) => x.set.forEach(([t, a, b]) => { if (t === "dir") st.dir = a; else if (t === "ino") st.ino[a] = b; else st.blk[a] = b; });
+        issued.filter((x) => forced.has(x)).forEach(apply);
+        meta.slice(0, p).forEach(apply); data.filter((x) => inc.has(x)).forEach(apply);
+        const ino = st.ino[st.dir.config];
+        seen.add(!ino || ino.size === 0 ? "empty" : st.blk[ino.blk] || "junk");
+      }
+      out.push(["old", "new", "empty", "junk"].filter((x) => seen.has(x)));
+    }
+    return out;
+  }
+
+  /* RAID */
+  {
+    let view = null, failed = new Set();
+    const draw = () => view && view.redraw();
+    const lv = ST.seg("rd-lv", () => { fit(); draw(); }), n = ST.range("rd-n", (v) => v + "개", () => { fit(); draw(); }), sz = ST.range("rd-s", (v) => v + " TB", draw), ure = ST.seg("rd-ure", draw);
+    const minN = () => ({ 0: 2, 1: 2, 5: 3, 6: 4, 10: 4 })[lv()];
+    function fit() { if (n() < minN()) n.set(minN()); [...failed].forEach((d) => { if (d >= n()) failed.delete(d); }); }
+    $("rd-reset").onclick = () => { failed.clear(); draw(); };
+    $("rd-fail").onclick = () => { for (let d = 0; d < raidUsed(+lv(), n()); d++) if (!failed.has(d)) { failed.add(d); break; } draw(); };
+    const geo = { cw: 0, x0: 0 };
+    $("cv-rd").addEventListener("click", (e) => { const r = e.currentTarget.getBoundingClientRect(), d = Math.floor((e.clientX - r.left - geo.x0) / geo.cw); if (d >= 0 && d < raidUsed(+lv(), n())) { failed.has(d) ? failed.delete(d) : failed.add(d); draw(); } });
+    view = ST.canvas("#cv-rd", (ctx, w, h) => {
+      const P = ST.palette(), L = +lv(), N = n(), used = raidUsed(L, N), info = raidInfo(L, N, sz()), alive = raidAlive(L, N, [...failed]);
+      geo.x0 = 16; geo.cw = (w - 32) / N;
+      const rows = 5, rh = (h - 60) / rows;
+      for (let d = 0; d < N; d++) {
+        const x = geo.x0 + d * geo.cw, dead = failed.has(d), spare = d >= used;
+        ST.text(ctx, spare ? "예비" : "디스크 " + d, x + geo.cw / 2, 14, { align: "center", size: w < 480 ? 10 : 12, bold: true, color: dead ? P.bad : P.text });
+        for (let s = 0; s < rows; s++) {
+          const b = spare ? null : raidBlock(L, N, s, d), y = 28 + s * rh;
+          ST.box(ctx, x + 3, y + 3, geo.cw - 6, rh - 6, { fill: !b ? P.surface : b.kind === "data" ? P.c1 : P.c2, stroke: "transparent", text: b ? b.label : "", size: w < 480 ? 9.5 : 11.5, bold: true, mono: true, color: P.bg, r: 4 });
+        }
+        if (dead) { ctx.fillStyle = P.bg; ctx.globalAlpha = 0.6; ctx.fillRect(x + 2, 26, geo.cw - 4, rows * rh); ctx.globalAlpha = 1; ctx.strokeStyle = P.bad; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 8, 32); ctx.lineTo(x + geo.cw - 8, 22 + rows * rh); ctx.moveTo(x + geo.cw - 8, 32); ctx.lineTo(x + 8, 22 + rows * rh); ctx.stroke(); ctx.lineWidth = 1; }
+      }
+      ST.text(ctx, "디스크를 눌러 고장 내거나 고친다", w / 2, h - 14, { align: "center", size: 11.5, color: P.dim });
+      ST.stat("rd-o1", info.capacity + "<small> TB</small>");
+      ST.stat("rd-o2", info.smallWrite + "<small>번</small>");
+      ST.stat("rd-o3", !failed.size ? "정상" : alive ? "<span style=\"color:var(--warn)\">살아 있음(성능 저하)</span>" : "<span style=\"color:var(--bad)\">잃음</span>");
+      const p = rebuildOK(L, N, sz(), +ure(), [...failed]);
+      ST.stat("rd-o4", p == null ? "—" : p >= 0.9995 ? "≈ 100%" : ST.pct(p, 1));
+    }, { aspect: 0.42, minHeight: 250, maxHeight: 320 });
+  }
+  // 실제로 쓰는 디스크 수(RAID 10은 짝수만)
+  function raidUsed(level, n) { return level === 10 ? n - (n % 2) : n; }
+  function raidInfo(level, n, size) {
+    const m = raidUsed(level, n);
+    if (level === 0) return { capacity: n * size, tolerance: 0, smallWrite: 1 };
+    if (level === 1) return { capacity: size, tolerance: n - 1, smallWrite: n };
+    if (level === 5) return { capacity: (n - 1) * size, tolerance: 1, smallWrite: 4 };
+    if (level === 6) return { capacity: (n - 2) * size, tolerance: 2, smallWrite: 6 };
+    return { capacity: (m / 2) * size, tolerance: 1, smallWrite: 2 };
+  }
+  function raidAlive(level, n, failed) {
+    const f = failed.filter((d) => d < raidUsed(level, n));
+    if (level === 0) return f.length === 0;
+    if (level === 1) return f.length < n;
+    if (level === 5) return f.length <= 1;
+    if (level === 6) return f.length <= 2;
+    return !f.some((d) => d % 2 === 0 && f.includes(d + 1));
+  }
+  // 줄 s, 디스크 d의 블록. RAID 5·6은 줄마다 패리티가 왼쪽으로 한 칸씩 돈다
+  function raidBlock(level, n, s, d) {
+    if (level === 0) return { kind: "data", label: "D" + (s * n + d) };
+    if (level === 1) return { kind: d ? "copy" : "data", label: "D" + s };
+    if (level === 10) { const m = raidUsed(10, n) / 2, j = Math.floor(d / 2); return { kind: d % 2 ? "copy" : "data", label: "D" + (s * m + j) }; }
+    const p = n - 1 - (s % n), q = (p + 1) % n;
+    if (d === p) return { kind: "parity", label: "P" };
+    if (level === 6 && d === q) return { kind: "parity", label: "Q" };
+    const k = level === 5 ? n - 1 : n - 2, order = OS.range(n).filter((x) => x !== p && (level === 5 || x !== q));
+    return { kind: "data", label: "D" + (s * k + order.indexOf(d)) };
+  }
+  // 재구축 중 URE(비트당 10^−ure) 없이 끝날 확률. 고장이 없거나 데이터를 잃었으면 null
+  function rebuildOK(level, n, sizeTB, ure, failed) {
+    const f = failed.filter((d) => d < raidUsed(level, n));
+    if (!f.length || !raidAlive(level, n, f)) return null;
+    const p = Math.pow(10, -ure), bits = sizeTB * 8e12, ok = (b) => Math.exp(b * Math.log1p(-p));
+    if (level === 5) return ok((n - 1) * bits);
+    if (level === 6) return f.length === 1 ? 1 : ok((n - 2) * bits);
+    if (level === 1) return n - f.length >= 2 ? 1 : ok(bits);
+    return ok(f.length * bits);
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>파일 시스템 · OSBook</title>
+<meta name="description" content="파일 디스크립터와 열린 파일 표, inode의 직접·간접 블록과 최대 파일 크기, 연속·FAT·익스텐트 블록 할당, 디렉터리와 경로 탐색, 하드·심볼릭 링크, VFS를 직접 돌려 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="fs">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 16</div>
+    <h1>파일 시스템</h1>
+    <p class="lead">모아앨범 서버의 SSD는 운영체제에게 번호 붙은 블록 2억 4천만 개쯤의 긴 줄일 뿐이다. 그런데 프로그램은 <code>open("/srv/photos/2026/12/a.jpg")</code>라고 이름으로 부르고, 3 MiB짜리 사진을 처음부터 끝까지 이어진 바이트로 읽는다. 이름은 어디에 적혀 있고, 사진의 바이트는 어느 블록에 흩어져 있으며, 커널은 그것을 어떻게 몇 번의 읽기 만에 찾아낼까? 이 장에서는 블록의 줄 위에 파일과 디렉터리라는 나무를 세우는 자료구조를 하나씩 쌓아 올린다.</p>
+    <ul class="objectives">
+      <li>파일 디스크립터, 열린 파일 표, inode의 세 겹 구조로 <code>fork</code>·<code>dup</code>·두 번 <code>open</code>의 차이를 설명한다.</li>
+      <li>inode의 직접·간접 블록 포인터로 파일 안의 위치를 블록 번호로 바꾸고, 최대 파일 크기와 필요한 디스크 읽기 수를 계산한다.</li>
+      <li>연속 할당, FAT 연결 할당, 인덱스와 익스텐트 할당의 장단점을 단편화와 접근 비용으로 비교한다.</li>
+      <li>경로 하나를 풀 때 커널이 읽는 디렉터리와 inode를 따라가고, 캐시가 이를 얼마나 줄이는지 안다.</li>
+      <li>하드 링크와 심볼릭 링크의 차이, 지운 파일의 공간이 돌아오지 않는 이유를 링크 수와 열린 파일 수로 설명한다.</li>
+      <li>VFS가 여러 파일 시스템을 한 디렉터리 나무에 붙이는 방법을 안다.</li>
+    </ul>
+  </header>
+
+  <section id="abstraction">
+    <h2>파일과 디렉터리라는 약속</h2>
+    <p>운영체제는 저장 장치 위에 두 가지 추상화를 약속한다. 첫째, <b>파일</b>은 이름이 붙은 바이트의 배열이다. 몇 번째 바이트든 읽고 쓸 수 있고, 끝에 덧붙이면 커진다. 그 바이트가 JPEG인지 텍스트인지 운영체제는 상관하지 않는다. 둘째, <b>디렉터리</b>는 이름을 파일에 이어 주는 표다. 디렉터리 안에 디렉터리를 넣을 수 있어서 이름들이 나무를 이룬다. 입문 내용은 <a href="../../computer/chapters/storage.html">ComputerBook의 저장 장치 장</a>에서 다뤘다. 여기서는 그 약속을 지키는 구조를 본다.</p>
+    <p>유닉스 계열에서 파일의 실체는 이름이 아니라 <span class="term">inode</span><span class="en">(index node)</span>다. inode는 파일 하나에 하나씩 있는 작은 기록으로, 종류와 권한, 소유자, 크기, 시각, 링크 수, 그리고 데이터가 들어 있는 블록의 위치를 담는다. 파일 시스템 안에서 inode는 번호로 불린다. 놀랍게도 inode에는 <b>파일의 이름이 없다</b>. 이름은 디렉터리에 “이 이름은 inode 몇 번”이라는 항목으로만 적힌다. 이 한 가지 설계에서 하드 링크, 열린 파일 지우기, 이름 바꾸기의 원자성 같은 성질이 모두 나온다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>시스템 콜</th><th>하는 일</th><th>건드리는 구조</th></tr></thead>
+      <tbody>
+        <tr><td><code>open(path, flags)</code></td><td>경로를 풀어 inode를 찾고 파일 디스크립터를 돌려준다</td><td>디렉터리, inode, 열린 파일 표</td></tr>
+        <tr><td><code>read(fd, buf, n)</code> · <code>write</code></td><td>현재 오프셋에서 n바이트를 읽고 쓰며 오프셋을 옮긴다</td><td>열린 파일 표의 오프셋, 데이터 블록</td></tr>
+        <tr><td><code>lseek(fd, off, whence)</code></td><td>오프셋만 옮긴다. 디스크는 건드리지 않는다</td><td>열린 파일 표</td></tr>
+        <tr><td><code>pread(fd, buf, n, off)</code></td><td>지정한 위치에서 읽고 오프셋은 그대로 둔다</td><td>데이터 블록</td></tr>
+        <tr><td><code>stat(path)</code> · <code>fstat(fd)</code></td><td>inode의 메타데이터를 읽는다</td><td>inode</td></tr>
+        <tr><td><code>link</code> · <code>unlink</code> · <code>rename</code></td><td>디렉터리 항목을 더하고 빼고 옮긴다</td><td>디렉터리, inode의 링크 수</td></tr>
+        <tr><td><code>close(fd)</code></td><td>파일 디스크립터를 돌려준다</td><td>열린 파일 표</td></tr>
+      </tbody>
+    </table></div>
+    <pre class="codebox"><span class="c">$ ls -i a.jpg</span>
+<span class="n">1311234</span> a.jpg                              <span class="c"># 이름 → inode 번호</span>
+<span class="c">$ stat -c '%n 크기=%s 블록=%b inode=%i 링크=%h' a.jpg</span>
+a.jpg 크기=<span class="n">3145728</span> 블록=<span class="n">6144</span> inode=<span class="n">1311234</span> 링크=<span class="n">1</span>   <span class="c"># 숫자는 예시</span></pre>
+    <p><code>stat</code>의 <code>%b</code>는 할당된 블록 수를 <b>512바이트 단위</b>로 센다. 3 MiB 파일이면 3 × 1,048,576 ÷ 512 = 6,144다. 파일 시스템의 블록 크기(대개 4 KiB)와 단위가 다르니 헷갈리지 말자.</p>
+  </section>
+
+  <section id="fd">
+    <h2>파일 디스크립터: 세 겹의 표</h2>
+    <p><code>open</code>이 돌려주는 3, 4 같은 작은 정수가 <span class="term">파일 디스크립터</span><span class="en">(file descriptor, fd)</span>다. 이 숫자 뒤에는 표가 세 겹으로 놓여 있다. 프로세스마다 있는 <b>fd 표</b>는 fd 번호에서 <span class="term">열린 파일 표</span><span class="en">(open file table)</span>의 항목을 가리킨다. 열린 파일 표는 시스템 전체에 하나이고, 항목 하나는 <code>open</code> 한 번에 하나씩 생긴다. POSIX에서는 이 항목을 <b>열린 파일 설명</b><span class="en">(open file description)</span>이라고 부른다. 여기에 <b>현재 오프셋</b>과 열 때의 플래그(읽기 전용인지, <code>O_APPEND</code>인지)가 들어 있다. 그리고 항목은 파일의 inode를 가리킨다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:620px" role="img" aria-label="두 프로세스의 fd 표가 열린 파일 표의 항목을 거쳐 inode를 가리키는 세 겹 구조">
+        <g class="t" style="font-weight:700"><text x="20" y="26">프로세스별 fd 표</text><text x="330" y="26">열린 파일 표(시스템 전체)</text><text x="620" y="26">inode 표</text></g>
+        <rect x="20" y="40" width="200" height="130" rx="10" class="f-surface s-line"/><text x="32" y="60" class="t-dim">P1(부모)</text>
+        <rect x="20" y="190" width="200" height="104" rx="10" class="f-surface s-line"/><text x="32" y="210" class="t-dim">P2(fork로 만든 자식)</text>
+        <g class="t-mono"><text x="34" y="86">0 1 2  터미널</text><text x="34" y="116">3</text><text x="34" y="146">4</text><text x="34" y="236">0 1 2  터미널</text><text x="34" y="266">3</text></g>
+        <g class="f-acc-soft"><rect x="60" y="102" width="150" height="22" rx="5"/><rect x="60" y="132" width="150" height="22" rx="5"/><rect x="60" y="252" width="150" height="22" rx="5"/></g>
+        <rect x="330" y="80" width="220" height="70" rx="10" class="f-acc-soft"/>
+        <rect x="330" y="190" width="220" height="70" rx="10" class="f-acc-soft"/>
+        <g class="t"><text x="344" y="104" style="font-weight:700">항목 A</text><text x="344" y="126">오프셋 200 · 참조 2</text><text x="344" y="214" style="font-weight:700">항목 B</text><text x="344" y="236">오프셋 0 · 참조 1</text></g>
+        <rect x="620" y="120" width="160" height="96" rx="10" class="f-acc2-soft"/>
+        <g class="t"><text x="634" y="144" style="font-weight:700">inode 51</text><text x="634" y="166">log.txt의 크기·권한</text><text x="634" y="188">데이터 블록 위치</text></g>
+        <g class="s-acc"><path d="M210 113 C270 113 270 108 324 108"/><path d="M210 263 C280 263 270 130 324 126"/><path d="M210 143 C270 143 270 220 324 220"/><path d="M550 115 C590 115 590 150 614 150"/><path d="M550 225 C590 225 590 190 614 190"/></g>
+        <text x="20" y="320" class="t-dim">P1이 log.txt를 열고 100바이트 읽은 뒤 fork, 자식이 100바이트를 읽었다(항목 A). P1은 같은 파일을 한 번 더 열었다(항목 B).</text>
+      </svg></div>
+      <figcaption><b>그림 16-1.</b> 세 겹의 표. <code>fork</code>한 자식의 fd 3은 부모와 같은 열린 파일 항목을 가리키므로 오프셋을 함께 쓴다. 같은 파일을 다시 <code>open</code>하면 새 항목이 생겨 오프셋이 따로 논다. 두 항목 모두 같은 inode를 가리킨다.</figcaption>
+    </figure>
+    <p>오프셋이 열린 파일 항목에 있다는 사실이 동작을 결정한다. <code>fork</code>는 fd 표를 복사하지만 항목은 복사하지 않고 참조 수만 늘린다(<a href="process.html">3장</a>). 그래서 부모와 자식이 같은 로그 파일에 번갈아 쓰면 서로 덮어쓰지 않고 이어서 쓰인다. <code>dup(fd)</code>도 같은 항목을 가리키는 새 fd를 만든다. 셸이 <code>2&gt;&amp;1</code>을 처리하는 방법이 바로 <code>dup2(1, 2)</code>다. 표준 오류가 표준 출력과 같은 항목을 가리키게 되어, 두 출력이 한 파일에 섞여 순서대로 쌓인다. 반면 같은 파일을 두 번 <code>open</code>하면 항목이 둘이라 오프셋이 따로 움직인다. 두 fd로 각각 쓰면 서로 덮어쓸 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">P1이 1,000바이트짜리 log.txt를 열어 100바이트를 읽고 <code>fork</code>했다. 이제 자식 P2가 같은 fd로 100바이트를 읽는다. P2가 받는 것은 파일의 몇 번째 바이트일까?</p><p class="wi-hint">아래 시뮬레이터의 ‘fork 뒤에 읽기’ 장면을 한 단계씩 넘겨 확인하자.</p><div class="opts">
+      <button class="opt">0~99번째: 자식은 처음부터 읽는다</button><button class="opt" data-correct>100~199번째</button><button class="opt">아무것도 못 읽는다: fd는 상속되지 않는다</button>
+    </div><div class="quiz-exp">자식의 fd 3은 부모와 같은 열린 파일 항목을 가리키고, 오프셋은 그 항목에 있다. 부모가 읽어 100이 된 오프셋에서 이어 읽으므로 100~199번째 바이트를 받고, 오프셋은 200이 된다. 그다음 부모가 읽으면 200번째부터다.</div></div>
+
+    <div class="sim" id="sim-fd">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>fork, dup, 두 번 open: 오프셋은 누구의 것인가</h3></div>
+      <div class="sim-view"><canvas id="cv-fd"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>장면</span><div class="seg" id="fd-sc"><button data-value="fork" class="on">fork 뒤에 읽기</button><button data-value="twice">같은 파일 두 번 open</button><button data-value="dup">dup과 close</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="fd-next">다음 호출</button><button class="btn" id="fd-prev">이전</button><button class="btn" id="fd-reset">처음으로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 호출</span><span class="v" id="fd-o1" style="font-size:14px">—</span></div>
+        <div class="stat"><span class="k">열린 파일 항목 수(log.txt)</span><span class="v" id="fd-o2">—</span></div>
+      </div>
+      <div class="log" id="fd-log"></div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘fork 뒤에 읽기’에서 부모와 자식이 번갈아 읽을 때 오프셋이 하나로 이어지는 것을 보자. 자식이 <code>close</code>해도 항목은 부모가 쓰고 있어 남는다(참조 수만 준다). ② ‘같은 파일 두 번 open’에서는 fd 4가 처음부터 다시 읽는다. ③ ‘dup과 close’에서는 fd 3을 닫아도 fd 4가 같은 항목으로 계속 읽는다. log.txt는 1,000바이트이고, fd 0~2는 터미널을 가리키는 하나의 항목이라고 단순화했다. 실제 커널의 열린 파일 항목(리눅스의 <code>struct file</code>)에는 오프셋 말고도 플래그와 권한 정보가 들어 있다.</div>
+    </div>
+  </section>
+
+  <section id="inode">
+    <h2>inode: 파일 안의 위치를 블록으로</h2>
+    <p>파일의 바이트는 고정 크기의 <b>블록</b>(대개 4 KiB)에 나뉘어 저장된다. <code>read</code>가 “오프셋 3 GiB에서 4,096바이트”를 요청하면, 파일 시스템은 오프셋을 파일 안의 블록 번호(3 GiB ÷ 4 KiB = 786,432번째 블록)로 바꾸고, 그 블록이 장치의 어디에 있는지 찾아야 한다. 그 지도가 inode에 있다.</p>
+    <p>고전적인 유닉스 파일 시스템과 리눅스의 ext2·ext3는 inode에 블록 포인터 15개를 둔다. 앞의 12개는 데이터 블록을 직접 가리키는 <span class="term">직접 블록</span><span class="en">(direct block)</span>이다. 13번째는 포인터만 가득 담은 블록 하나를 가리키는 <span class="term">간접 블록</span><span class="en">(indirect block)</span> 포인터, 14번째는 간접 블록들을 가리키는 블록을 가리키는 <b>이중 간접</b>, 15번째는 <b>삼중 간접</b> 포인터다. 블록이 4 KiB이고 포인터가 4바이트라면 간접 블록 하나에 포인터가 1,024개 들어간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 320" style="min-width:620px" role="img" aria-label="inode의 직접 블록 12개와 단일·이중·삼중 간접 블록이 덮는 범위">
+        <rect x="20" y="30" width="150" height="270" rx="10" class="f-surface s-line"/>
+        <text x="95" y="54" text-anchor="middle" class="t" style="font-weight:700">inode</text>
+        <text x="32" y="78" class="t-dim">종류·권한·크기</text><text x="32" y="98" class="t-dim">시각·링크 수</text>
+        <g class="f-acc-soft"><rect x="32" y="112" width="126" height="56" rx="6"/><rect x="32" y="178" width="126" height="28" rx="6"/><rect x="32" y="214" width="126" height="28" rx="6"/><rect x="32" y="250" width="126" height="28" rx="6"/></g>
+        <g class="t-mono"><text x="40" y="134">직접 0~11</text><text x="40" y="156">(12개)</text><text x="40" y="197">단일 간접</text><text x="40" y="233">이중 간접</text><text x="40" y="269">삼중 간접</text></g>
+        <g class="f-acc2-soft"><rect x="250" y="112" width="44" height="56" rx="4"/></g>
+        <g class="f-surface s-line"><rect x="250" y="178" width="70" height="28" rx="4"/><rect x="250" y="214" width="70" height="28" rx="4"/><rect x="360" y="214" width="70" height="28" rx="4"/><rect x="250" y="250" width="70" height="28" rx="4"/><rect x="360" y="250" width="70" height="28" rx="4"/><rect x="470" y="250" width="70" height="28" rx="4"/></g>
+        <g class="t-mono" text-anchor="middle"><text x="285" y="197">포인터</text><text x="285" y="233">포인터</text><text x="395" y="233">포인터</text><text x="285" y="269">포인터</text><text x="395" y="269">포인터</text><text x="505" y="269">포인터</text><text x="272" y="144">데이터</text></g>
+        <g class="s-acc"><path d="M158 140 H244"/><path d="M158 192 H244"/><path d="M158 228 H244"/><path d="M320 228 H354"/><path d="M158 264 H244"/><path d="M320 264 H354"/><path d="M430 264 H464"/></g>
+        <g class="f-acc2-soft"><rect x="360" y="178" width="44" height="28" rx="4"/><rect x="470" y="214" width="44" height="28" rx="4"/><rect x="580" y="250" width="44" height="28" rx="4"/></g>
+        <g class="s-acc"><path d="M320 192 H354"/><path d="M430 228 H464"/><path d="M540 264 H574"/></g>
+        <g class="t" style="font-weight:700"><text x="650" y="144">48 KiB</text><text x="650" y="197">+ 4 MiB</text><text x="650" y="233">+ 4 GiB</text><text x="650" y="269">+ 4 TiB</text></g>
+        <g class="t-dim"><text x="650" y="162">12 × 4 KiB</text><text x="650" y="215">1,024 × 4 KiB</text><text x="650" y="251">1,024² × 4 KiB</text><text x="650" y="287">1,024³ × 4 KiB</text></g>
+        <text x="250" y="60" class="t-dim">블록 4 KiB, 포인터 4바이트 → 간접 블록 하나에 포인터 1,024개</text>
+      </svg></div>
+      <figcaption><b>그림 16-2.</b> inode의 블록 포인터가 덮는 범위. 작은 파일은 직접 블록만으로 끝나 inode 하나로 위치를 다 안다. 큰 파일일수록 간접 블록을 거쳐야 하지만, 포인터 15개로 테라바이트급 파일까지 표현한다.</figcaption>
+    </figure>
+    <p>이 구조로 표현할 수 있는 최대 파일 크기를 계산해 보자.</p>
+    <div class="formula">\[ (12 + 1024 + 1024^2 + 1024^3) \times 4\,\text{KiB} = 4{,}402{,}345{,}721{,}856\ \text{바이트} \approx 4\ \text{TiB} \]<div class="where">포인터 구조만 따진 값이다. 실제 ext2는 inode가 파일의 블록 수를 512바이트 단위의 32비트 값으로 세기 때문에, 4 KiB 블록에서도 최대 파일 크기가 2<sup>32</sup> × 512바이트 = 2 TiB다.</div></div>
+    <p>이 설계에는 파일 크기의 분포에 대한 판단이 담겨 있다. 대부분의 파일은 작고, 저장 공간의 대부분은 소수의 큰 파일이 차지한다. 작은 파일은 직접 블록으로 추가 읽기 없이 찾고, 큰 파일만 간접 블록의 비용을 낸다. 그 비용도 크지 않다. 모아앨범의 3 MiB 사진은 768블록이므로 직접 블록 12개와 단일 간접 블록 하나로 끝난다. 메타데이터는 데이터의 1/768, 약 0.13%다. 1 GiB 파일에는 간접 블록이 257개(1,028 KiB) 필요하다.</p>
+    <p>읽기 비용은 어떨까? 캐시가 하나도 없다면 오프셋 하나를 읽는 데 inode를 읽고, 간접 단계마다 블록을 하나씩 읽고, 마지막으로 데이터 블록을 읽는다. 실제로는 inode와 간접 블록이 캐시에 남아 있는 일이 많아서, 큰 파일을 순서대로 읽을 때 간접 블록 하나를 읽으면 그다음 1,024블록(4 MiB) 동안은 추가 읽기가 없다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">블록 4 KiB, 포인터 4바이트, 직접 블록 12개인 inode 구조다. 캐시가 비어 있을 때, 아주 큰 파일의 오프셋 3 GiB에 있는 바이트를 읽으려면 inode 말고 몇 개의 블록을 읽어야 할까?</p><p class="wi-hint">아래 시뮬레이터에서 오프셋을 3 GiB 근처로 옮겨 보자.</p><div class="opts">
+      <button class="opt">1개: 데이터 블록만</button><button class="opt">2개: 간접 블록 하나와 데이터 블록</button><button class="opt" data-correct>3개: 간접 블록 두 개와 데이터 블록</button><button class="opt">4개: 간접 블록 세 개와 데이터 블록</button>
+    </div><div class="quiz-exp">3 GiB ÷ 4 KiB = 786,432번째 블록이다. 직접 블록이 0~11번, 단일 간접이 12~1,035번을 덮고, 이중 간접이 1,036번부터 1,049,611번까지 덮는다. 786,432번은 이중 간접 영역이므로 이중 간접 블록, 그 아래 간접 블록, 데이터 블록의 세 개를 읽는다.</div></div>
+
+    <div class="sim" id="sim-inode">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>오프셋에서 데이터 블록까지 포인터 따라가기</h3></div>
+      <div class="sim-view"><canvas id="cv-in"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>파일 안의 오프셋 <output id="in-off-out"></output></span><input type="range" id="in-off" min="0" max="1000" value="752"></label>
+        <div class="ctrl"><span>블록 크기</span><div class="seg" id="in-bs"><button data-value="1024">1 KiB</button><button data-value="2048">2 KiB</button><button data-value="4096" class="on">4 KiB</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">파일 안의 블록 번호</span><span class="v" id="in-o1">—</span></div>
+        <div class="stat"><span class="k">읽을 블록(inode 제외)</span><span class="v" id="in-o2">—</span></div>
+        <div class="stat"><span class="k">여기까지인 파일의 간접 블록</span><span class="v" id="in-o3">—</span></div>
+        <div class="stat"><span class="k">최대 파일 크기</span><span class="v" id="in-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 오프셋을 0에서 조금씩 올려 보자. 48 KiB를 넘는 순간 단일 간접으로, 4 MiB 남짓에서 이중 간접으로 넘어간다. ② 블록 크기를 1 KiB로 줄이면 간접 블록에 든 포인터가 256개로 줄어 같은 오프셋에서도 더 깊이 내려가고, 최대 파일 크기가 크게 준다. ③ 상자 안의 숫자는 각 단계에서 고르는 포인터의 칸 번호다. 슬라이더는 로그 눈금이다. 포인터는 4바이트, 직접 블록은 12개로 고정했다. 최대 파일 크기는 포인터 구조만 따진 값이다.</div>
+    </div>
+  </section>
+
+  <section id="alloc">
+    <h2>블록을 어디에 둘까</h2>
+    <p>inode의 포인터는 블록이 어디에 있든 가리킬 수 있다. 그렇다면 새 블록은 어디에 두어야 할까? 이 질문이 파일 시스템의 성능을 크게 좌우한다. 빈 블록이 어디인지는 대개 <span class="term">비트맵</span><span class="en">(bitmap)</span>으로 관리한다. 블록마다 1비트를 두어 쓰는 중이면 1, 비어 있으면 0이다. 4 KiB 비트맵 블록 하나가 32,768개 블록(4 KiB 블록이면 128 MiB)을 관리한다. ext2·ext3·ext4는 장치를 블록 그룹으로 나누고, 그룹마다 블록 비트맵과 inode 비트맵을 둔다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>방법</th><th>파일의 위치를 적는 법</th><th>좋은 점</th><th>나쁜 점</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">연속 할당</span> <span class="en">(contiguous)</span></td><td>시작 블록과 길이</td><td>메타데이터가 작고 순차 읽기가 가장 빠르다</td><td>외부 단편화. 파일이 커지면 통째로 옮겨야 할 수 있다</td></tr>
+        <tr><td><span class="term">FAT</span> <span class="en">(file allocation table)</span></td><td>표의 칸마다 다음 블록 번호를 적은 연결 목록</td><td>어디든 빈 블록을 쓸 수 있다. 구조가 단순해 이동식 저장 장치에 널리 쓰인다</td><td>파일의 n번째 블록을 찾으려면 사슬을 n번 따라가야 한다</td></tr>
+        <tr><td>인덱스 할당</td><td>inode의 블록 포인터 목록(앞 절)</td><td>임의 접근이 빠르다</td><td>블록마다 포인터가 하나씩 필요해 큰 파일의 메타데이터가 커진다</td></tr>
+        <tr><td><span class="term">익스텐트</span> <span class="en">(extent)</span></td><td>(시작 블록, 길이) 쌍의 목록</td><td>연속된 구간을 항목 하나로 적는다. 큰 파일의 메타데이터가 작다</td><td>조각이 많아지면 목록이 길어진다(트리로 관리한다)</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:620px" role="img" aria-label="다섯 블록짜리 파일을 연속 할당, FAT, 익스텐트로 저장한 모습">
+        <g class="t" style="font-weight:700"><text x="20" y="30">연속 할당</text><text x="20" y="128">FAT(연결)</text><text x="20" y="236">익스텐트</text></g>
+        <g class="f-surface s-line">
+          <rect x="140" y="14" width="36" height="28" rx="4"/><rect x="180" y="14" width="36" height="28" rx="4"/><rect x="220" y="14" width="36" height="28" rx="4"/><rect x="460" y="14" width="36" height="28" rx="4"/><rect x="500" y="14" width="36" height="28" rx="4"/><rect x="540" y="14" width="36" height="28" rx="4"/><rect x="580" y="14" width="36" height="28" rx="4"/><rect x="620" y="14" width="36" height="28" rx="4"/><rect x="660" y="14" width="36" height="28" rx="4"/><rect x="700" y="14" width="36" height="28" rx="4"/><rect x="740" y="14" width="36" height="28" rx="4"/>
+        </g>
+        <g class="f-acc"><rect x="260" y="14" width="36" height="28" rx="4"/><rect x="300" y="14" width="36" height="28" rx="4"/><rect x="340" y="14" width="36" height="28" rx="4"/><rect x="380" y="14" width="36" height="28" rx="4"/><rect x="420" y="14" width="36" height="28" rx="4"/></g>
+        <text x="140" y="64" class="t-dim">디렉터리 항목: 사진.jpg → 시작 3, 길이 5</text>
+        <g class="f-surface s-line">
+          <rect x="140" y="112" width="36" height="28" rx="4"/><rect x="180" y="112" width="36" height="28" rx="4"/><rect x="260" y="112" width="36" height="28" rx="4"/><rect x="300" y="112" width="36" height="28" rx="4"/><rect x="420" y="112" width="36" height="28" rx="4"/><rect x="460" y="112" width="36" height="28" rx="4"/><rect x="500" y="112" width="36" height="28" rx="4"/><rect x="540" y="112" width="36" height="28" rx="4"/><rect x="620" y="112" width="36" height="28" rx="4"/><rect x="660" y="112" width="36" height="28" rx="4"/><rect x="740" y="112" width="36" height="28" rx="4"/>
+        </g>
+        <g class="f-acc"><rect x="220" y="112" width="36" height="28" rx="4"/><rect x="340" y="112" width="36" height="28" rx="4"/><rect x="380" y="112" width="36" height="28" rx="4"/><rect x="580" y="112" width="36" height="28" rx="4"/><rect x="700" y="112" width="36" height="28" rx="4"/></g>
+        <g class="s-acc"><path d="M238 108 C260 88 330 88 354 106"/><path d="M398 108 C450 84 560 84 596 106"/><path d="M598 108 C630 88 680 88 716 106"/></g>
+        <path d="M358 140 C360 150 380 150 394 140" class="s-acc"/>
+        <text x="140" y="166" class="t-dim">FAT 표: [2]→5 · [5]→6 · [6]→11 · [11]→14 · [14]→끝. 디렉터리에는 시작 블록 2만 적는다</text>
+        <g class="f-surface s-line">
+          <rect x="140" y="220" width="36" height="28" rx="4"/><rect x="180" y="220" width="36" height="28" rx="4"/><rect x="260" y="220" width="36" height="28" rx="4"/><rect x="300" y="220" width="36" height="28" rx="4"/><rect x="420" y="220" width="36" height="28" rx="4"/><rect x="460" y="220" width="36" height="28" rx="4"/><rect x="500" y="220" width="36" height="28" rx="4"/><rect x="540" y="220" width="36" height="28" rx="4"/><rect x="620" y="220" width="36" height="28" rx="4"/><rect x="660" y="220" width="36" height="28" rx="4"/><rect x="740" y="220" width="36" height="28" rx="4"/>
+        </g>
+        <g class="f-acc"><rect x="220" y="220" width="36" height="28" rx="4"/><rect x="340" y="220" width="36" height="28" rx="4"/><rect x="380" y="220" width="36" height="28" rx="4"/><rect x="580" y="220" width="36" height="28" rx="4"/><rect x="700" y="220" width="36" height="28" rx="4"/></g>
+        <text x="140" y="274" class="t-dim">inode: (2, 1) · (5, 2) · (11, 1) · (14, 1) — 같은 배치라도 연속 구간마다 항목 하나</text>
+        <g class="t-mono" text-anchor="middle"><text x="158" y="94">0</text><text x="238" y="94">2</text><text x="358" y="94">5</text><text x="558" y="94">10</text><text x="758" y="94">15</text></g>
+      </svg></div>
+      <figcaption><b>그림 16-3.</b> 다섯 블록짜리 파일을 저장하는 세 가지 방법. 블록 번호는 0~15. 연속 할당은 시작과 길이 두 숫자면 되지만 빈 구간이 그만큼 길어야 한다. FAT은 흩어진 블록을 사슬로 잇고, 익스텐트는 연속된 구간(5·6번)을 항목 하나로 묶는다.</figcaption>
+    </figure>
+    <p>FAT의 약점은 임의 접근이다. 클러스터가 4 KiB인 1 GiB 파일의 마지막 클러스터를 찾으려면 사슬을 262,143번 따라가야 한다. 표가 메모리에 있으면 견딜 만하지만 공짜는 아니다. 그리고 FAT32는 파일 크기를 32비트로 적어서 파일 하나가 4 GiB − 1바이트를 넘을 수 없다. 큰 동영상 파일을 USB 메모리에 못 옮기는 흔한 이유다.</p>
+    <p>ext4는 간접 블록 대신 익스텐트를 쓴다. 익스텐트 항목은 12바이트이고, inode 안의 60바이트 공간에 머리글과 함께 항목 4개가 바로 들어간다. 4 KiB 블록에서 익스텐트 하나는 연속된 블록을 최대 32,768개(128 MiB)까지 나타낸다. 연속으로 저장된 1 GiB 파일이라면 익스텐트 8개면 된다. 같은 파일을 간접 블록 방식으로 적으면 간접 블록 257개가 필요했다. 다만 이 장점은 블록이 실제로 연속되어 있을 때만 나온다. 그래서 ext4는 데이터를 바로 디스크에 배치하지 않고 페이지 캐시에 모아 두었다가, 쓰기를 내보낼 때 크기를 알고서 한꺼번에 연속된 자리를 고르는 <b>지연 할당</b><span class="en">(delayed allocation)</span>을 쓴다.</p>
+
+    <div class="sim" id="sim-blocks">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>파일을 만들고 키우고 지우면 디스크는 어떻게 될까</h3></div>
+      <div class="sim-view"><canvas id="cv-bl"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>할당 방법</span><div class="seg" id="bl-sc"><button data-value="contig" class="on">연속 할당</button><button data-value="fat">FAT(첫 빈 블록)</button><button data-value="extent">익스텐트(이어 붙이기 우선)</button></div></div>
+        <label class="ctrl"><span>요청 진행 <output id="bl-n-out"></output></span><input type="range" id="bl-n" min="0" max="40" value="40"></label>
+        <div class="btn-row"><button class="btn" id="bl-new">새 작업 묶음</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">실패한 요청</span><span class="v" id="bl-o1">—</span></div>
+        <div class="stat"><span class="k">옮겨 쓴 블록</span><span class="v" id="bl-o2">—</span></div>
+        <div class="stat"><span class="k">파일당 평균 조각 수</span><span class="v" id="bl-o3">—</span></div>
+        <div class="stat"><span class="k">사용 중인 블록</span><span class="v" id="bl-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 연속 할당에서 요청 진행을 끝까지 밀어 보자. 빈 블록이 10개 넘게 남아 있는데도 요청이 실패하고, 파일을 키울 때마다 통째로 옮기느라 블록 수십 개를 다시 쓴다. ② FAT은 실패도 이동도 없지만 파일이 여러 조각으로 흩어진다. ③ 익스텐트는 파일 끝 바로 뒤가 비어 있으면 거기에 이어 붙이고, 아니면 필요한 만큼 연속된 빈 구간을 먼저 찾아 조각을 줄인다. 디스크는 블록 64개(8 × 8), 작업은 파일 만들기·덧붙이기·지우기 40개다. 칸의 글자가 파일 이름이고, 색은 이름을 돌아가며 칠한 것이다. 조각 수는 파일의 블록이 끊기지 않고 이어진 구간의 수다.</div>
+    </div>
+    <p>연속성은 하드디스크에서 특히 중요했다(<a href="io.html">15장</a>). 탐색 한 번에 수 ms가 들기 때문이다. SSD에서는 조각 하나하나의 비용이 훨씬 작지만, 조각이 많으면 요청이 작게 쪼개지고 메타데이터가 커지는 것은 마찬가지다. 그래서 요즘 파일 시스템도 여전히 연속된 배치를 선호한다.</p>
+  </section>
+
+  <section id="dirs">
+    <h2>디렉터리와 경로 탐색</h2>
+    <p>디렉터리도 파일이다. 다만 내용이 정해진 형식의 <b>디렉터리 항목</b>들, 곧 (이름, inode 번호) 쌍의 목록이다. 모든 디렉터리에는 자기 자신을 가리키는 <code>.</code>과 부모를 가리키는 <code>..</code> 항목이 있다. 루트 디렉터리의 inode 번호는 미리 정해져 있다(ext 계열에서는 2번). 그래서 커널은 아무것도 모르는 상태에서 루트부터 출발할 수 있다.</p>
+    <p><code>/srv/photos/2026/12/a.jpg</code>를 여는 과정을 따라가 보자. 루트 inode를 읽어 루트 디렉터리의 데이터 블록 위치를 알고, 그 블록에서 <code>srv</code>를 찾아 inode 번호를 얻고, 그 inode를 읽어 <code>srv</code> 디렉터리의 데이터 블록을 읽고…를 이름 다섯 개에 대해 되풀이한다. 디렉터리 하나가 블록 하나에 들어간다고 해도, 캐시가 비어 있으면 루트 inode 1번 + 이름마다 (디렉터리 블록 1번 + inode 1번) × 5 = <b>디스크 읽기 11번</b>이다. 경로의 각 단계에서 권한도 확인한다. 디렉터리에 실행(x) 권한이 없으면 그 안으로 들어갈 수 없다(<a href="security.html">18장</a>).</p>
+    <p>매번 이렇게 읽는다면 견딜 수 없다. 그래서 커널은 이름 → inode의 결과를 <span class="term">디렉터리 항목 캐시</span><span class="en">(dentry cache)</span>에, 읽은 inode는 inode 캐시에 남긴다. 같은 경로를 두 번째 열 때는 디스크를 한 번도 읽지 않는다. 같은 디렉터리의 다른 파일을 열 때도 앞부분은 캐시에서 끝난다.</p>
+    <p>디렉터리가 아주 크면 또 다른 문제가 생긴다. 사진 10만 장을 한 디렉터리에 넣었다고 하자. 항목 하나를 평균 32바이트라고 하면 4 KiB 블록에 128개가 들어가므로 디렉터리는 782블록이 된다. 항목을 앞에서부터 차례로 찾는다면 평균 391블록을 읽어야 한다. ext3·ext4는 이름의 해시로 정렬한 트리(htree, <code>dir_index</code> 기능)를 써서 몇 블록만 읽고 찾는다. 그래도 거대한 디렉터리는 목록을 훑는 <code>ls</code>나 백업 도구를 느리게 하므로, 서비스에서는 날짜나 해시 앞자리로 하위 디렉터리를 나누는 경우가 많다.</p>
+    <p>경로에 <span class="term">심볼릭 링크</span><span class="en">(symbolic link)</span>가 끼면 커널은 링크에 적힌 경로를 남은 경로 앞에 이어 붙여 계속 푼다. 링크의 경로가 <code>/</code>로 시작하면 루트에서 다시 시작하고, 아니면 링크가 있던 디렉터리에서 이어 간다. 링크가 자기 자신을 가리키면 끝없이 돌 수 있으므로, 리눅스는 경로 하나를 푸는 동안 심볼릭 링크를 최대 40번까지만 따라가고 넘으면 <code>ELOOP</code> 오류를 낸다.</p>
+
+    <div class="sim" id="sim-path">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>경로 하나를 풀 때 커널이 읽는 것</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-pt"></canvas></div>
+        <div class="sim-controls">
+          <div class="ctrl"><span>경로 고르기</span><div class="seg" id="pt-pre"><button data-value="/srv/photos/2026/12/a.jpg" class="on">사진</button><button data-value="/home/moa/photos/latest/b.jpg">링크 두 번</button><button data-value="/srv/photos/../../etc/hosts">..</button><button data-value="/tmp/loop">순환 링크</button><button data-value="/etc/hosts/x">파일 속으로</button></div></div>
+          <label class="ctrl"><span>경로(직접 입력)</span><input type="text" id="pt-path" value="/srv/photos/2026/12/a.jpg" spellcheck="false"></label>
+          <label class="check"><input type="checkbox" id="pt-cache" checked> 캐시 사용(dentry·inode 캐시)</label>
+          <div class="btn-row"><button class="btn primary" id="pt-go">열기</button><button class="btn" id="pt-flush">캐시 비우기</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">디스크 읽기</span><span class="v" id="pt-o1">—</span></div>
+        <div class="stat"><span class="k">캐시 적중</span><span class="v" id="pt-o2">—</span></div>
+        <div class="stat"><span class="k">따라간 심볼릭 링크</span><span class="v" id="pt-o3">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="pt-o4">—</span></div>
+      </div>
+      <div class="log" id="pt-log"></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 처음 ‘사진’을 열면 디스크 읽기가 11번이다. ‘열기’를 한 번 더 누르면 0번이 된다. ② ‘링크 두 번’은 <code>/home/moa/photos</code>가 <code>/srv/photos</code>를, <code>latest</code>가 <code>2026/12</code>를 가리킨다. 루트로 돌아가 다시 푸는 과정이 기록에 보인다. ③ ‘순환 링크’는 40번 따라간 뒤 <code>ELOOP</code>로 끝난다. ④ 캐시를 끄면 같은 경로를 열 때마다 처음부터 다시 읽는다. 왼쪽 나무의 괄호 안 숫자가 inode 번호이고, 이번에 거쳐 간 항목이 칠해진다. 디렉터리마다 데이터 블록이 하나, 심볼릭 링크의 경로는 inode 안에 들어 있다고 단순화했다(ext4는 60바이트보다 짧은 링크 경로를 inode 안에 둔다). 권한 확인과 마운트 지점은 생략했다.</div>
+    </div>
+  </section>
+
+  <section id="links">
+    <h2>하드 링크와 심볼릭 링크</h2>
+    <p>inode에 이름이 없다는 사실로 돌아가자. 디렉터리 항목이 이름을 inode에 잇는 것뿐이라면, 같은 inode를 가리키는 항목을 둘 둘 수도 있다. 이것이 <span class="term">하드 링크</span><span class="en">(hard link)</span>다. <code>ln a.txt b.txt</code>는 b.txt라는 항목을 만들어 a.txt와 같은 inode를 가리키게 한다. 둘 중 어느 쪽이 ‘원본’인 것이 아니라, 같은 파일의 이름이 둘이 된다. inode는 자기를 가리키는 이름의 수, 곧 <span class="term">링크 수</span><span class="en">(link count)</span>를 센다(<code>ls -l</code>의 둘째 열).</p>
+    <p>그래서 <code>rm</code>은 파일을 지우는 명령이 아니다. 실제로 하는 일은 <code>unlink</code>, 즉 디렉터리 항목 하나를 지우고 링크 수를 1 줄이는 것이다. 파일의 블록이 해제되는 것은 <b>링크 수가 0이 되고, 그 파일을 열어 둔 프로세스도 없을 때</b>뿐이다. 열린 파일 항목도 inode를 붙잡고 있기 때문이다. 이 규칙 덕분에 프로그램은 임시 파일을 만들어 연 뒤 곧바로 <code>unlink</code>해 둘 수 있다. 이름은 사라지지만 파일은 프로세스가 닫거나 끝날 때까지 쓸 수 있고, 프로세스가 죽으면 자동으로 정리된다.</p>
+    <p>하드 링크에는 제약이 있다. inode 번호는 파일 시스템 안에서만 의미가 있으므로 다른 파일 시스템의 파일에는 하드 링크를 걸 수 없다. 그리고 디렉터리 나무에 순환이 생기지 않도록 디렉터리에는 하드 링크를 걸 수 없다(리눅스에서는 루트도 안 된다). 이 제약이 없는 것이 심볼릭 링크다. 심볼릭 링크는 <b>다른 경로를 담은 작은 파일</b>이고, 자기 inode를 따로 가진다. 그래서 다른 파일 시스템이나 디렉터리도 가리킬 수 있다. 대신 가리키는 대상이 사라지면 링크는 허공을 가리키는 끊어진 링크가 되고, 같은 이름으로 새 파일이 생기면 그 새 파일을 가리킨다. 링크는 이름을 기억할 뿐 inode를 기억하지 않기 때문이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">디스크가 가득 차서 800 MiB짜리 로그 파일 app.log를 <code>rm</code>으로 지웠다. 그런데 <code>df</code>로 보니 사용량이 그대로이고, <code>du</code>로 디렉터리를 세어 보면 800 MiB가 줄었다. 가장 그럴듯한 이유는?</p><p class="wi-hint">아래 시뮬레이터의 ‘열린 파일 지우기’ 장면으로 확인하자.</p><div class="opts">
+      <button class="opt">df는 통계를 하루에 한 번만 갱신한다</button><button class="opt" data-correct>로그를 쓰던 프로세스가 아직 그 파일을 열어 두고 있다</button><button class="opt">rm이 파일을 휴지통으로 옮겼다</button>
+    </div><div class="quiz-exp">rm은 디렉터리 항목만 지워 링크 수를 0으로 만든다. 프로세스가 파일을 열어 두고 있으면 inode와 블록은 해제되지 않는다. du는 이름을 따라 세므로 줄어들고, df는 실제로 할당된 블록을 세므로 그대로다. <code>lsof +L1</code>로 지워졌지만 열려 있는 파일을 찾을 수 있다. 프로세스를 재시작해 파일을 닫게 하거나, 지우는 대신 <code>: &gt; app.log</code>처럼 크기를 0으로 줄였어야 했다.</div></div>
+
+    <div class="sim" id="sim-links">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이름, inode, 링크 수, 열린 파일</h3></div>
+      <div class="sim-view"><canvas id="cv-ln"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>장면</span><div class="seg" id="ln-sc"><button data-value="hard" class="on">하드 링크</button><button data-value="sym">심볼릭 링크</button><button data-value="open">열린 파일 지우기</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ln-next">다음 명령</button><button class="btn" id="ln-reset">처음으로</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 명령</span><span class="v" id="ln-o1" style="font-size:14px">—</span></div>
+        <div class="stat"><span class="k">df: 할당된 공간</span><span class="v" id="ln-o2">—</span></div>
+        <div class="stat"><span class="k">du: 이름으로 센 공간</span><span class="v" id="ln-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘하드 링크’에서 a.txt를 지워도 b.txt로 같은 내용을 읽는다. 마지막 이름까지 지워야 블록이 해제된다. ② ‘심볼릭 링크’에서 a.txt를 지우면 s.txt는 끊어지고, 같은 이름으로 새 파일을 만들면 s.txt가 새 내용을 보여 준다(inode 번호가 바뀐 것에 주목). ③ ‘열린 파일 지우기’에서 rm 뒤에 df와 du가 갈라졌다가, 프로세스가 파일을 닫는 순간 다시 맞는다. 공간은 MiB로 세고, 심볼릭 링크 자체의 크기는 0으로 셌다.</div>
+    </div>
+    <p>이름과 inode의 분리는 <code>rename</code>도 강하게 만든다. 같은 파일 시스템 안에서 <code>rename(tmp, real)</code>은 디렉터리 항목을 바꿔 끼우는 일이므로, 다른 프로세스는 옛 파일이나 새 파일 중 하나만 보고 중간 상태를 보지 않는다. 설정 파일을 안전하게 바꿀 때 새 내용을 임시 파일에 쓰고 <code>rename</code>하는 이유다. 전원이 꺼져도 안전하려면 무엇이 더 필요한지는 <a href="crash.html">17장</a>에서 본다.</p>
+  </section>
+
+  <section id="vfs">
+    <h2>VFS: 여러 파일 시스템을 한 나무에</h2>
+    <p>모아앨범 서버에는 파일 시스템이 하나만 있지 않다. 루트는 ext4, 사진 저장소는 XFS, <code>/tmp</code>는 메모리 위의 tmpfs, <code>/proc</code>은 디스크에 아무것도 없는 가상 파일 시스템이다. 그런데 프로그램은 모두 같은 <code>open</code>·<code>read</code>로 쓴다. 이것을 가능하게 하는 계층이 <span class="term">가상 파일 시스템</span><span class="en">(virtual file system, VFS)</span>이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="시스템 콜 아래의 VFS가 공통 객체로 ext4, XFS, tmpfs, procfs, FUSE를 같은 방식으로 부르는 구조">
+        <rect x="40" y="16" width="720" height="40" rx="8" class="f-surface s-line"/>
+        <text x="400" y="41" text-anchor="middle" class="t" style="font-weight:700">open · read · write · stat · rename  (모든 프로그램이 같은 시스템 콜)</text>
+        <rect x="40" y="76" width="720" height="72" rx="10" class="f-acc-soft"/>
+        <text x="60" y="100" class="t" style="font-weight:700">VFS</text>
+        <g class="t-dim"><text x="120" y="100">슈퍼블록(마운트된 파일 시스템) · inode(파일) · dentry(이름) · file(열린 파일)</text><text x="120" y="124">각 객체에 ‘이 연산은 이 함수로’라는 함수 표를 단다 · 경로 탐색 · dentry·inode·페이지 캐시</text></g>
+        <g class="f-elev s-line"><rect x="40" y="172" width="128" height="52" rx="8"/><rect x="188" y="172" width="128" height="52" rx="8"/><rect x="336" y="172" width="128" height="52" rx="8"/><rect x="484" y="172" width="128" height="52" rx="8"/><rect x="632" y="172" width="128" height="52" rx="8"/></g>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="104" y="195">ext4</text><text x="252" y="195">XFS</text><text x="400" y="195">tmpfs</text><text x="548" y="195">procfs</text><text x="696" y="195">FUSE</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="104" y="214">/</text><text x="252" y="214">/srv/photos</text><text x="400" y="214">/tmp</text><text x="548" y="214">/proc</text><text x="696" y="214">사용자 프로그램</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="178" y="256">블록 장치(SSD)</text><text x="400" y="256">메모리</text><text x="548" y="256">커널 자료구조</text><text x="696" y="256">사용자 공간 데몬</text></g>
+        <g class="s-line"><path d="M104 148 V168 M252 148 V168 M400 148 V168 M548 148 V168 M696 148 V168"/><path d="M104 224 V240 H252 V224"/></g>
+      </svg></div>
+      <figcaption><b>그림 16-4.</b> VFS는 파일 시스템마다 다른 구현을 공통 객체와 함수 표 뒤에 숨긴다. 디렉터리 나무의 어느 지점에 어떤 파일 시스템이 붙어 있는지(마운트)도 VFS가 관리한다. procfs는 디스크가 아니라 커널의 자료구조를 파일처럼 보여 준다.</figcaption>
+    </figure>
+    <p>VFS의 핵심은 객체지향과 닮은 설계다. 리눅스 VFS에는 네 가지 주요 객체가 있다. 마운트된 파일 시스템 하나를 나타내는 <b>슈퍼블록</b>, 파일 하나를 나타내는 <b>inode</b>, 경로의 이름 하나를 나타내는 <b>dentry</b>, 열린 파일 하나를 나타내는 <b>file</b>이다. 각 객체에는 “읽기는 이 함수, 디렉터리에서 찾기는 이 함수”라는 함수 표가 달려 있고, 파일 시스템은 자기 함수로 표를 채운다. 경로 탐색, 권한 확인, 캐시처럼 모든 파일 시스템에 공통인 일은 VFS가 한 번만 구현한다.</p>
+    <p><span class="term">마운트</span><span class="en">(mount)</span>는 한 파일 시스템의 루트를 다른 파일 시스템의 디렉터리 위에 붙이는 일이다. <code>mount /dev/nvme1n1 /srv/photos</code> 뒤에는 경로 탐색이 <code>/srv/photos</code>에 닿는 순간 다른 파일 시스템의 루트로 넘어간다. 그래서 하드 링크가 마운트 경계를 넘지 못한다. 경계를 넘으면 inode 번호의 의미가 바뀐다. 사용자 공간 프로그램이 파일 시스템을 구현하게 해 주는 FUSE<span class="en">(filesystem in userspace)</span>도 VFS 위의 한 구현으로, 요청을 사용자 공간 데몬에 넘긴다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>파일 시스템</th><th>파일의 블록을 적는 법</th><th>최대 파일 크기(4 KiB 블록)</th><th>흔한 쓰임</th></tr></thead>
+      <tbody>
+        <tr><td>FAT32</td><td>FAT 연결 목록</td><td>4 GiB − 1바이트</td><td>USB 메모리, 메모리 카드, EFI 시스템 파티션</td></tr>
+        <tr><td>ext2·ext3</td><td>직접·간접 블록</td><td>2 TiB</td><td>옛 리눅스 시스템</td></tr>
+        <tr><td>ext4</td><td>익스텐트 트리</td><td>16 TiB</td><td>리눅스의 범용 파일 시스템</td></tr>
+        <tr><td>XFS</td><td>익스텐트(B+ 트리)</td><td>8 EiB 가까이</td><td>큰 파일, 대용량 저장소</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="steps-box">
+      <li><b>파일이 왜 느리게 열리는지 볼 때:</b> 경로가 깊거나 디렉터리가 거대한지, 캐시가 차가운 상태인지(재부팅 직후) 먼저 본다.</li>
+      <li><b>공간이 맞지 않을 때:</b> <code>df</code>와 <code>du</code>가 다르면 지워졌지만 열린 파일(<code>lsof +L1</code>)이나, 마운트 아래에 가려진 파일을 의심한다.</li>
+      <li><b>inode가 모자랄 때:</b> 작은 파일이 아주 많으면 공간이 남아도 inode가 먼저 바닥날 수 있다. <code>df -i</code>로 확인한다.</li>
+      <li><b>파일을 안전하게 바꿀 때:</b> 같은 파일 시스템 안에서 임시 파일에 쓰고 <code>rename</code>한다. 영속성은 <a href="crash.html">17장</a>의 <code>fsync</code>까지 챙긴다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>파일의 실체는 inode이고, 이름은 디렉터리 항목에만 있다. inode에는 메타데이터와 데이터 블록의 위치가 들어 있다.</li>
+    <li>fd 표 → 열린 파일 표 → inode의 세 겹 구조에서 오프셋은 열린 파일 항목에 있다. fork와 dup은 항목을 함께 쓰고, open을 두 번 하면 항목이 따로 생긴다.</li>
+    <li>직접·간접 블록 구조는 작은 파일을 싸게, 큰 파일을 가능하게 한다. 4 KiB 블록과 4바이트 포인터에서 포인터 구조의 한계는 약 4 TiB다.</li>
+    <li>연속 할당은 빠르지만 외부 단편화가 생기고, FAT은 유연하지만 임의 접근이 느리다. 익스텐트는 연속 구간을 항목 하나로 적어 큰 파일의 메타데이터를 줄인다.</li>
+    <li>경로 탐색은 이름마다 디렉터리와 inode를 읽는다. dentry·inode 캐시가 이 비용을 대부분 없앤다. 심볼릭 링크는 경로를 이어 붙여 다시 풀며, 리눅스는 40번에서 멈춘다.</li>
+    <li>rm은 unlink다. 블록은 링크 수가 0이고 연 프로세스도 없을 때 해제된다. 하드 링크는 inode를, 심볼릭 링크는 경로를 가리킨다.</li>
+    <li>VFS는 공통 객체(슈퍼블록·inode·dentry·file)와 함수 표로 여러 파일 시스템을 한 나무에 붙인다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>셸에서 <code>cmd &gt; out.txt 2&gt;&amp;1</code>을 실행하면 표준 출력과 표준 오류가 한 파일에 덮어쓰지 않고 순서대로 쌓인다. 그 이유는?</p><div class="opts">
+      <button class="opt">셸이 out.txt를 두 번 open해서</button><button class="opt">표준 오류는 버퍼링되지 않아서</button><button class="opt" data-correct>fd 2가 dup2로 fd 1과 같은 열린 파일 항목을 가리켜 오프셋을 함께 써서</button><button class="opt">커널이 쓰기를 하나씩 잠가서</button>
+    </div><div class="quiz-exp">2&gt;&amp;1은 dup2(1, 2)로 처리된다. 두 fd가 같은 열린 파일 항목을 가리키므로 오프셋이 하나이고, 한쪽이 쓴 만큼 다른 쪽의 다음 쓰기 위치도 뒤로 간다. 두 번 open했다면 오프셋이 따로 놀아 서로 덮어썼을 것이다.</div></div>
+    <div class="quiz-q"><p>블록 1 KiB, 포인터 4바이트, 직접 블록 12개인 inode 구조에서 단일 간접 블록이 덮는 범위는?</p><div class="opts">
+      <button class="opt" data-correct>12 KiB 다음부터 256 KiB만큼</button><button class="opt">48 KiB 다음부터 4 MiB만큼</button><button class="opt">12 KiB 다음부터 1 MiB만큼</button><button class="opt">0부터 256 KiB까지</button>
+    </div><div class="quiz-exp">1 KiB 블록에는 포인터가 1,024 ÷ 4 = 256개 들어간다. 직접 블록 12개가 처음 12 KiB를 덮고, 단일 간접 블록이 그다음 256블록, 즉 256 KiB를 덮는다. 48 KiB와 4 MiB는 4 KiB 블록일 때의 값이다.</div></div>
+    <div class="quiz-q"><p>FAT32로 포맷한 USB 메모리에 빈 공간이 20 GB 있는데 6 GB짜리 동영상 파일을 복사할 수 없다. 이유는?</p><div class="opts">
+      <button class="opt">빈 공간이 여러 조각으로 흩어져서</button><button class="opt">FAT 사슬이 너무 길어져서</button><button class="opt">USB는 연속 할당만 지원해서</button><button class="opt" data-correct>FAT32는 파일 크기를 32비트로 적어 4 GiB − 1바이트가 한계라서</button>
+    </div><div class="quiz-exp">FAT32의 파일 크기 필드는 32비트여서 파일 하나가 4 GiB − 1바이트를 넘을 수 없다. FAT은 흩어진 블록도 사슬로 이어 쓸 수 있으므로 단편화 때문은 아니다. exFAT이나 NTFS, ext4처럼 한계가 큰 파일 시스템으로 포맷해야 한다.</div></div>
+    <div class="quiz-q"><p>재부팅 직후 처음 실행한 프로그램이 깊은 경로의 파일을 여는 데 유난히 오래 걸리고, 두 번째부터는 빠르다. 가장 알맞은 설명은?</p><div class="opts">
+      <button class="opt">처음에는 파일 시스템을 검사해서</button><button class="opt" data-correct>처음에는 경로의 디렉터리와 inode를 디스크에서 읽고, 그 뒤로는 dentry·inode 캐시에서 찾아서</button><button class="opt">처음 열 때 파일 전체를 메모리에 올려서</button><button class="opt">파일 디스크립터 번호가 처음에는 커서</button>
+    </div><div class="quiz-exp">캐시가 비어 있으면 경로의 이름마다 디렉터리 블록과 inode를 읽어야 한다. 한 번 읽은 결과는 dentry 캐시와 inode 캐시에 남으므로 두 번째부터는 디스크 읽기 없이 끝난다. open은 파일 내용 전체를 읽지 않는다.</div></div>
+    <div class="quiz-q"><p><code>ln photo.jpg backup.jpg</code>로 하드 링크를 만든 뒤 <code>photo.jpg</code>를 편집기로 열어 내용을 고쳐 저장했다. 편집기는 제자리에 덮어쓴다. backup.jpg는 어떻게 될까?</p><div class="opts">
+      <button class="opt">옛 내용 그대로 남는다</button><button class="opt">끊어진 링크가 된다</button><button class="opt" data-correct>같은 inode이므로 고친 내용이 보인다</button><button class="opt">링크 수가 1로 줄어든다</button>
+    </div><div class="quiz-exp">하드 링크는 같은 inode에 이름이 둘 붙은 것이라 백업이 아니다. 제자리에 덮어쓰면 두 이름 모두 고친 내용을 보인다. 다만 새 파일에 쓰고 rename하는 편집기라면 photo.jpg가 새 inode를 가리키게 되어 backup.jpg에 옛 내용이 남는다. 링크 수는 편집으로 바뀌지 않는다.</div></div>
+    <div class="quiz-q"><p>작은 캐시 파일을 수백만 개 만드는 서비스에서 <code>df -h</code>로는 공간이 40% 남았는데 새 파일을 만들 때 “No space left on device”가 난다. 먼저 확인할 것은?</p><div class="opts">
+      <button class="opt">디스크 스케줄러 설정</button><button class="opt">파일 디스크립터 한도</button><button class="opt">심볼릭 링크의 순환</button><button class="opt" data-correct><code>df -i</code>로 본 inode 사용량</button>
+    </div><div class="quiz-exp">ext4처럼 만들 때 inode 수를 정하는 파일 시스템은 작은 파일이 아주 많으면 블록이 남아도 inode가 먼저 바닥난다. 이때도 같은 ENOSPC 오류가 난다. 파일 디스크립터 한도를 넘으면 EMFILE이라는 다른 오류가 난다.</div></div>
+    <div class="quiz-q"><p>심볼릭 링크 <code>/home/moa/photos</code> → <code>/srv/photos</code>가 있다. 관리자가 사진 디렉터리를 <code>/data/photos</code>로 옮기고 링크는 그대로 두었다. 무슨 일이 생길까?</p><div class="opts">
+      <button class="opt" data-correct>링크가 옛 경로를 가리켜 끊어진다</button><button class="opt">링크가 자동으로 새 위치를 따라간다</button><button class="opt">링크도 함께 /data로 옮겨진다</button><button class="opt">사진 디렉터리의 링크 수가 0이 되어 지워진다</button>
+    </div><div class="quiz-exp">심볼릭 링크는 경로 문자열을 담을 뿐 대상의 inode를 기억하지 않는다. 대상이 옮겨 가면 링크를 풀 때 /srv/photos가 없어 ENOENT가 난다. 심볼릭 링크는 대상의 링크 수에 영향을 주지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+  /* 파일 디스크립터 */
+  {
+    const SIZES = { "/srv/log.txt": 1000 }, LOG = "/srv/log.txt";
+    const SC = {
+      fork: [["open", "P1", LOG], ["read", "P1", 3, 100], ["fork", "P1", "P2"], ["read", "P2", 3, 100], ["read", "P1", 3, 100], ["close", "P2", 3], ["read", "P1", 3, 100]],
+      twice: [["open", "P1", LOG], ["open", "P1", LOG], ["read", "P1", 3, 100], ["read", "P1", 4, 100], ["read", "P1", 3, 100], ["close", "P1", 3], ["read", "P1", 4, 100]],
+      dup: [["open", "P1", LOG], ["dup", "P1", 3], ["read", "P1", 3, 100], ["read", "P1", 4, 100], ["close", "P1", 3], ["read", "P1", 4, 100]],
+    };
+    let steps = [], k = 0, view = null;
+    const draw = () => view && view.redraw();
+    const load = () => { steps = fdRun(SC[sc()], SIZES); k = 0; draw(); };
+    const sc = ST.seg("fd-sc", load);
+    view = ST.canvas("#cv-fd", (ctx, w, h) => {
+      if (!steps.length) return;
+      const P = ST.palette(), st = k ? steps[k - 1] : { procs: { P1: ["tty", "tty", "tty"] }, files: { tty: { id: "tty", path: "/dev/pts/0", offset: 0, refs: 3 } }, msg: "아직 호출 전", pid: null, fd: null };
+      const narrow = w < 480, fs = narrow ? 10.5 : 12.5, cw = (w - 20) / 3, cx = [10, 10 + cw, 10 + 2 * cw], bw = cw - (narrow ? 12 : 30);
+      ST.text(ctx, "fd 표(프로세스별)", cx[0], 14, { size: fs, bold: true }); ST.text(ctx, "열린 파일 표", cx[1], 14, { size: fs, bold: true }); ST.text(ctx, "inode", cx[2], 14, { size: fs, bold: true });
+      const fileIds = Object.keys(st.files), fy = {}, fh = 50;
+      fileIds.forEach((id, i) => { fy[id] = 34 + i * (fh + 14); });
+      const iy = { tty: 34, log: 34 + fh + 14 };
+      // inode
+      [["tty", narrow ? "터미널" : "터미널(/dev/pts/0)", ""], ["log", "inode 51", narrow ? "1,000바이트" : "log.txt · 1,000바이트"]].forEach(([key, a, b]) => {
+        if (key === "log" && !fileIds.some((id) => st.files[id].path === LOG)) return;
+        ST.box(ctx, cx[2], iy[key], bw, fh, { fill: P.surface }); ST.text(ctx, a, cx[2] + 8, iy[key] + 18, { size: fs, bold: true }); if (b) ST.text(ctx, b, cx[2] + 8, iy[key] + 36, { size: fs - 1, color: P.dim });
+      });
+      fileIds.forEach((id) => {
+        const f = st.files[id], y = fy[id], hot = st.pid && st.procs[st.pid] && st.procs[st.pid][st.fd] === id;
+        ST.box(ctx, cx[1], y, bw, fh, { fill: hot ? ST.color("accent-soft") : P.surface, stroke: hot ? P.accent : P.border, lw: hot ? 2 : 1 });
+        const nm = id === "tty" ? (narrow ? "터미널" : "터미널 항목") : "항목 " + id.slice(1);
+        ST.text(ctx, narrow ? nm + " · 참조 " + f.refs : nm, cx[1] + 8, y + 18, { size: fs, bold: true });
+        const sub = narrow ? (id === "tty" ? "" : "오프셋 " + f.offset) : (id === "tty" ? "" : "오프셋 " + f.offset + " · ") + "참조 " + f.refs;
+        if (sub) ST.text(ctx, sub, cx[1] + 8, y + 36, { size: fs - 1, color: P.dim, mono: true });
+        const ty = f.path === LOG ? iy.log : iy.tty; ST.arrow(ctx, cx[1] + bw, y + fh / 2, cx[2] - 2, ty + fh / 2, { color: P.dim, head: 6 });
+      });
+      let y = 34;
+      Object.keys(st.procs).forEach((pid) => {
+        const t = st.procs[pid], rows = Math.max(4, t.length), bh = 22 + rows * 20;
+        ST.box(ctx, cx[0], y, bw, bh, { fill: P.surface }); ST.text(ctx, pid === "P1" ? "P1" + (st.procs.P2 ? "(부모)" : "") : "P2(자식)", cx[0] + 8, y + 12, { size: fs, bold: true });
+        for (let fd = 0; fd < rows; fd++) {
+          const ry = y + 22 + fd * 20 + 10, id = t[fd], hot = st.pid === pid && st.fd === fd;
+          ST.text(ctx, "fd " + fd, cx[0] + 8, ry, { size: fs - 1, mono: true, color: hot ? P.accent : P.text, bold: hot });
+          if (id != null) { ST.text(ctx, id === "tty" ? "터미널" : "항목 " + id.slice(1), cx[0] + (narrow ? 44 : 54), ry, { size: fs - 1, color: P.dim }); if (id !== "tty") ST.arrow(ctx, cx[0] + bw, ry, cx[1] - 2, fy[id] + fh / 2, { color: hot ? P.accent : P.c1, lw: hot ? 2.2 : 1.4, head: 6 }); }
+          else ST.text(ctx, "—", cx[0] + (narrow ? 44 : 54), ry, { size: fs - 1, color: P.faint });
+        }
+        y += bh + 14;
+      });
+      ST.stat("fd-o1", esc(st.msg)); ST.stat("fd-o2", String(fileIds.filter((id) => st.files[id].path === LOG).length));
+      $("fd-log").innerHTML = steps.slice(0, k).map((s, i) => `<div class="${i === k - 1 ? "new" : ""}">${i + 1}. ${esc(s.msg)}</div>`).join("") || "<div>‘다음 호출’을 눌러 시작한다.</div>";
+    }, { aspect: 0.5, minHeight: 330, maxHeight: 380 });
+    $("fd-next").onclick = () => { if (k < steps.length) k++; draw(); };
+    $("fd-prev").onclick = () => { if (k > 0) k--; draw(); };
+    $("fd-reset").onclick = () => { k = 0; draw(); };
+    load(); k = steps.length; draw();
+  }
+  function fdRun(ops, sizes) {
+    const procs = { P1: ["tty", "tty", "tty"] }, files = { tty: { id: "tty", path: "/dev/pts/0", offset: 0, refs: 3 } }, steps = [];
+    let nid = 0;
+    const low = (t) => { let i = 0; while (t[i] != null) i++; return i; };
+    for (const op of ops) {
+      const [kind, pid] = op, t = procs[pid]; let msg = "", fd = null;
+      if (kind === "open") { const id = "f" + ++nid; files[id] = { id, path: op[2], offset: 0, refs: 1 }; fd = low(t); t[fd] = id; msg = `${pid}: open("${op[2]}") → ${fd}`; }
+      else if (kind === "read") { const f = files[t[op[2]]], size = sizes[f.path] || 0, a = f.offset, b = Math.min(size, a + op[3]); f.offset = b; fd = op[2]; msg = b > a ? `${pid}: read(${fd}, ${op[3]}) → ${b - a}바이트 (${a}~${b - 1}번째 바이트)` : `${pid}: read(${fd}, ${op[3]}) → 0 (파일 끝)`; }
+      else if (kind === "lseek") { files[t[op[2]]].offset = op[3]; fd = op[2]; msg = `${pid}: lseek(${fd}, ${op[3]}, SEEK_SET)`; }
+      else if (kind === "dup") { fd = low(t); t[fd] = t[op[2]]; files[t[fd]].refs++; msg = `${pid}: dup(${op[2]}) → ${fd}`; }
+      else if (kind === "fork") { const child = op[2]; procs[child] = t.slice(); t.forEach((id) => { if (id != null) files[id].refs++; }); msg = `${pid}: fork() → ${child} 생성`; }
+      else if (kind === "close") { fd = op[2]; const id = t[fd]; t[fd] = null; if (--files[id].refs === 0) delete files[id]; msg = `${pid}: close(${fd})`; }
+      steps.push({ msg, pid, fd, procs: JSON.parse(JSON.stringify(procs)), files: JSON.parse(JSON.stringify(files)) });
+    }
+    return steps;
+  }
+
+  /* inode 포인터 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const offOf = (v) => Math.max(0, Math.round(Math.pow(2, (v / 1000) * 42)) - 1);
+    const off = ST.range("in-off", (v) => OS.bytes(offOf(v), 2), draw), bs = ST.seg("in-bs", draw);
+    view = ST.canvas("#cv-in", (ctx, w, h) => {
+      const P = ST.palette(), B = +bs(), o = offOf(off()), m = inodeMap(o, B, 4, 12), mx = inodeMax(B, 4, 12), narrow = w < 480, fs = narrow ? 10.5 : 12.5;
+      const NAMES = ["직접", "단일 간접", "이중 간접", "삼중 간접"];
+      // inode 상자: 칸 15개
+      const x0 = 10, iw = narrow ? 92 : 130, cellH = (h - 50) / 15;
+      ST.text(ctx, "inode", x0, 12, { size: fs, bold: true });
+      for (let i = 0; i < 15; i++) {
+        const y = 24 + i * cellH, active = m && ((m.level === 0 && i === m.idx[0]) || (m.level > 0 && i === 11 + m.level));
+        ctx.fillStyle = active ? P.accent : P.surface; ctx.fillRect(x0, y + 1, iw, cellH - 2);
+        ST.text(ctx, i < 12 ? "직접 " + i : NAMES[i - 11], x0 + 6, y + cellH / 2, { size: fs - 1.5, color: active ? P.onAccent : P.dim, mono: i < 12 });
+      }
+      if (!m) { ST.text(ctx, "이 오프셋은 이 구조로 표현할 수 있는 최대 크기를 넘는다", x0 + iw + 16, h / 2, { size: fs, color: P.bad }); }
+      else {
+        const levels = m.level, n = B / 4, gx = x0 + iw + (narrow ? 14 : 30), slotW = Math.max(narrow ? 46 : 70, (w - gx - (narrow ? 60 : 110)) / Math.max(1, levels)), by = h / 2 - 26;
+        let px = x0 + iw, py = 24 + (m.level === 0 ? m.idx[0] : 11 + m.level) * cellH + cellH / 2;
+        for (let l = 0; l < levels; l++) {
+          const bx = gx + l * slotW, bwid = slotW - (narrow ? 12 : 26);
+          ST.arrow(ctx, px, py, bx - 2, by + 26, { color: P.accent, lw: 2, head: 7 });
+          ST.box(ctx, bx, by, bwid, 52, { fill: P.surface, stroke: P.accent });
+          ST.text(ctx, "간접 " + (l + 1), bx + bwid / 2, by - 10, { align: "center", size: fs - 1, color: P.dim });
+          ST.text(ctx, "[" + m.idx[l] + "]", bx + bwid / 2, by + 18, { align: "center", size: fs + 1, bold: true, mono: true });
+          ST.text(ctx, "/ " + ST.num(n), bx + bwid / 2, by + 38, { align: "center", size: fs - 2, color: P.dim, mono: true });
+          px = bx + bwid; py = by + 26;
+        }
+        const dx = levels ? gx + levels * slotW : gx, dw = narrow ? 50 : 84;
+        ST.arrow(ctx, px, py, dx - 2, by + 26, { color: P.accent, lw: 2, head: 7 });
+        ctx.fillStyle = P.c1; ST.rrect(ctx, dx, by, dw, 52, 8); ctx.fill();
+        ST.text(ctx, "데이터", dx + dw / 2, by + 18, { align: "center", size: fs, bold: true, color: P.onAccent });
+        ST.text(ctx, "+" + (o % B), dx + dw / 2, by + 38, { align: "center", size: fs - 2, color: P.onAccent, mono: true });
+        ST.text(ctx, "파일 블록 " + ST.num(m.block) + " = " + NAMES[m.level] + " 영역", gx, h - 14, { size: fs, color: P.dim });
+      }
+      ST.stat("in-o1", m ? ST.num(m.block) : "—");
+      ST.stat("in-o2", m ? m.reads + "<small>개</small>" : "범위 밖");
+      ST.stat("in-o3", ST.num(metaBlocks(Math.min(o + 1, mx), B, 4, 12)) + "<small>개</small>");
+      ST.stat("in-o4", OS.bytes(mx, 2));
+    }, { aspect: 0.42, minHeight: 300, maxHeight: 360 });
+  }
+  function inodeMap(off, bs, ptr, nd) {
+    const n = bs / ptr, b = Math.floor(off / bs);
+    if (b < nd) return { block: b, level: 0, idx: [b], reads: 1 };
+    let r = b - nd, span = n;
+    for (let lv = 1; lv <= 3; lv++) {
+      if (r < span) { const idx = []; let x = r; for (let i = lv - 1; i >= 0; i--) { const p = Math.pow(n, i); idx.push(Math.floor(x / p)); x %= p; } return { block: b, level: lv, idx, reads: lv + 1 }; }
+      r -= span; span *= n;
+    }
+    return null;
+  }
+  function inodeMax(bs, ptr, nd) { const n = bs / ptr; return (nd + n + n * n + n * n * n) * bs; }
+  function metaBlocks(size, bs, ptr, nd) {
+    const n = bs / ptr; let d = Math.ceil(size / bs) - nd, m = 0;
+    if (d <= 0) return 0;
+    m += 1; d -= n; if (d <= 0) return m;
+    m += 1 + Math.ceil(Math.min(d, n * n) / n); d -= n * n; if (d <= 0) return m;
+    return m + 1 + Math.ceil(d / (n * n)) + Math.ceil(d / n);
+  }
+
+  /* 블록 할당 */
+  {
+    const N = 64, VERB = { new: "만들기", add: "덧붙이기", del: "지우기" };
+    let seed = 1, ops = blockOps(1, 40), view = null;
+    const draw = () => view && view.redraw();
+    const sc = ST.seg("bl-sc", draw), cnt = ST.range("bl-n", (v) => v + " / 40", draw);
+    view = ST.canvas("#cv-bl", (ctx, w, h) => {
+      const P = ST.palette(), n = cnt(), r = blockAlloc(ops.slice(0, n), sc(), N), cols = 8, gap = 4, top = 30, cs = Math.min((w - 20 - gap * 7) / cols, (h - top - 40 - gap * 7) / 8), gx = (w - (cs * 8 + gap * 7)) / 2;
+      const COL = [P.c1, P.c2, P.c3, P.c4, P.c5];
+      const op = n ? ops[n - 1] : null;
+      ST.text(ctx, op ? `${n}번째 요청: ${op[1]} ${VERB[op[0]]}${op[0] === "del" ? "" : " " + op[2] + "블록"}` : "아직 요청 없음", w / 2, 14, { align: "center", size: 12.5, bold: true });
+      for (let b = 0; b < N; b++) {
+        const x = gx + (b % cols) * (cs + gap), y = top + Math.floor(b / cols) * (cs + gap), f = r.disk[b];
+        if (f == null) { ctx.fillStyle = P.surface; ST.rrect(ctx, x, y, cs, cs, 5); ctx.fill(); ST.text(ctx, String(b), x + cs / 2, y + cs / 2, { align: "center", size: 9.5, color: P.faint, mono: true }); continue; }
+        const hot = op && op[1] === f && op[0] !== "del";
+        ctx.fillStyle = COL[(f.charCodeAt(0) - 65) % 5]; ST.rrect(ctx, x, y, cs, cs, 5); ctx.fill();
+        if (hot) { ctx.strokeStyle = P.text; ctx.lineWidth = 2.5; ST.rrect(ctx, x + 1, y + 1, cs - 2, cs - 2, 5); ctx.stroke(); ctx.lineWidth = 1; }
+        ST.text(ctx, f, x + cs / 2, y + cs / 2, { align: "center", size: Math.min(15, cs * 0.42), bold: true, color: P.onAccent });
+      }
+      ST.text(ctx, "블록 번호는 왼쪽 위부터 0~63", w / 2, h - 12, { align: "center", size: 11.5, color: P.dim });
+      ST.stat("bl-o1", r.fails + "<small>개</small>"); ST.stat("bl-o2", r.moved + "<small>블록</small>"); ST.stat("bl-o3", ST.num(r.avgRuns, 2)); ST.stat("bl-o4", r.used + "<small>/ 64</small>");
+    }, { aspect: 0.62, minHeight: 330, maxHeight: 440 });
+    $("bl-new").onclick = () => { seed++; ops = blockOps(seed, 40); draw(); };
+  }
+  function blockOps(seed, count) {
+    const r = OS.rng(seed), ops = [], live = []; let id = 0;
+    for (let i = 0; i < count; i++) {
+      const u = r();
+      if (live.length < 3 || (u < 0.3 && live.length < 9)) { const f = String.fromCharCode(65 + (id++ % 26)); ops.push(["new", f, 2 + r.int(5)]); live.push(f); }
+      else if (u < 0.82) ops.push(["add", live[r.int(live.length)], 1 + r.int(3)]);
+      else ops.push(["del", live.splice(r.int(live.length), 1)[0]]);
+    }
+    return ops;
+  }
+  function blockAlloc(ops, scheme, N) {
+    const disk = new Array(N).fill(null), files = {}; let fails = 0, moved = 0;
+    const freeRun = (k, avoid) => { for (let s = 0; s + k <= N; s++) { let ok = true; for (let j = s; j < s + k; j++) if (disk[j] != null && disk[j] !== avoid) { ok = false; break; } if (ok) return s; } return -1; };
+    const frees = () => disk.reduce((a, v, i) => (v == null ? a.concat(i) : a), []);
+    for (const [kind, f, need] of ops) {
+      if (kind === "del") { (files[f] || []).forEach((b) => (disk[b] = null)); delete files[f]; continue; }
+      const cur = files[f] || [];
+      if (scheme === "contig") {
+        if (!cur.length) { const s = freeRun(need); if (s < 0) { fails++; continue; } files[f] = []; for (let j = s; j < s + need; j++) { disk[j] = f; files[f].push(j); } continue; }
+        const end = cur[cur.length - 1] + 1; let ok = end + need <= N; for (let j = end; ok && j < end + need; j++) if (disk[j] != null) ok = false;
+        if (ok) { for (let j = end; j < end + need; j++) { disk[j] = f; cur.push(j); } continue; }
+        const s = freeRun(cur.length + need, f); if (s < 0) { fails++; continue; }
+        cur.forEach((b) => (disk[b] = null)); moved += cur.length; files[f] = [];
+        for (let j = s; j < s + cur.length + need; j++) { disk[j] = f; files[f].push(j); }
+        continue;
+      }
+      const fr = frees(); if (fr.length < need) { fails++; continue; }
+      const pick = [];
+      if (scheme === "extent") {
+        let j = cur.length ? cur[cur.length - 1] + 1 : -1;
+        while (j >= 0 && j < N && disk[j] == null && pick.length < need) pick.push(j++);
+        pick.forEach((b) => (disk[b] = f));
+        if (pick.length < need) { const s = freeRun(need - pick.length); if (s >= 0) for (let q = s; pick.length < need; q++) pick.push(q); }
+      }
+      for (const b of fr) { if (pick.length >= need) break; if (!pick.includes(b)) pick.push(b); }
+      files[f] = cur.concat(pick); pick.forEach((b) => (disk[b] = f));
+    }
+    const runs = (bl) => bl.reduce((a, b, i) => a + (i === 0 || b !== bl[i - 1] + 1 ? 1 : 0), 0);
+    const names = Object.keys(files), totalRuns = names.reduce((a, f) => a + runs(files[f]), 0);
+    return { disk, files, fails, moved, runs: totalRuns, avgRuns: names.length ? totalRuns / names.length : 0, used: disk.filter((v) => v != null).length };
+  }
+
+  /* 경로 탐색 */
+  {
+    const tree = fsTree(), cache = new Set();
+    const ROWS = [[0, "/", 2], [1, "srv", 11], [2, "photos", 21], [3, "2026", 31], [4, "12", 41], [5, "a.jpg", 51], [5, "b.jpg", 52], [3, "latest → 2026/12", 32], [1, "etc", 12], [2, "hosts", 61], [1, "home", 13], [2, "moa", 71], [3, "photos → /srv/photos", 72], [1, "tmp", 14], [2, "loop → loop", 81]];
+    let last = null, view = null;
+    const draw = () => view && view.redraw();
+    const pre = ST.seg("pt-pre", (v) => { $("pt-path").value = v; go(); });
+    const go = () => { if (!$("pt-cache").checked) cache.clear(); last = resolve(tree, $("pt-path").value.trim() || "/", cache, 40); draw(); };
+    view = ST.canvas("#cv-pt", (ctx, w, h) => {
+      const P = ST.palette(), rh = (h - 20) / ROWS.length, touched = {};
+      if (last) last.steps.forEach((s) => { if (s.key) { const ino = +s.key.slice(1); touched[ino] = touched[ino] || { disk: 0, hit: 0 }; touched[ino][s.hit ? "hit" : "disk"]++; } });
+      ROWS.forEach(([d, name, ino], i) => {
+        const y = 10 + i * rh, x = 12 + d * (w < 480 ? 14 : 20), t = touched[ino];
+        if (t) { ctx.fillStyle = ST.color("accent-soft"); ctx.fillRect(4, y + 1, w - 8, rh - 2); }
+        ST.text(ctx, name + " (" + ino + ")", x, y + rh / 2, { size: w < 480 ? 11 : 12.5, mono: true, color: t ? P.text : P.dim, bold: !!t });
+        if (t) ST.text(ctx, (t.disk ? "디스크 " + t.disk : "") + (t.disk && t.hit ? " · " : "") + (t.hit ? "캐시 " + t.hit : ""), w - 10, y + rh / 2, { align: "right", size: 11, color: t.disk ? P.accent : P.c2, bold: true });
+      });
+    }, { height: 360 });
+    const show = () => {
+      if (!last) return;
+      const disk = last.steps.filter((s) => s.key && !s.hit).length, hit = last.steps.filter((s) => s.key && s.hit).length;
+      ST.stat("pt-o1", disk + "<small>번</small>"); ST.stat("pt-o2", hit + "<small>번</small>"); ST.stat("pt-o3", last.links + "<small>번</small>");
+      ST.stat("pt-o4", last.ok ? "inode " + last.ino : last.err);
+      const lines = last.steps.map((s) => `<div class="${s.key && !s.hit ? "new" : ""}">${s.link ? "↪ " : s.key ? (s.hit ? "캐시 · " : "디스크 · ") : ""}${esc(s.what)}</div>`);
+      if (lines.length > 60) lines.splice(30, lines.length - 50, `<div>… (${lines.length - 50}줄 생략) …</div>`);
+      $("pt-log").innerHTML = lines.join("") + (last.ok ? "" : `<div class="new">→ 오류 ${last.err}</div>`);
+    };
+    const oldDraw = draw;
+    $("pt-go").onclick = () => { go(); show(); };
+    $("pt-flush").onclick = () => { cache.clear(); last = null; oldDraw(); ["pt-o1", "pt-o2", "pt-o3", "pt-o4"].forEach((id) => ST.stat(id, "—")); $("pt-log").innerHTML = "<div>캐시를 비웠다. ‘열기’를 눌러 보자.</div>"; };
+    $("pt-cache").onchange = () => cache.clear();
+    $("pt-path").addEventListener("keydown", (e) => { if (e.key === "Enter") { go(); show(); } });
+    $("pt-pre").addEventListener("click", () => show());
+    go(); show();
+  }
+  function fsTree() {
+    return {
+      2: { type: "d", ents: { srv: 11, etc: 12, home: 13, tmp: 14 } },
+      11: { type: "d", ents: { photos: 21 } }, 12: { type: "d", ents: { hosts: 61 } }, 13: { type: "d", ents: { moa: 71 } }, 14: { type: "d", ents: { loop: 81 } },
+      21: { type: "d", ents: { "2026": 31, latest: 32 } }, 31: { type: "d", ents: { "12": 41 } }, 32: { type: "l", target: "2026/12" },
+      41: { type: "d", ents: { "a.jpg": 51, "b.jpg": 52 } }, 51: { type: "f" }, 52: { type: "f" }, 61: { type: "f" },
+      71: { type: "d", ents: { photos: 72 } }, 72: { type: "l", target: "/srv/photos" }, 81: { type: "l", target: "loop" },
+    };
+  }
+  function resolve(tree, path, cache, maxLinks) {
+    const steps = [], read = (what, key) => { const hit = cache.has(key); if (!hit) cache.add(key); steps.push({ what, key, hit }); };
+    let parts = path.split("/").filter(Boolean), stack = [2], links = 0;
+    read("루트 inode(2번) 읽기", "i2");
+    while (parts.length) {
+      const name = parts.shift(), dir = stack[stack.length - 1];
+      if (name === ".") continue;
+      if (name === "..") { if (stack.length > 1) stack.pop(); continue; }
+      if (tree[dir].type !== "d") return { ok: false, err: "ENOTDIR", steps, links };
+      read(`디렉터리 ${dir}번의 데이터 블록에서 "${name}" 찾기`, "d" + dir);
+      const ino = tree[dir].ents[name];
+      if (ino == null) return { ok: false, err: "ENOENT", steps, links };
+      read(`inode ${ino}번 읽기`, "i" + ino);
+      if (tree[ino].type === "l") {
+        if (++links > maxLinks) return { ok: false, err: "ELOOP", steps, links: links - 1 };
+        const t = tree[ino].target;
+        steps.push({ what: `심볼릭 링크: "${t}"로 바꿔 계속`, key: null, hit: true, link: true });
+        parts = t.split("/").filter(Boolean).concat(parts);
+        if (t[0] === "/") stack = [2];
+        continue;
+      }
+      stack.push(ino);
+    }
+    return { ok: true, ino: stack[stack.length - 1], steps, links };
+  }
+
+  /* 링크 */
+  {
+    const SC = {
+      hard: [["create", "a.txt", 1, "안녕"], ["ln", "a.txt", "b.txt"], ["rm", "a.txt"], ["cat", "b.txt"], ["rm", "b.txt"]],
+      sym: [["create", "a.txt", 1, "안녕"], ["sym", "a.txt", "s.txt"], ["cat", "s.txt"], ["rm", "a.txt"], ["cat", "s.txt"], ["create", "a.txt", 1, "새 내용"], ["cat", "s.txt"]],
+      open: [["create", "app.log", 800, "로그…"], ["open", "app.log", "h"], ["rm", "app.log"], ["close", "h"]],
+    };
+    let steps = [], k = 0, view = null;
+    const draw = () => view && view.redraw();
+    const load = () => { steps = linkRun(SC[sc()]); k = 1; draw(); };
+    const sc = ST.seg("ln-sc", load);
+    view = ST.canvas("#cv-ln", (ctx, w, h) => {
+      if (!steps.length) return;
+      const P = ST.palette(), st = steps[k - 1], narrow = w < 480, fs = narrow ? 10.5 : 12.5, lx = 10, lw = narrow ? 110 : 190, rx = w / 2 + (narrow ? 0 : 20), rw = w - rx - 10;
+      ST.text(ctx, "디렉터리 항목(이름)", lx, 14, { size: fs, bold: true }); ST.text(ctx, "inode", rx, 14, { size: fs, bold: true });
+      const inos = Object.keys(st.inodes), iy = {};
+      inos.forEach((ino, i) => {
+        const n = st.inodes[ino], y = 34 + i * 74; iy[ino] = y;
+        ctx.globalAlpha = n.freed ? 0.4 : 1;
+        ST.box(ctx, rx, y, rw, 62, { fill: n.sym != null ? P.surface : ST.color("accent-2-soft"), stroke: n.freed ? P.faint : P.border });
+        ST.text(ctx, "inode " + ino + (n.freed ? " · 해제됨" : ""), rx + 8, y + 16, { size: fs, bold: true });
+        ST.text(ctx, n.sym != null ? `심볼릭 링크: "${n.sym}"` : `링크 ${n.links} · 열림 ${n.open} · ${n.mib} MiB`, rx + 8, y + 36, { size: fs - 1, color: P.dim, mono: true });
+        if (n.sym == null && !narrow) ST.text(ctx, `내용 "${n.data}"`, rx + 8, y + 53, { size: fs - 1.5, color: P.dim });
+        ctx.globalAlpha = 1;
+      });
+      Object.keys(st.dir).forEach((name, i) => {
+        const e = st.dir[name], y = 34 + i * 44;
+        ST.box(ctx, lx, y, lw, 32, { fill: P.surface });
+        ST.text(ctx, name + (e.sym != null ? " ⇢" : ""), lx + 8, y + 16, { size: fs, bold: true, mono: true });
+        ST.arrow(ctx, lx + lw, y + 16, rx - 2, iy[e.ino] + 31, { color: P.c1, lw: 1.6, head: 6 });
+      });
+      if (st.inodes && Object.values(st.inodes).some((n) => n.open > 0)) ST.text(ctx, "프로세스가 파일을 열어 두고 있다", lx, h - 14, { size: fs, color: P.accent, bold: true });
+      ST.stat("ln-o1", esc(st.msg)); ST.stat("ln-o2", st.df + "<small>MiB</small>"); ST.stat("ln-o3", st.du + "<small>MiB</small>");
+      $("ln-next").disabled = k >= steps.length;
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 340 });
+    $("ln-next").onclick = () => { if (k < steps.length) k++; draw(); };
+    $("ln-reset").onclick = () => { k = 1; draw(); };
+    load();
+  }
+  function linkRun(ops) {
+    const dir = {}, inodes = {}, handles = {}, steps = [];
+    let nino = 100;
+    const look = (name, depth) => { const e = dir[name]; if (!e) return null; if (e.sym != null) return depth > 8 ? null : look(e.sym, depth + 1); return e.ino; };
+    for (const op of ops) {
+      const [k, a, b] = op; let msg = "", out = null;
+      if (k === "create") { const ino = nino++; inodes[ino] = { links: 1, open: 0, mib: b, data: op[3] || "" }; dir[a] = { ino }; msg = `${a} 만들기 → inode ${ino}`; }
+      else if (k === "ln") { const ino = dir[a].ino; dir[b] = { ino }; inodes[ino].links++; msg = `ln ${a} ${b}: 같은 inode ${ino}에 이름 하나 더`; }
+      else if (k === "sym") { const ino = nino++; inodes[ino] = { links: 1, open: 0, mib: 0, sym: a }; dir[b] = { ino, sym: a }; msg = `ln -s ${a} ${b}: 경로 "${a}"를 담은 새 inode ${ino}`; }
+      else if (k === "rm") { const e = dir[a]; delete dir[a]; const n = inodes[e.ino]; n.links--; msg = `rm ${a}: inode ${e.ino}의 링크 수 ${n.links + 1} → ${n.links}`; if (n.links === 0 && n.open === 0) { n.freed = true; msg += ", 블록 해제"; } else if (n.links === 0) msg += ", 열려 있어 아직 해제하지 않음"; }
+      else if (k === "open") { const ino = look(a, 0); if (ino == null) { out = "ENOENT"; msg = `open ${a} → 실패(ENOENT)`; } else { inodes[ino].open++; handles[b] = ino; msg = `프로세스가 ${a}를 연다(inode ${ino})`; } }
+      else if (k === "close") { const ino = handles[a]; delete handles[a]; const n = inodes[ino]; n.open--; msg = `프로세스가 파일을 닫는다(inode ${ino})`; if (n.links === 0 && n.open === 0) { n.freed = true; msg += " → 마지막 참조가 사라져 블록 해제"; } }
+      else if (k === "cat") { const ino = look(a, 0); out = ino == null ? "ENOENT" : inodes[ino].data; msg = ino == null ? `cat ${a} → 없는 파일(ENOENT)` : `cat ${a} → "${out}"`; }
+      const live = Object.values(inodes).filter((n) => !n.freed && n.sym == null);
+      const seen = new Set(Object.values(dir).filter((e) => e.sym == null).map((e) => e.ino));
+      steps.push({ msg, out, dir: JSON.parse(JSON.stringify(dir)), inodes: JSON.parse(JSON.stringify(inodes)), df: live.reduce((s, n) => s + n.mib, 0), du: [...seen].reduce((s, i) => s + inodes[i].mib, 0) });
+    }
+    return steps;
+  }
+})();
+</script>
+</body>
+</html>

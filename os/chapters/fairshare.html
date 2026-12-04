@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>현실의 스케줄러 · OSBook</title>
+<meta name="description" content="작업 길이를 모르는 운영체제가 쓰는 다단계 피드백 큐, 추첨·보폭 스케줄링, 리눅스 CFS와 EEVDF, 멀티코어 부하 균형, RM·EDF 실시간 스케줄링을 시뮬레이터로 돌려 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="fairshare">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 06</div>
+    <h1>현실의 스케줄러</h1>
+    <p class="lead"><a href="scheduling.html">5장</a>의 SRTF는 평균 반환 시간을 가장 작게 만든다. 그런데 모아앨범 서버의 커널은 다음 요청이 CPU를 3 ms 쓸지 300 ms 쓸지 모른다. 썸네일 작업을 돌리는 사람은 “이 작업은 덜 중요하니 웹 요청에 양보하라”고 말하고 싶고, 음성 통화 프로세스는 10 ms마다 반드시 한 번씩 CPU를 받아야 한다. 게다가 코어는 하나가 아니라 여덟 개다. 이 장에서는 실제 운영체제가 미래를 모르는 채 이 요구들을 함께 맞추는 방법을 본다.</p>
+    <ul class="objectives">
+      <li>다단계 피드백 큐의 규칙이 작업의 과거 행동으로 짧은 작업을 가려내는 원리와, 기아·꼼수를 막는 두 규칙을 설명한다.</li>
+      <li>추첨 스케줄링과 보폭 스케줄링으로 CPU를 정해진 몫대로 나누고 둘의 차이를 안다.</li>
+      <li>리눅스 CFS의 가상 실행 시간과 nice 가중치로 각 태스크가 받을 CPU 몫을 계산한다.</li>
+      <li>EEVDF가 CFS에 무엇을 더했는지 말한다.</li>
+      <li>멀티코어에서 코어별 큐, 부하 균형, 캐시 친화성 사이의 줄다리기를 이해한다.</li>
+      <li>주기 작업 집합의 이용률로 RM과 EDF의 스케줄 가능성을 판정한다.</li>
+    </ul>
+  </header>
+
+  <section id="mlfq">
+    <h2>작업 길이를 모를 때: 다단계 피드백 큐</h2>
+    <p>미래의 버스트 길이를 모른다면 과거를 보면 된다. 방금 CPU를 잠깐 쓰고 스스로 비켜 준 작업은 다음에도 짧게 쓸 가능성이 크고, 받은 시간을 다 써 버린 작업은 다음에도 길게 쓸 가능성이 크다. <span class="term">다단계 피드백 큐</span><span class="en">(multi-level feedback queue, MLFQ)</span>는 이 생각을 규칙으로 만든다. 1962년 페르난도 코르바토<span class="en">(Fernando Corbató)</span> 등이 MIT의 시분할 시스템 CTSS에서 처음 썼고, 이후 많은 운영체제의 스케줄러가 이 구조를 따랐다.</p>
+    <p>MLFQ는 우선순위가 다른 큐 여러 개를 둔다. 아래 규칙에서 큐 0이 가장 높은 우선순위다.</p>
+    <ol class="steps-box">
+      <li><b>규칙 1.</b> 우선순위가 높은 큐에 작업이 있으면 그 작업을 먼저 실행한다(낮은 큐의 작업은 선점된다).</li>
+      <li><b>규칙 2.</b> 같은 큐 안의 작업들은 라운드 로빈으로 돌린다.</li>
+      <li><b>규칙 3.</b> 새로 도착한 작업은 가장 높은 큐에 넣는다.</li>
+      <li><b>규칙 4.</b> 한 단계에서 정해진 시간(할당량)을 다 쓰면 한 단계 아래 큐로 내린다.</li>
+    </ol>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="세 단계 큐로 된 다단계 피드백 큐에서 작업이 아래로 내려가고 주기적으로 맨 위로 끌어올려지는 그림">
+        <defs><marker id="ml-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker></defs>
+        <g class="t" style="font-weight:700"><text x="20" y="62">큐 0</text><text x="20" y="142">큐 1</text><text x="20" y="222">큐 2</text></g>
+        <g class="t-dim"><text x="20" y="82">할당량 4 ms</text><text x="20" y="162">할당량 8 ms</text><text x="20" y="242">할당량 16 ms</text></g>
+        <g class="f-surface s-line"><rect x="140" y="40" width="380" height="48" rx="8"/><rect x="140" y="120" width="380" height="48" rx="8"/><rect x="140" y="200" width="380" height="48" rx="8"/></g>
+        <rect x="156" y="50" width="56" height="28" rx="6" style="fill:var(--c2)"/><text x="184" y="69" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">I1</text>
+        <rect x="220" y="50" width="56" height="28" rx="6" style="fill:var(--c2)"/><text x="248" y="69" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">I2</text>
+        <rect x="156" y="130" width="56" height="28" rx="6" style="fill:var(--c3)"/><text x="184" y="149" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">G</text>
+        <rect x="156" y="210" width="56" height="28" rx="6" style="fill:var(--c1)"/><text x="184" y="229" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">A</text>
+        <path d="M600 20 H560 V52 H526" class="s-acc" marker-end="url(#ml-a)"/><text x="606" y="25" class="t-acc">새 작업(규칙 3)</text>
+        <path d="M480 92 V116" class="s-acc" marker-end="url(#ml-a)"/><path d="M480 172 V196" class="s-acc" marker-end="url(#ml-a)"/>
+        <text x="492" y="110" class="t-dim">할당량을 다 쓰면 내려감(규칙 4)</text>
+        <path d="M530 224 H620 V64 H560" class="s-acc2" stroke-dasharray="6 5" marker-end="url(#ml-a)"/><text x="630" y="140" class="t" style="font-weight:700">주기마다</text><text x="630" y="160" class="t" style="font-weight:700">모두 맨 위로</text><text x="630" y="180" class="t-dim">(규칙 5)</text>
+      </svg></div>
+      <figcaption><b>그림 6-1.</b> 세 단계 MLFQ. 대화형 작업(I1, I2)은 CPU를 조금 쓰고 비켜 주므로 위쪽 큐에 머물고, CPU를 계속 쓰는 작업 A는 맨 아래로 내려간다. 아래 큐일수록 우선순위는 낮지만 한 번에 받는 시간은 길다. 규칙 5는 다음 절에서 다룬다.</figcaption>
+    </figure>
+    <p>새 작업은 일단 짧은 작업이라고 가정하고 맨 위에서 시작한다. 정말 짧다면 높은 우선순위에서 금방 끝나고, 길다면 할당량을 다 쓸 때마다 한 단계씩 내려가 결국 맨 아래에서 긴 슬라이스로 돈다. MLFQ는 작업의 길이를 묻지 않고도 <b>SJF를 흉내 낸다</b>. 아래 큐에 긴 슬라이스를 주는 이유도 있다. 어차피 CPU를 오래 쓸 작업이라면 자주 바꿔 봐야 문맥 교환 비용만 늘기 때문이다.</p>
+  </section>
+
+  <section id="mlfqfix">
+    <h2>굶주림과 꼼수: 규칙 두 개 더</h2>
+    <p>규칙 1~4만으로는 두 가지 문제가 생긴다. 첫째, 대화형 작업이 많으면 위쪽 큐가 늘 차 있어서 맨 아래의 작업은 영영 CPU를 받지 못한다(<a href="scheduling.html">5장</a>의 기아). 둘째, 규칙 4를 “슬라이스를 다 쓰기 <b>전에</b> CPU를 내놓으면 같은 큐에 남는다”로 구현하면 꼼수가 통한다. 할당량이 끝나기 직전에 의미 없는 I/O를 잠깐 하는 프로그램은 영원히 맨 위에 머물며 CPU를 독차지한다.</p>
+    <p>해법은 규칙 두 개다.</p>
+    <ul>
+      <li><b>규칙 4(고친 것).</b> 한 단계에서 쓴 시간을 <b>I/O로 비켜 준 횟수와 상관없이 누적</b>하고, 누적 시간이 할당량에 이르면 내린다. 꼼수 작업도 결국 내려간다.</li>
+      <li><b>규칙 5.</b> 일정한 주기 S마다 모든 작업을 맨 위 큐로 올린다. 이를 <span class="term">우선순위 끌어올리기</span><span class="en">(priority boost)</span>라고 한다. 아래에서 굶던 작업도 주기마다 한 번은 실행되고, CPU 위주였다가 대화형으로 바뀐 작업도 다시 위로 올라갈 기회를 얻는다.</li>
+    </ul>
+    <p>고친 규칙 4에도 대가가 있다. 대화형 작업도 1 ms씩 쓴 시간이 쌓이므로 결국 아래로 내려간다. 그래서 규칙 5와 함께 써야 한다. S를 얼마로 할지는 정답이 없는 값이다. 너무 길면 굶는 작업이 생기고, 너무 짧으면 CPU 위주 작업이 위쪽 큐에 자주 올라와 대화형 작업을 방해한다. 이런 조정 값이 많다는 것이 MLFQ의 약점이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">CPU를 계속 원하는 작업 A, 1 ms 실행 뒤 4 ms 동안 I/O를 하는 대화형 작업 하나, 할당량이 끝나기 1 ms 전에 비켜 주는 꼼수 작업 G가 있다. 비켜 주면 할당량이 초기화되는 옛 규칙 4에서, 600 ms 동안 G는 CPU를 얼마나 가져갈까? (G는 시각 100 ms에 도착한다.)</p><p class="wi-hint">아래 시뮬레이터의 처음 설정이 바로 이 상황이다.</p><div class="opts">
+      <button class="opt">약 20%(대화형 작업과 비슷)</button><button class="opt">약 33%(셋이 똑같이)</button><button class="opt" data-correct>약 50%(셋 중 가장 많이)</button>
+    </div><div class="quiz-exp">G는 4 ms 할당량 중 3 ms를 쓰고 1 ms 비켜 주기를 되풀이하며 늘 큐 0에 머문다. 큐 0이 비는 짧은 틈에만 A가 돈다. 600 ms 전체에서 G가 50%, A가 30%, 대화형 작업이 요구한 만큼인 20%를 받는다. 늦게 도착한 G가 맨 아래의 A보다 CPU를 더 많이 가져간다.</div></div>
+
+    <div class="sim" id="sim-mlfq">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>MLFQ의 다섯 규칙을 켜고 끄기</h3></div>
+      <div class="sim-view"><canvas id="cv-ml"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A: CPU 위주</span><span><i style="background:var(--c2)"></i>대화형 작업(1 ms 실행, 4 ms I/O)</span><span><i style="background:var(--c3)"></i>G: 꼼수 작업</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>대화형 작업 수 <output id="ml-n-out"></output></span><input type="range" id="ml-n" min="1" max="6" value="1"></label>
+        <div class="ctrl"><span>규칙 4: 할당량 계산</span><div class="seg" id="ml-acc"><button data-value="reset" class="on">비켜 주면 초기화(옛 규칙)</button><button data-value="strict">누적(고친 규칙)</button></div></div>
+        <label class="check"><input type="checkbox" id="ml-g" checked> 꼼수 작업 G(시각 100 ms에 도착)</label>
+        <label class="check"><input type="checkbox" id="ml-b"> 규칙 5: 100 ms마다 끌어올리기</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">A가 받은 CPU</span><span class="v" id="ml-o1">—</span></div>
+        <div class="stat"><span class="k">G가 받은 CPU</span><span class="v" id="ml-o2">—</span></div>
+        <div class="stat"><span class="k">대화형 작업이 받은 CPU · 평균 대기</span><span class="v" id="ml-o3">—</span></div>
+        <div class="stat"><span class="k">A가 가장 오래 굶은 시간</span><span class="v" id="ml-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 세 줄은 큐 0~2이고, 매 ms 실행된 작업을 그 작업이 있던 큐의 줄에 칠했다. ① 처음 설정에서 G가 큐 0을 차지하는 것을 보고, 할당량 계산을 ‘누적’으로 바꿔 G를 끌어내린다. 이때 대화형 작업도 함께 내려가 평균 대기가 크게 늘어난다. ② 규칙 5를 켜면 대화형 작업이 주기마다 위로 돌아온다. ③ G를 끄고 대화형 작업을 5개 이상으로 늘리면 위쪽 큐가 늘 차 있어 A가 굶는다. 규칙 5를 켜면 A는 끌어올리기 주기(100 ms)마다 적어도 한 번은 실행된다. 큐는 세 단계이고 할당량은 4·8·16 ms, 문맥 교환 비용은 0이다. 대화형 작업은 시각 0부터 1 ms 간격으로 도착한다.</div>
+    </div>
+    <p>같은 시뮬레이터에서 꼼수 작업이 있을 때 옛 규칙의 A는 30.0%를 받는다. 고친 규칙 4만 켜면 A는 65.7%, G는 28.5%로 바뀌지만 대화형 작업의 몫이 20%에서 5.8%로 떨어지고 평균 대기가 11.9 ms로 늘어난다. 규칙 5까지 켜면 대화형 작업은 13.2%를 받고 평균 대기가 2.2 ms로 준다. 규칙 하나가 어떤 작업을 돕는 동안 다른 작업을 해칠 수 있어서, 규칙은 언제나 묶음으로 평가해야 한다. 실제 운영체제의 MLFQ 계열 스케줄러(예: 예전 BSD 유닉스와 솔라리스의 시분할 스케줄러)는 여기에 사용자가 정한 우선순위와 더 정교한 사용량 계산을 더했다.</p>
+  </section>
+
+  <section id="share">
+    <h2>몫을 정해 나누기: 추첨과 보폭</h2>
+    <p>MLFQ는 응답 시간을 좋게 만드는 데 집중한다. 다른 목표도 있다. 한 서버를 두 팀이 나눠 쓰는데 A팀이 비용의 75%를 냈다면 CPU도 75%를 받아야 한다. 이런 <span class="term">비례 배분 스케줄링</span><span class="en">(proportional-share scheduling)</span>의 가장 간단한 형태가 1994년 월드스퍼거<span class="en">(Carl Waldspurger)</span>와 웨일<span class="en">(William Weihl)</span>이 발표한 <span class="term">추첨 스케줄링</span><span class="en">(lottery scheduling)</span>이다. 작업마다 몫에 비례하는 <b>표</b>를 나눠 주고, 타임 슬라이스마다 표를 한 장 무작위로 뽑아 그 표의 주인을 실행한다. A가 75장, B가 25장이면 오래 돌릴수록 A가 슬라이스의 75%에 가깝게 받는다.</p>
+    <p>추첨은 상태가 거의 없어서 구현이 단순하고, 새 작업이 들어와도 표만 더 나눠 주면 된다. 대신 <b>짧은 기간에는 몫이 크게 어긋난다</b>. 동전을 열 번 던져 앞면이 다섯 번 나온다는 보장이 없는 것과 같다. 이 어긋남을 재는 지표로, 길이와 표가 같은 두 작업에서 <b>먼저 끝난 시각 ÷ 나중에 끝난 시각</b>을 쓴다. 완벽하게 공정하면 둘이 거의 동시에 끝나므로 1에 가깝다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">표가 같은 두 작업이 각각 타임 슬라이스 10번이 필요하다. 추첨 스케줄링으로 돌리면 ‘먼저 끝난 시각 ÷ 나중에 끝난 시각’의 평균은 얼마쯤일까?</p><p class="wi-hint">아래 시뮬레이터에서 작업 길이를 10으로 맞춰 보자.</p><div class="opts">
+      <button class="opt" data-correct>약 0.82</button><button class="opt">약 0.95</button><button class="opt">0.99 이상</button>
+    </div><div class="quiz-exp">나중에 끝나는 작업은 언제나 20번째 슬라이스에 끝난다. 먼저 끝나는 작업은 평균 약 16.5번째에 끝나므로 평균은 약 0.82다. 둘이 번갈아 실행되는 보폭 스케줄링이라면 19번째와 20번째에 끝나 0.95가 된다.</div></div>
+
+    <div class="sim" id="sim-lottery">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>추첨은 언제 공정해질까</h3></div>
+      <div class="sim-view"><canvas id="cv-lt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>추첨: 평균과 가운데 80%</span><span><i style="background:var(--c2)"></i>보폭</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>작업 길이(타임 슬라이스 수) <output id="lt-n-out"></output></span><input type="range" id="lt-n" min="0" max="9" value="3"></label>
+        <div class="btn-row"><button class="btn primary" id="lt-go">추첨 다시 하기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추첨의 평균</span><span class="v" id="lt-o1">—</span></div>
+        <div class="stat"><span class="k">추첨에서 운이 나쁜 10%</span><span class="v" id="lt-o2">—</span></div>
+        <div class="stat"><span class="k">보폭</span><span class="v" id="lt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 세로축은 ‘먼저 끝난 시각 ÷ 나중에 끝난 시각’이고, 1이면 완벽하게 공정하다. 길이마다 추첨을 200번 되풀이했다. 작업이 짧을수록 추첨의 평균이 낮고 퍼짐이 크다. 길이가 1,000이 되어도 운이 나쁜 10%는 보폭보다 눈에 띄게 낮다. 보폭 스케줄링은 표가 같으면 두 작업을 번갈아 실행하므로 언제나 (2n − 1) ÷ 2n이다. 가로축은 로그 눈금이다.</div>
+    </div>
+    <p>무작위를 빼고 같은 몫을 정확하게 맞추는 방법이 1995년 같은 저자들이 발표한 <span class="term">보폭 스케줄링</span><span class="en">(stride scheduling)</span>이다. 작업마다 큰 수(여기서는 10,000)를 표 수로 나눈 <b>보폭</b>을 정하고, 작업마다 <b>통과값</b>을 0에서 시작한다. 매번 통과값이 가장 작은 작업을 실행하고, 그 작업의 통과값에 보폭을 더한다. 표가 A 100장, B 50장, C 250장이면 보폭은 100, 200, 40이다. 처음 여덟 번은 A, B, C, C, C, A, C, C 순서로 실행되어 정확히 2 : 1 : 5, 즉 100 : 50 : 250의 비율이 된다.</p>
+    <p>보폭 스케줄링에도 약점이 있다. 새 작업이 통과값 0으로 들어오면 한동안 CPU를 독차지한다. 그래서 새 작업의 통과값을 지금 있는 작업들의 통과값에 맞춰 줘야 하고, 이것이 바로 다음 절 CFS가 깨어난 태스크를 다루는 방식과 같은 고민이다. 추첨은 이런 전역 상태가 없어서 새 작업을 다루기 쉽다.</p>
+  </section>
+
+  <section id="cfs">
+    <h2>리눅스 CFS: 가상 실행 시간</h2>
+    <p>리눅스는 2.6.23(2007년)부터 잉고 몰나르<span class="en">(Ingo Molnár)</span>가 만든 <span class="term">CFS</span><span class="en">(Completely Fair Scheduler)</span>를 일반 프로세스의 기본 스케줄러로 썼다. CFS는 보폭 스케줄링과 같은 생각을 시간 단위로 다시 쓴 것이다. 태스크마다 <span class="term">가상 실행 시간</span><span class="en">(virtual runtime, vruntime)</span>을 두고, 실행한 시간에 가중치의 역수를 곱해 더한다. 그리고 언제나 vruntime이 가장 작은 태스크를 실행한다.</p>
+    <div class="formula">\[ \text{vruntime} \mathrel{+}= \Delta t \times \frac{1024}{w}, \qquad \text{태스크 } i \text{의 CPU 몫} = \frac{w_i}{\sum_j w_j} \]<div class="where">\(\Delta t\)는 실제로 실행한 시간, \(w\)는 nice 값에서 정해지는 가중치(nice 0이면 1024)다. 가중치가 큰 태스크는 vruntime이 천천히 늘어 더 자주 뽑힌다. 몫의 식은 CPU를 계속 원하는 태스크들끼리 나눌 때다.</div></div>
+    <p>가중치는 커널에 표로 들어 있다. nice 값이 1 낮아질 때마다 가중치가 약 1.25배가 되도록 정했는데, nice 값이 하나 다른 두 태스크가 CPU를 약 10%포인트 차이로 나눠 갖게 하려는 설계다. nice 0과 1이면 1024 : 820이므로 55.5%와 44.5%를 받는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>nice</th><td class="num">−5</td><td class="num">−2</td><td class="num">−1</td><td class="num">0</td><td class="num">1</td><td class="num">2</td><td class="num">5</td><td class="num">10</td><td class="num">19</td></tr></thead>
+      <tbody><tr><th>가중치</th><td class="num">3,121</td><td class="num">1,586</td><td class="num">1,277</td><td class="num">1,024</td><td class="num">820</td><td class="num">655</td><td class="num">335</td><td class="num">110</td><td class="num">15</td></tr></tbody>
+    </table></div>
+    <p>nice 0인 태스크 A와 nice 5인 태스크 B가 CPU를 계속 원하면, A는 1024 ÷ (1024 + 335) ≈ 75.3%, B는 24.7%를 받는다. 몫은 가중치의 <b>비율</b>로만 정해진다. 둘 다 nice 10이어도 반반이고, 태스크 하나뿐이면 nice 19여도 CPU를 100% 쓴다. nice는 경쟁이 있을 때만 의미가 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="nice 0인 태스크 A와 nice 5인 태스크 B의 가상 실행 시간이 번갈아 늘어나는 그래프와 실행 순서">
+<path d="M70 230 H730" class="s-line" style="opacity:.25"/><text x="62" y="234" text-anchor="end" class="t-mono" style="font-size:11px">0</text><path d="M70 190 H730" class="s-line" style="opacity:.25"/><text x="62" y="194" text-anchor="end" class="t-mono" style="font-size:11px">5</text><path d="M70 150 H730" class="s-line" style="opacity:.25"/><text x="62" y="154" text-anchor="end" class="t-mono" style="font-size:11px">10</text><path d="M70 110 H730" class="s-line" style="opacity:.25"/><text x="62" y="114" text-anchor="end" class="t-mono" style="font-size:11px">15</text><path d="M70 70 H730" class="s-line" style="opacity:.25"/><text x="62" y="74" text-anchor="end" class="t-mono" style="font-size:11px">20</text><path d="M70 30 H730" class="s-line" style="opacity:.25"/><text x="62" y="34" text-anchor="end" class="t-mono" style="font-size:11px">25</text><text x="70" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">0</text><text x="180" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><text x="290" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">10</text><text x="400" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">15</text><text x="510" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">20</text><text x="620" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">25</text><text x="730" y="290" text-anchor="middle" class="t-mono" style="font-size:11px">30 ms</text><polyline points="70,230 92,222 114,222 136,214 158,206 180,198 202,198 224,190 246,182 268,174 290,174 312,166 334,158 356,150 378,150 400,142 422,134 444,126 466,126 488,118 510,110 532,102 554,102 576,94 598,86 620,78 642,78 664,70 686,62 708,54 730,54" fill="none" style="stroke:var(--c1);stroke-width:2.5"/><polyline points="70,230 92,230 114,205.5 136,205.5 158,205.5 180,205.5 202,181.1 224,181.1 246,181.1 268,181.1 290,156.6 312,156.6 334,156.6 356,156.6 378,132.2 400,132.2 422,132.2 444,132.2 466,107.7 488,107.7 510,107.7 532,107.7 554,83.3 576,83.3 598,83.3 620,83.3 642,58.8 664,58.8 686,58.8 708,58.8 730,34.4" fill="none" style="stroke:var(--c2);stroke-width:2.5"/><rect x="70" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="92" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="114" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="136" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="158" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="180" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="202" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="224" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="246" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="268" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="290" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="312" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="334" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="356" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="378" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="400" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="422" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="444" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="466" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="488" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="510" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="532" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="554" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="576" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="598" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="620" y="248" width="21" height="16" style="fill:var(--c2)"/><rect x="642" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="664" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="686" y="248" width="21" height="16" style="fill:var(--c1)"/><rect x="708" y="248" width="21" height="16" style="fill:var(--c2)"/><text x="20" y="20" class="t" style="font-weight:700">vruntime(ms)</text><text x="736" y="70" class="t" style="font-weight:700">A</text><text x="736" y="32.4" class="t" style="font-weight:700">B</text><text x="20" y="260" class="t-dim">실행</text>
+      </svg></div>
+      <figcaption><b>그림 6-2.</b> nice 0(A)과 nice 5(B)의 vruntime을 1 ms마다 다시 고를 때. B가 1 ms 실행하면 vruntime이 1024 ÷ 335 ≈ 3.06 ms 늘어나므로, A가 세 번 실행되어야 B의 차례가 다시 온다. 30 ms 동안 A가 22 ms, B가 8 ms를 받는다. 두 선은 서로를 넘어서며 나란히 올라간다.</figcaption>
+    </figure>
+    <p>CFS는 실행 가능한 태스크들을 vruntime 순서로 정렬한 레드-블랙 트리에 둔다. 가장 왼쪽 노드가 다음에 실행할 태스크다. 태스크가 몇 개이든 고르는 비용은 크게 늘지 않는다. 고정된 타임 슬라이스도 없다. 목표로 하는 지연 시간을 실행 가능한 태스크 수와 가중치로 나눠 시간 조각을 정하고, 조각이 너무 작아지지 않도록 하한을 둔다. 이 값들은 커널 버전과 설정에 따라 다르다.</p>
+    <p>잠들었던 태스크는 어떻게 할까? 오래 잠든 태스크의 vruntime은 그대로 멈춰 있으니, 깨어나는 순간 가장 작은 값이 되어 한동안 CPU를 독차지할 것이다. CFS는 깨어난 태스크의 vruntime을 지금 실행 가능한 태스크들의 최솟값 근처로 끌어올린다. 그래서 대화형 태스크는 깨어나자마자 곧 실행되지만(작은 vruntime), 잠든 동안 “저축한” 시간으로 다른 태스크를 밀어내지는 못한다. 보폭 스케줄링의 새 작업 문제와 같은 해법이다.</p>
+
+    <div class="sim" id="sim-cfs">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>nice 값으로 CPU 나누기: vruntime 경주</h3></div>
+      <div class="sim-view"><canvas id="cv-cf"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>태스크 A</span><span><i style="background:var(--c2)"></i>태스크 B</span><span><i style="background:var(--c3)"></i>태스크 C</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>A의 nice <output id="cf-a-out"></output></span><input type="range" id="cf-a" min="-5" max="10" value="0"></label>
+        <label class="ctrl"><span>B의 nice <output id="cf-b-out"></output></span><input type="range" id="cf-b" min="-5" max="10" value="5"></label>
+        <div class="ctrl"><span>태스크 C</span><div class="seg" id="cf-c"><button data-value="none" class="on">없음</button><button data-value="cpu">CPU 위주</button><button data-value="io">대화형(2 ms 실행, 8 ms 잠듦)</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">A가 받은 CPU</span><span class="v" id="cf-o1">—</span></div>
+        <div class="stat"><span class="k">B가 받은 CPU</span><span class="v" id="cf-o2">—</span></div>
+        <div class="stat"><span class="k">C가 받은 CPU</span><span class="v" id="cf-o3">—</span></div>
+        <div class="stat"><span class="k">가중치로 계산한 A의 몫</span><span class="v" id="cf-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① A와 B의 nice를 같게 두면 반반이고, 차이가 5이면 약 3 : 1이다. 둘을 함께 10씩 올려도 몫은 바뀌지 않는다. ② C를 대화형으로 켜면 C는 자기가 원하는 만큼(20%)을 거의 그대로 받고, A와 B는 나머지를 가중치대로 나눈다. C의 vruntime은 깨어날 때마다 다른 태스크의 최솟값으로 끌어올려진다. ③ C를 CPU 위주로 바꾸면 세 가중치로 나눈다. 가중치는 리눅스 커널의 표를 썼고, 2 ms마다 vruntime이 가장 작은 태스크를 다시 고르는 단순화한 모형이다. 300 ms 동안의 결과다.</div>
+    </div>
+  </section>
+
+  <section id="eevdf">
+    <h2>EEVDF: 몫에 마감을 더하다</h2>
+    <p>CFS는 오래 보면 몫을 정확히 나누지만, <b>언제</b> CPU를 받는지는 보장하지 않는다. 같은 몫을 받는 두 태스크 중 하나는 1 ms씩 자주 받고 싶고(음성 처리), 다른 하나는 한 번에 길게 받아도 상관없다(압축). CFS에서는 이 차이를 표현할 방법이 마땅치 않아서, 지연 시간을 줄이려는 여러 휴리스틱이 덧붙었다.</p>
+    <p>리눅스 6.6(2023년)은 일반 태스크의 고르는 규칙을 <span class="term">EEVDF</span><span class="en">(Earliest Eligible Virtual Deadline First)</span>로 바꿨다. EEVDF는 1995년 이온 스토이카<span class="en">(Ion Stoica)</span>와 후세인 압델와합<span class="en">(Hussein Abdel-Wahab)</span>의 논문에서 나온 방법이다. 가중치와 가상 시간이라는 CFS의 뼈대는 그대로 두고, 두 가지를 더한다.</p>
+    <ul>
+      <li><span class="term">지연량</span><span class="en">(lag)</span>: 공정하게 나눴다면 지금까지 받았어야 할 CPU 시간에서 실제로 받은 시간을 뺀 값이다. 지연량이 0 이상인 태스크, 즉 아직 몫만큼 받지 못한 태스크만 <b>자격이 있다</b><span class="en">(eligible)</span>.</li>
+      <li><span class="term">가상 마감</span><span class="en">(virtual deadline)</span>: 자격을 얻은 가상 시각에 <b>요청한 시간 조각 ÷ 가중치</b>를 더한 값이다. 짧은 조각을 요청한 태스크일수록 마감이 이르다.</li>
+    </ul>
+    <p>스케줄러는 자격이 있는 태스크 중 가상 마감이 가장 이른 것을 실행한다. 짧은 조각을 원하는 태스크는 마감이 일러서 자주, 빨리 실행된다. 하지만 조각이 짧으니 한 번에 받는 양도 적어서 오래 보면 받는 몫은 가중치대로다. <b>몫(얼마나)과 지연 시간(얼마나 자주)을 따로 정할 수 있게 된 것</b>이 EEVDF가 더한 핵심이다. 자격 조건 덕분에 이미 몫보다 많이 받은 태스크는 마감이 일러도 기다려야 하므로, 짧은 조각을 요청하는 것만으로 더 많은 CPU를 가져갈 수는 없다.</p>
+    <div class="callout deep"><strong>더 알아보기: 이름은 CFS, 속은 EEVDF</strong><p>리눅스 문서와 소스에서는 6.6 이후에도 일반 태스크 스케줄링 클래스를 여전히 ‘fair’라고 부르고, vruntime·가중치·레드-블랙 트리 같은 자료 구조도 대부분 이어서 쓴다. 바뀐 것은 다음 태스크를 고르는 규칙과 그에 딸린 휴리스틱이다. 그래서 “리눅스 스케줄러는 CFS다”라는 오래된 설명도, “EEVDF로 바뀌었다”는 설명도 각자 한쪽 면을 말한다.</p></div>
+  </section>
+
+  <section id="multicore">
+    <h2>코어가 여럿일 때</h2>
+    <p>모아앨범 서버에는 코어가 8개 있다. 가장 단순한 방법은 준비 큐 하나를 모든 코어가 함께 쓰는 것이다. 어떤 코어든 비면 큐의 맨 앞 작업을 가져간다. 부하는 저절로 고르게 나뉘지만 두 가지 문제가 있다. 큐 하나를 여러 코어가 동시에 고치므로 락이 필요하고(<a href="locks.html">8장</a>), 코어가 많을수록 그 락에서 기다리는 시간이 늘어난다. 또 작업이 실행될 때마다 다른 코어로 옮겨 다니게 된다. 코어마다 캐시가 따로 있으므로, 옮겨 간 작업은 새 코어의 캐시를 처음부터 다시 채워야 한다. 작업이 같은 코어에 머무를 때의 이점을 <span class="term">캐시 친화성</span><span class="en">(cache affinity)</span>이라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:600px" role="img" aria-label="모든 코어가 큐 하나를 함께 쓰는 방식과 코어마다 큐를 따로 두고 작업을 훔쳐 오는 방식의 비교">
+        <defs><marker id="mc-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker></defs>
+        <text x="30" y="28" class="t" style="font-weight:700">① 공유 큐 하나</text>
+        <rect x="30" y="50" width="300" height="40" rx="8" class="f-surface s-line"/>
+        <g class="f-acc-soft"><rect x="40" y="58" width="40" height="24" rx="5"/><rect x="88" y="58" width="40" height="24" rx="5"/><rect x="136" y="58" width="40" height="24" rx="5"/><rect x="184" y="58" width="40" height="24" rx="5"/><rect x="232" y="58" width="40" height="24" rx="5"/></g>
+        <rect x="286" y="58" width="36" height="24" rx="5" class="f-warn-soft"/><text x="304" y="75" text-anchor="middle" class="t" style="font-size:12px">락</text>
+        <g class="f-elev s-line"><rect x="30" y="160" width="60" height="50" rx="8"/><rect x="110" y="160" width="60" height="50" rx="8"/><rect x="190" y="160" width="60" height="50" rx="8"/><rect x="270" y="160" width="60" height="50" rx="8"/></g>
+        <g class="t" text-anchor="middle"><text x="60" y="190">코어0</text><text x="140" y="190">코어1</text><text x="220" y="190">코어2</text><text x="300" y="190">코어3</text></g>
+        <g class="s-acc"><path d="M180 94 L64 154" marker-end="url(#mc-a)"/><path d="M180 94 L142 154" marker-end="url(#mc-a)"/><path d="M180 94 L218 154" marker-end="url(#mc-a)"/><path d="M180 94 L296 154" marker-end="url(#mc-a)"/></g>
+        <text x="30" y="240" class="t-dim">부하는 고르지만 락 경합, 작업이 코어를 옮겨 다님</text>
+        <text x="440" y="28" class="t" style="font-weight:700">② 코어마다 큐 + 일 훔치기</text>
+        <g class="f-surface s-line"><rect x="440" y="50" width="160" height="34" rx="8"/><rect x="440" y="94" width="160" height="34" rx="8"/><rect x="440" y="138" width="160" height="34" rx="8"/><rect x="440" y="182" width="160" height="34" rx="8"/></g>
+        <g class="f-acc-soft"><rect x="448" y="56" width="32" height="22" rx="5"/><rect x="486" y="56" width="32" height="22" rx="5"/><rect x="524" y="56" width="32" height="22" rx="5"/><rect x="562" y="56" width="32" height="22" rx="5"/><rect x="448" y="100" width="32" height="22" rx="5"/><rect x="448" y="144" width="32" height="22" rx="5"/><rect x="486" y="144" width="32" height="22" rx="5"/></g>
+        <g class="f-elev s-line"><rect x="640" y="50" width="70" height="34" rx="8"/><rect x="640" y="94" width="70" height="34" rx="8"/><rect x="640" y="138" width="70" height="34" rx="8"/><rect x="640" y="182" width="70" height="34" rx="8"/></g>
+        <g class="t" text-anchor="middle"><text x="675" y="72">코어0</text><text x="675" y="116">코어1</text><text x="675" y="160">코어2</text><text x="675" y="204">코어3</text></g>
+        <g class="s-line"><path d="M604 67 H636"/><path d="M604 111 H636"/><path d="M604 155 H636"/><path d="M604 199 H636"/></g>
+        <path d="M720 199 C770 199 770 70 600 66" class="s-acc2" stroke-dasharray="5 4" marker-end="url(#mc-a)"/><text x="730" y="140" class="t-dim">빈 코어가</text><text x="730" y="158" class="t-dim">훔쳐 옴</text>
+        <text x="440" y="240" class="t-dim">락 경합이 적고 캐시를 지키지만, 큐 길이가 어긋남</text>
+      </svg></div>
+      <figcaption><b>그림 6-3.</b> 멀티코어 스케줄링의 두 구조. 오늘날 범용 운영체제는 대부분 ②처럼 코어마다 실행 큐를 두고, 주기적으로 또는 코어가 놀 때 다른 코어의 작업을 가져와 부하를 맞춘다.</figcaption>
+    </figure>
+    <p>코어마다 큐를 두면 락 경합이 줄고 작업이 한 코어에 머물러 캐시를 잘 쓴다. 대신 큐 길이가 어긋나는 <span class="term">부하 불균형</span><span class="en">(load imbalance)</span>이 생긴다. 한 코어에는 작업이 다섯 개 쌓여 있는데 다른 코어는 노는 상황이다. 그래서 코어별 큐에는 <span class="term">부하 균형</span><span class="en">(load balancing)</span>이 따라온다. 바쁜 코어가 작업을 밀어 보내거나, 할 일이 없는 코어가 다른 코어의 큐에서 작업을 가져온다. 뒤쪽 방식을 <span class="term">일 훔치기</span><span class="en">(work stealing)</span>라고 하며, 고(Go) 런타임의 고루틴 스케줄러도 이 방식을 쓴다. 리눅스는 코어별 실행 큐를 두고, 캐시를 공유하는 코어끼리 먼저 부하를 맞추는 식으로 하드웨어의 계층을 따라 균형을 잡는다.</p>
+    <div class="sim" id="sim-balance">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>작업 48개를 코어에 나누는 세 가지 방법</h3></div>
+      <div class="sim-view"><canvas id="cv-lb"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>처음 배정된 코어에서 실행</span><span><i style="background:var(--c3)"></i>훔쳐 와서 실행(이동 비용 포함)</span><span><i style="background:var(--text-faint)"></i>남은 일이 있는데 노는 시간</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>코어 수 <output id="lb-c-out"></output></span><input type="range" id="lb-c" min="2" max="8" value="4"></label>
+        <div class="ctrl"><span>배정 방법</span><div class="seg" id="lb-p"><button data-value="rand" class="on">무작위, 옮기지 않음</button><button data-value="short">큐가 짧은 코어에</button><button data-value="steal">무작위 + 일 훔치기</button></div></div>
+        <label class="ctrl"><span>옮길 때 드는 비용 <output id="lb-m-out"></output></span><input type="range" id="lb-m" min="0" max="5" value="1"></label>
+        <div class="btn-row"><button class="btn primary" id="lb-go">작업 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">모두 끝난 시각</span><span class="v" id="lb-o1">—</span></div>
+        <div class="stat"><span class="k">완벽하게 나눴을 때</span><span class="v" id="lb-o2">—</span></div>
+        <div class="stat"><span class="k">일이 남았는데 논 코어 시간</span><span class="v" id="lb-o3">—</span></div>
+        <div class="stat"><span class="k">옮긴 작업</span><span class="v" id="lb-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 작업 48개가 시각 0에 한꺼번에 도착하고, 길이는 중앙값 6 ms에 꼬리가 긴 로그정규 분포다. ① ‘무작위’에서는 운 나쁜 코어 하나가 늦게까지 일하는 동안 다른 코어가 논다. ② ‘큐가 짧은 코어에’는 작업 <b>수</b>를 맞출 뿐 길이는 모르므로 여전히 어긋난다. ③ ‘일 훔치기’는 빈 코어가 가장 긴 큐의 뒤쪽 절반을 가져온다. 이동 비용을 5 ms까지 올려도 대개 이득이다. 점선은 전체 일을 코어 수로 나눈 이상적인 끝 시각이다. 가장 긴 작업 하나보다 일찍 끝날 수는 없다.</div>
+    </div>
+    <p>4코어, 이동 비용 1 ms로 작업 묶음을 100번 새로 뽑아 평균하면, 모두 끝난 시각은 이상적인 끝의 1.54배(무작위), 1.41배(큐가 짧은 코어에), 1.20배(일 훔치기)다. 일 훔치기는 평균 7.5개의 작업만 옮기면서 놀던 코어 시간을 약 4분의 1로 줄였다. 캐시 친화성과 부하 균형은 서로 반대 방향으로 당긴다. 필요할 때만, 꼭 필요한 만큼만 옮기는 것이 요령이다. 특정 프로세스를 정해진 코어에만 두고 싶으면 <span class="term">CPU 친화성</span><span class="en">(CPU affinity)</span>을 설정한다(마지막 절).</p>
+  </section>
+
+  <section id="realtime">
+    <h2>마감이 있는 일: 실시간 스케줄링</h2>
+    <p>자동차의 브레이크 제어기는 5 ms마다 센서를 읽고 계산을 끝내야 한다. 평균적으로 빠른 것으로는 부족하다. 한 번이라도 늦으면 실패다. 이런 일을 다루는 것이 <span class="term">실시간 스케줄링</span><span class="en">(real-time scheduling)</span>이다. 마감을 한 번도 어기면 안 되는 것을 경성 실시간, 가끔 어겨도 품질만 떨어지는 것(영상 재생, 음성 통화)을 연성 실시간이라고 부른다.</p>
+    <p>고전적인 모형은 <b>주기 작업</b>이다. 작업 τᵢ는 주기 Tᵢ마다 새로 깨어나 CPU를 Cᵢ만큼 쓰고, 다음 주기가 시작하기 전까지 끝내야 한다. 이용률은 \(U = \sum_i C_i / T_i\)다. U가 1을 넘으면 어떤 스케줄러로도 마감을 다 지킬 수 없다. 1 이하일 때는 스케줄러가 중요하다. 1973년 리우<span class="en">(C. L. Liu)</span>와 레일랜드<span class="en">(James Layland)</span>는 코어 하나에서 선점이 가능하다는 가정 아래 두 가지 결과를 보였다.</p>
+    <ul>
+      <li><span class="term">비율 단조 스케줄링</span><span class="en">(rate monotonic, RM)</span>: 주기가 짧은 작업일수록 높은 <b>고정</b> 우선순위를 준다. 작업이 n개일 때 아래 한계 이하이면 반드시 마감을 모두 지킨다(충분 조건). 한계를 넘는다고 반드시 실패하는 것은 아니다.</li>
+      <li><span class="term">마감 우선 스케줄링</span><span class="en">(earliest deadline first, EDF)</span>: 그때그때 마감이 가장 이른 작업을 실행한다. 마감이 주기의 끝일 때 U ≤ 1이기만 하면 반드시 지킨다(필요충분 조건).</li>
+    </ul>
+    <div class="formula">\[ U = \sum_{i=1}^{n} \frac{C_i}{T_i} \le n\left(2^{1/n} - 1\right) \]<div class="where">RM의 충분 조건. n = 1이면 1, n = 2이면 약 0.828, n = 3이면 약 0.780이고, n이 커지면 ln 2 ≈ 0.693에 가까워진다.</div></div>
+    <p>작업 τ1(C = 2, T = 5)과 τ2(C = 4, T = 7)를 보자. U = 2/5 + 4/7 ≈ 0.971로 1보다 작지만 RM의 한계 0.828보다 크다. 실제로 RM은 첫 주기에서 τ2의 마감 7을 놓친다. τ1이 시각 0과 5에 깨어날 때마다 높은 우선순위로 τ2를 밀어내서, 시각 7까지 τ2가 3단위밖에 실행하지 못하기 때문이다. EDF는 시각 5에 τ1(마감 10)보다 τ2(마감 7)를 먼저 실행해 둘 다 지킨다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:640px" role="img" aria-label="두 주기 작업을 RM과 EDF로 스케줄한 타임라인과 RM이 놓친 마감">
+<text x="16" y="70" class="t" style="font-weight:700">RM</text><rect x="90" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="109" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="128" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="147" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="166" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="185" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="204" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="223" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="242" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="261" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="280" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="299" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="318" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="356" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="375" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="394" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="413" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="432" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="451" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="470" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="489" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="508" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="527" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="546" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="565" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="584" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="603" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="622" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="641" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="660" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="679" y="40" width="18" height="22" style="fill:var(--c1)"/><rect x="698" y="66" width="18" height="22" style="fill:var(--c2)"/><rect x="717" y="66" width="18" height="22" style="fill:var(--c2)"/><path d="M90 37 V65" class="s-line"/><path d="M185 37 V65" class="s-line"/><path d="M280 37 V65" class="s-line"/><path d="M375 37 V65" class="s-line"/><path d="M470 37 V65" class="s-line"/><path d="M565 37 V65" class="s-line"/><path d="M660 37 V65" class="s-line"/><path d="M755 37 V65" class="s-line"/><path d="M90 63 V91" class="s-line"/><path d="M223 63 V91" class="s-line"/><path d="M356 63 V91" class="s-line"/><path d="M489 63 V91" class="s-line"/><path d="M622 63 V91" class="s-line"/><path d="M755 63 V91" class="s-line"/><path d="M216 70 l14 14 m0 -14 l-14 14" style="stroke:var(--bad);stroke-width:3"/><text x="233" y="108" class="t" style="fill:var(--bad);font-weight:700">시각 7: τ2 마감 놓침</text><text x="80" y="55" text-anchor="end" class="t-mono" style="font-size:11px">τ1</text><text x="80" y="81" text-anchor="end" class="t-mono" style="font-size:11px">τ2</text><text x="16" y="180" class="t" style="font-weight:700">EDF</text><rect x="90" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="109" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="128" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="147" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="166" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="185" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="204" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="223" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="242" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="261" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="280" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="299" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="318" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="337" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="356" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="375" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="394" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="413" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="432" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="451" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="470" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="489" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="508" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="527" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="546" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="565" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="584" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="603" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="622" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="641" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="660" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="679" y="150" width="18" height="22" style="fill:var(--c1)"/><rect x="698" y="176" width="18" height="22" style="fill:var(--c2)"/><rect x="717" y="176" width="18" height="22" style="fill:var(--c2)"/><path d="M90 147 V175" class="s-line"/><path d="M185 147 V175" class="s-line"/><path d="M280 147 V175" class="s-line"/><path d="M375 147 V175" class="s-line"/><path d="M470 147 V175" class="s-line"/><path d="M565 147 V175" class="s-line"/><path d="M660 147 V175" class="s-line"/><path d="M755 147 V175" class="s-line"/><path d="M90 173 V201" class="s-line"/><path d="M223 173 V201" class="s-line"/><path d="M356 173 V201" class="s-line"/><path d="M489 173 V201" class="s-line"/><path d="M622 173 V201" class="s-line"/><path d="M755 173 V201" class="s-line"/><text x="80" y="165" text-anchor="end" class="t-mono" style="font-size:11px">τ1</text><text x="80" y="191" text-anchor="end" class="t-mono" style="font-size:11px">τ2</text><text x="90" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">0</text><text x="185" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><text x="280" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">10</text><text x="375" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">15</text><text x="470" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">20</text><text x="565" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">25</text><text x="660" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">30</text><text x="755" y="250" text-anchor="middle" class="t-mono" style="font-size:11px">35</text>
+      </svg></div>
+      <figcaption><b>그림 6-4.</b> τ1(2, 5)과 τ2(4, 7)을 35단위(두 주기의 최소공배수) 동안 실행한 결과. 세로선은 각 작업이 깨어나는 시각이자 이전 작업의 마감이다. RM은 시각 7에 τ2의 마감을 놓치고(그 작업은 버린다), EDF는 한 번도 놓치지 않는다.</figcaption>
+    </figure>
+    <p>그렇다면 왜 RM을 쓸까? 고정 우선순위는 구현과 분석이 쉽고, 과부하가 걸렸을 때 어떤 작업이 마감을 놓칠지 예측할 수 있다. 주기가 짧은 작업은 끝까지 지켜지고 긴 작업부터 밀린다. EDF는 과부하에서 어느 작업이 놓칠지 예측하기 어렵고 연쇄적으로 놓칠 수 있다. 실제 시스템에서는 공유 자원 때문에 생기는 <b>우선순위 역전</b>도 함께 다뤄야 한다(<a href="deadlock.html">10장</a>).</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">τ1(C = 3, T = 6)과 τ2(C = 4, T = 8)의 이용률은 정확히 1이다. RM과 EDF는 각각 마감을 모두 지킬까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘이용률 100%’를 골라 확인하자.</p><div class="opts">
+      <button class="opt">둘 다 지킨다</button><button class="opt" data-correct>RM은 놓치고 EDF는 지킨다</button><button class="opt">둘 다 놓친다</button>
+    </div><div class="quiz-exp">U = 3/6 + 4/8 = 1이므로 EDF는 반드시 지킨다. RM에서는 τ1이 0~3, τ2가 3~6, τ1이 다시 6~9를 쓰므로 τ2는 마감 8까지 3단위밖에 실행하지 못한다. U가 RM의 한계 0.828을 넘으면 이렇게 실패할 수 있다.</div></div>
+
+    <div class="sim" id="sim-rt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>주기 작업을 RM과 EDF로 스케줄하기</h3></div>
+      <div class="sim-view"><canvas id="cv-rt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>τ1</span><span><i style="background:var(--c2)"></i>τ2</span><span><i style="background:var(--c3)"></i>τ3</span><span><i style="background:var(--bad)"></i>✕ 놓친 마감</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>작업 집합 (C, T)</span><div class="seg" id="rt-set"><button data-value="a" class="on">(2,5) (4,7)</button><button data-value="b">(1,4) (2,6) (1,8)</button><button data-value="c">이용률 100%: (3,6) (4,8)</button><button data-value="d">과부하: (3,5) (3,7)</button></div></div>
+        <div class="ctrl"><span>스케줄러</span><div class="seg" id="rt-pol"><button data-value="rm" class="on">RM</button><button data-value="edf">EDF</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이용률 U</span><span class="v" id="rt-o1">—</span></div>
+        <div class="stat"><span class="k">RM 충분 조건 한계</span><span class="v" id="rt-o2">—</span></div>
+        <div class="stat"><span class="k">놓친 마감</span><span class="v" id="rt-o3">—</span></div>
+        <div class="stat"><span class="k">판정</span><span class="v" id="rt-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 첫 집합에서 RM과 EDF를 번갈아 눌러 시각 7을 비교한다. ② 둘째 집합은 U ≈ 0.708로 RM의 한계(n = 3에서 0.780) 아래라 둘 다 지킨다. ③ ‘이용률 100%’에서 EDF는 빈틈없이 CPU를 쓰며 모두 지킨다. ④ 과부하(U ≈ 1.03)에서는 둘 다 놓친다. RM은 우선순위가 낮은 τ2를 두 번, EDF는 마지막 마감에서 한 번 놓친다. 작은 화살표는 작업이 깨어나는 시각이고, 놓친 작업은 마감 시각에 버린다. 모든 작업의 주기의 최소공배수 동안 실행했다.</div>
+    </div>
+    <p>리눅스는 일반 태스크와 별도로 실시간 스케줄링 클래스를 둔다. <code>SCHED_FIFO</code>와 <code>SCHED_RR</code>는 1~99의 고정 우선순위를 쓰며, 실행 가능한 실시간 태스크가 있으면 일반 태스크보다 언제나 먼저 실행된다. 3.14(2014년)부터는 EDF에 기반한 <code>SCHED_DEADLINE</code>도 있어서 태스크가 실행 시간·마감·주기를 직접 밝힌다. 실시간 태스크가 무한 루프에 빠지면 시스템 전체가 멈출 수 있으므로, 기본 설정에서는 1초마다 0.95초까지만 실시간 태스크에 CPU를 준다(<code>/proc/sys/kernel/sched_rt_runtime_us</code> = 950000, <code>sched_rt_period_us</code> = 1000000).</p>
+  </section>
+
+  <section id="knobs">
+    <h2>실무에서 만지는 손잡이</h2>
+    <p>운영자는 스케줄러 코드를 고치지 않는다. 대신 스케줄러가 받아들이는 입력을 바꾼다. 모아앨범 서버에서 썸네일 일괄 작업이 웹 요청의 지연 시간을 늘린다면 다음 손잡이를 차례로 생각한다.</p>
+<pre class="codebox"><span class="c"># 일괄 작업을 낮은 우선순위로 시작(nice 10). 일반 사용자도 nice를 올릴 수는 있다</span>
+$ nice -n <span class="n">10</span> ./make_thumbnails
+<span class="c"># 이미 실행 중인 프로세스의 nice 바꾸기. nice를 0 아래로 내리려면 권한이 필요하다</span>
+$ renice -n <span class="n">5</span> -p <span class="n">4321</span>
+<span class="c"># CPU 0~3에서만 실행(CPU 친화성)</span>
+$ taskset -c <span class="n">0-3</span> ./server
+<span class="c"># 실시간 FIFO 클래스, 우선순위 50으로 실행(권한 필요, 잘못 쓰면 시스템을 멈출 수 있다)</span>
+$ chrt -f <span class="n">50</span> ./audio_engine
+<span class="c"># 프로세스마다 nice 값(NI)과 스케줄링 클래스(CLS: TS = 일반, FF = FIFO, RR = 라운드 로빈)</span>
+$ ps -eo pid,ni,cls,comm</pre>
+    <ol class="steps-box">
+      <li><b>먼저 경쟁이 있는지 확인한다.</b> 코어가 남는다면 nice는 아무 효과가 없다. 실행 대기열이 코어 수보다 긴지 본다(<a href="perf.html">20장</a>).</li>
+      <li><b>중요도는 nice로 표현한다.</b> 일괄 작업의 nice를 올리면 웹 요청과 경쟁할 때만 양보한다. 혼자 있을 때는 CPU를 다 쓴다.</li>
+      <li><b>몫을 보장해야 하면 cgroups를 쓴다.</b> 프로세스 묶음별 가중치(<code>cpu.weight</code>)나 상한(<code>cpu.max</code>)을 둔다. 상한은 남는 CPU가 있어도 막으므로 꼬리 지연을 늘릴 수 있다(<a href="virt.html">19장</a>).</li>
+      <li><b>캐시가 중요하거나 간섭을 피해야 하면 친화성을 쓴다.</b> 다만 고정해 둔 코어가 바빠도 다른 코어로 옮겨 가지 못한다는 점을 기억한다.</li>
+      <li><b>실시간 클래스는 마지막 수단이다.</b> 마감이 정말로 있고 실행 시간의 상한을 알 때만 쓴다. 실시간 태스크가 CPU를 놓지 않으면 일반 태스크는 굶는다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>MLFQ는 새 작업을 맨 위에 넣고 할당량을 다 쓰면 내려서, 작업의 과거 행동으로 짧은 작업을 가려내 SJF를 흉내 낸다.</li>
+    <li>할당량을 I/O와 상관없이 누적하는 규칙은 꼼수를 막고, 주기적인 우선순위 끌어올리기는 기아를 막는다. 두 규칙은 묶음으로 써야 대화형 작업이 손해를 덜 본다.</li>
+    <li>추첨 스케줄링은 단순하지만 짧은 기간에는 몫이 크게 어긋난다(길이 10인 두 작업의 공정성 지표 약 0.82). 보폭 스케줄링은 통과값으로 몫을 정확히 맞춘다.</li>
+    <li>CFS는 실행 시간에 1024 ÷ 가중치를 곱한 vruntime이 가장 작은 태스크를 실행한다. CPU 몫은 가중치의 비율이며, nice 0과 5는 약 75 : 25로 나눈다.</li>
+    <li>깨어난 태스크의 vruntime을 최솟값 근처로 당겨, 대화형 태스크는 빨리 실행되되 잠든 시간을 저축하지 못하게 한다.</li>
+    <li>리눅스 6.6의 EEVDF는 자격(지연량 ≥ 0)과 가상 마감을 더해 몫과 지연 시간을 따로 정할 수 있게 했다.</li>
+    <li>멀티코어에서는 코어별 큐와 일 훔치기로 락 경합과 캐시 손실을 줄이면서 부하를 맞춘다.</li>
+    <li>주기 작업은 U ≤ 1이면 EDF로, U ≤ n(2^{1/n} − 1)이면 RM으로도 반드시 스케줄할 수 있다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>MLFQ에서 우선순위 끌어올리기(규칙 5)가 없다면 가장 먼저 생길 문제는?</p><div class="opts">
+      <button class="opt">새 작업이 맨 아래 큐에서 시작한다</button><button class="opt" data-correct>대화형 작업이 많을 때 아래 큐의 CPU 위주 작업이 굶는다</button><button class="opt">같은 큐 안에서 라운드 로빈을 할 수 없다</button><button class="opt">문맥 교환이 너무 잦아진다</button>
+    </div><div class="quiz-exp">위쪽 큐에 늘 작업이 있으면 규칙 1에 따라 아래 큐는 실행될 기회가 없다. 규칙 5는 주기마다 모두를 맨 위로 올려 아래 작업에게도 기회를 준다. 새 작업의 위치(규칙 3)와 큐 안의 라운드 로빈(규칙 2)은 규칙 5와 관계없다.</div></div>
+    <div class="quiz-q"><p>CPU를 계속 쓰는 태스크 셋의 nice가 0, 0, 5다. CFS에서 nice 5인 태스크가 받는 CPU 몫은 대략?</p><div class="opts">
+      <button class="opt">33%</button><button class="opt">25%</button><button class="opt" data-correct>14%</button><button class="opt">5%</button>
+    </div><div class="quiz-exp">가중치는 1024, 1024, 335이므로 335 ÷ 2383 ≈ 14.1%다. 33%는 nice를 무시한 값이고, 25%는 nice 0인 태스크 하나와 경쟁할 때의 값이다.</div></div>
+    <div class="quiz-q"><p>한 서버에서 nice 19로 실행한 백업 프로세스가 CPU를 거의 100% 쓰고 있다. 가장 그럴듯한 해석은?</p><div class="opts">
+      <button class="opt" data-correct>CPU를 원하는 다른 태스크가 없어서 남는 CPU를 모두 받고 있다</button><button class="opt">nice 19는 가장 높은 우선순위라 다른 태스크를 밀어낸다</button><button class="opt">CFS가 nice 값을 무시하는 버그다</button><button class="opt">실시간 클래스로 바뀌었다</button>
+    </div><div class="quiz-exp">CFS의 몫은 실행 가능한 태스크들의 가중치 비율이다. 경쟁자가 없으면 가중치 15인 태스크도 CPU를 다 쓴다. 다른 태스크가 깨어나면 그 즉시 대부분을 양보한다. nice 19는 가장 낮은 우선순위다.</div></div>
+    <div class="quiz-q"><p>보폭 스케줄링에서 표가 A 200장, B 100장이다(보폭 = 10,000 ÷ 표). 통과값이 모두 0에서 시작하고 동점이면 A가 먼저일 때, 처음 여섯 번의 실행 순서는?</p><div class="opts">
+      <button class="opt">A, B, A, B, A, B</button><button class="opt">A, A, A, A, B, B</button><button class="opt">B, A, A, B, A, A</button><button class="opt" data-correct>A, B, A, A, B, A</button>
+    </div><div class="quiz-exp">보폭은 A 50, B 100이다. 통과값 (0, 0) → A 실행 (50, 0) → B (50, 100) → A (100, 100) → 동점이라 A (150, 100) → B (150, 200) → A (200, 200). A가 네 번, B가 두 번으로 2 : 1이다.</div></div>
+    <div class="quiz-q"><p>작업을 코어 사이에서 자주 옮기면 부하는 고르게 되지만 각 작업이 느려질 수 있다. 가장 큰 이유는?</p><div class="opts">
+      <button class="opt">옮길 때마다 프로세스를 다시 컴파일해야 해서</button><button class="opt">코어마다 시계가 달라서</button><button class="opt" data-correct>새 코어의 캐시에 작업의 데이터가 없어 다시 채워야 해서</button><button class="opt">옮긴 작업의 nice 값이 초기화되어서</button>
+    </div><div class="quiz-exp">코어마다 L1·L2 캐시가 따로 있으므로, 옮겨 간 작업은 한동안 캐시 실패를 많이 겪는다. 이것이 캐시 친화성을 지키려는 이유다. 나머지 보기는 사실이 아니다.</div></div>
+    <div class="quiz-q"><p>주기 작업 셋의 (C, T)가 (1, 4), (1, 5), (2, 10)이다. 다음 중 옳은 것은?</p><div class="opts">
+      <button class="opt">U가 1을 넘으므로 어떤 스케줄러로도 불가능하다</button><button class="opt">U가 RM 한계를 넘으므로 RM으로는 반드시 실패한다</button><button class="opt">EDF로는 가능하지만 RM으로 가능한지는 알 수 없다</button><button class="opt" data-correct>U = 0.65로 RM 한계(약 0.780) 이하이므로 RM으로도 반드시 가능하다</button>
+    </div><div class="quiz-exp">U = 0.25 + 0.2 + 0.2 = 0.65이고 n = 3의 RM 한계는 3(2^(1/3) − 1) ≈ 0.780이다. 한계 이하이므로 RM으로 반드시 스케줄할 수 있고, EDF도 당연히 가능하다. 한계를 넘었다고 RM이 반드시 실패하는 것도 아니다.</div></div>
+    <div class="quiz-q"><p>EEVDF에서 어떤 태스크가 아주 짧은 시간 조각을 요청했다. 같은 가중치의 다른 태스크들과 비교해 어떤 결과를 기대할 수 있을까?</p><div class="opts">
+      <button class="opt">오래 보면 CPU를 더 많이 받는다</button><button class="opt" data-correct>더 자주, 더 빨리 실행되지만 오래 보면 받는 몫은 같다</button><button class="opt">자격을 잃어 실행되지 않는다</button><button class="opt">실시간 클래스로 올라간다</button>
+    </div><div class="quiz-exp">짧은 조각을 요청하면 가상 마감이 일러져 자주 선택되지만 한 번에 받는 양이 적다. 자격 조건(지연량 ≥ 0) 때문에 몫보다 많이 받은 태스크는 기다려야 하므로 장기적인 몫은 가중치대로다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const ms = (v, d = 1) => (isFinite(v) ? ST.num(v, d) + "<small> ms</small>" : "—");
+
+  /* MLFQ */
+  {
+    let res = null, view = null;
+    const calc = () => { res = mlfqSim({ inter: n(), gamer: $("ml-g").checked, strict: acc() === "strict", boost: $("ml-b").checked ? 100 : 0, horizon: 600 }); if (view) view.redraw(); };
+    const n = ST.range("ml-n", (v) => v + "개", calc), acc = ST.seg("ml-acc", calc);
+    $("ml-g").addEventListener("change", calc); $("ml-b").addEventListener("change", calc);
+    calc();
+    view = ST.canvas("#cv-ml", (ctx, w, h) => {
+      const P = ST.palette(), x0 = w < 480 ? 40 : 56, x1 = w - 10, H = res.own.length, X = (t) => x0 + ((x1 - x0) * t) / H, lane = 40, gap = 10, top = 14;
+      [0, 1, 2].forEach((k) => { const y = top + k * (lane + gap); ctx.fillStyle = P.faint; ctx.globalAlpha = 0.13; ctx.fillRect(x0, y, x1 - x0, lane); ctx.globalAlpha = 1; ST.text(ctx, "큐 " + k, 6, y + lane / 2, { size: 12, bold: true }); });
+      res.own.forEach((id, t) => { if (!id) return; const k = res.lvl[t], y = top + k * (lane + gap); ctx.fillStyle = id === "A" ? P.c1 : id === "G" ? P.c3 : P.c2; ctx.fillRect(X(t), y + 4, X(t + 1) - X(t) + 0.3, lane - 8); });
+      const yb = top + 3 * (lane + gap);
+      ctx.strokeStyle = P.grid;
+      for (let t = 0; t <= H; t += 100) { ctx.beginPath(); ctx.moveTo(X(t), top); ctx.lineTo(X(t), yb - 4); ctx.stroke(); ST.text(ctx, t + (t === H ? " ms" : ""), X(t), yb + 6, { align: t === H ? "right" : "center", size: 10.5, color: P.dim, mono: true }); }
+      if ($("ml-b").checked) for (let t = 100; t < H; t += 100) ST.text(ctx, "↑", X(t), top - 6, { align: "center", size: 11, color: P.accent2 });
+      ST.stat("ml-o1", ST.pct(res.shareA)); ST.stat("ml-o2", $("ml-g").checked ? ST.pct(res.shareG) : "—");
+      ST.stat("ml-o3", ST.pct(res.shareI) + " · " + ms(res.waitI)); ST.stat("ml-o4", ST.num(res.maxGapA) + "<small> ms</small>");
+    }, { height: 186 });
+  }
+  function mlfqSim(o) {
+    // 1 ms 단위, 큐 세 단계(0이 가장 높음), 단계별 타임 슬라이스 = 할당량 4·8·16 ms.
+    // A: CPU를 계속 원함. 대화형 작업: 1 ms 실행 뒤 4 ms I/O. G(꼼수): 할당량이 끝나기 1 ms 전에 1 ms I/O로 비켜 준다(시각 100에 도착).
+    // o: { inter: 대화형 작업 수, gamer, strict(할당량을 I/O와 상관없이 누적), boost(주기 ms, 0이면 없음), horizon }
+    const QT = [4, 8, 16], H = o.horizon || 600, jobs = [{ id: "A", kind: "cpu", arrive: 0 }];
+    for (let i = 0; i < o.inter; i++) jobs.push({ id: "I" + (i + 1), kind: "int", arrive: i });
+    if (o.gamer) jobs.push({ id: "G", kind: "game", arrive: 100 });
+    jobs.forEach((j) => Object.assign(j, { level: 0, used: 0, st: "new", ioLeft: 0, burst: 0, cpu: 0, readyAt: 0, waits: [] }));
+    const Qs = [[], [], []], own = [], lvl = [];
+    let run = null, gapA = 0, maxGapA = 0;
+    const enq = (j, t) => { j.st = "ready"; j.readyAt = t; Qs[j.level].push(j); };
+    const top = () => Qs.findIndex((q) => q.length);
+    for (let t = 0; t < H; t++) {
+      jobs.forEach((j) => { if (j.st === "new" && j.arrive <= t) enq(j, t); });
+      const k = top();
+      if (run && k >= 0 && k < run.level) { Qs[run.level].push(run); run.st = "ready"; run.readyAt = t; run = null; }
+      if (!run && top() >= 0) {
+        run = Qs[top()].shift(); run.st = "run"; run.waits.push(t - run.readyAt);
+        if (run.burst <= 0) run.burst = run.kind === "cpu" ? Infinity : run.kind === "int" ? 1 : Math.max(1, QT[run.level] - run.used - 1);
+      }
+      own.push(run ? run.id : null); lvl.push(run ? run.level : -1);
+      if (run) { run.cpu++; run.used++; run.burst--; }
+      if (!run || run.id !== "A") { gapA++; maxGapA = Math.max(maxGapA, gapA); } else gapA = 0;
+      jobs.forEach((j) => { if (j.st === "io" && --j.ioLeft === 0) enq(j, t + 1); });
+      if (run) {
+        if (run.burst <= 0) { run.st = "io"; run.ioLeft = run.kind === "int" ? 4 : 1; if (!o.strict) run.used = 0; if (run.used >= QT[run.level]) { run.level = Math.min(2, run.level + 1); run.used = 0; } run = null; }
+        else if (run.used >= QT[run.level]) { run.level = Math.min(2, run.level + 1); run.used = 0; enq(run, t + 1); run = null; }
+      }
+      if (o.boost && (t + 1) % o.boost === 0) {
+        if (run) { enq(run, t + 1); run = null; }
+        const all = [].concat(...Qs); Qs.forEach((q) => (q.length = 0));
+        jobs.forEach((j) => { j.level = 0; j.used = 0; }); all.forEach((j) => Qs[0].push(j));
+      }
+    }
+    const share = (f) => OS.sum(jobs.filter(f).map((j) => j.cpu)) / H, iw = [].concat(...jobs.filter((j) => j.kind === "int").map((j) => j.waits));
+    return { own, lvl, shareA: share((j) => j.id === "A"), shareG: share((j) => j.id === "G"), shareI: share((j) => j.kind === "int"), waitI: iw.length ? OS.mean(iw) : 0, maxGapA };
+  }
+
+  /* 추첨과 보폭 */
+  {
+    const LENS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+    let seed = 1, stats = [], view = null;
+    const run = () => { const r = OS.rng(seed); stats = LENS.map((L) => { const u = OS.range(200, () => lotteryU(L, r)); return { mean: OS.mean(u), lo: OS.quantile(u, 0.1), hi: OS.quantile(u, 0.9), stride: strideU(L) }; }); if (view) view.redraw(); };
+    const li = ST.range("lt-n", (i) => ST.num(LENS[i]), () => view && view.redraw());
+    run();
+    view = ST.canvas("#cv-lt", (ctx, w, h) => {
+      const P = ST.palette(), L = LENS[li()], s = stats[li()];
+      const ch = ST.chart(ctx, null, { x: [1, 1000], logX: true, y: [0.4, 1], yTicks: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1], xLabel: "작업 길이(타임 슬라이스 수, 로그 눈금)", yLabel: "먼저 끝난 시각 ÷ 나중에 끝난 시각", vlines: [{ x: L, color: P.dim }],
+        series: [{ data: stats.map((v, i) => [LENS[i], v.stride]), color: P.c2, width: 2.5, dash: [6, 4] }, { data: stats.map((v, i) => [LENS[i], v.mean]), color: P.c1, width: 2.5 }] });
+      ctx.strokeStyle = P.c1; ctx.lineWidth = 1.5;
+      stats.forEach((v, i) => { const x = ch.X(LENS[i]); ctx.beginPath(); ctx.moveTo(x, ch.Y(v.lo)); ctx.lineTo(x, ch.Y(v.hi)); ctx.moveTo(x - 4, ch.Y(v.lo)); ctx.lineTo(x + 4, ch.Y(v.lo)); ctx.moveTo(x - 4, ch.Y(v.hi)); ctx.lineTo(x + 4, ch.Y(v.hi)); ctx.stroke(); });
+      stats.forEach((v, i) => { ctx.fillStyle = P.c1; ctx.beginPath(); ctx.arc(ch.X(LENS[i]), ch.Y(v.mean), i === li() ? 5.5 : 3.5, 0, 7); ctx.fill(); });
+      ST.stat("lt-o1", s.mean.toFixed(3)); ST.stat("lt-o2", s.lo.toFixed(3) + "<small> 이하</small>"); ST.stat("lt-o3", s.stride.toFixed(3));
+    }, { aspect: 0.5, minHeight: 300, maxHeight: 380 });
+    $("lt-go").onclick = () => { seed++; run(); };
+  }
+  function lotteryU(len, r) {
+    // 표가 같은 두 작업, 각각 len번의 타임 슬라이스가 필요. 슬라이스마다 남은 작업 중 하나를 추첨. U = 먼저 끝난 시각 ÷ 나중에 끝난 시각
+    const left = [len, len]; let t = 0, first = 0;
+    while (left[0] > 0 || left[1] > 0) { t++; const k = left[0] > 0 && left[1] > 0 ? r.int(2) : left[0] > 0 ? 0 : 1; if (--left[k] === 0 && !first) first = t; }
+    return first / t;
+  }
+  function strideSched(tickets, steps) {
+    // 보폭 = 10,000 ÷ 표. 통과값(pass)이 가장 작은 작업을 실행하고 보폭만큼 더한다. 동점이면 앞의 작업
+    const stride = tickets.map((n) => 10000 / n), pass = tickets.map(() => 0), out = [];
+    for (let s = 0; s < steps; s++) { let k = 0; for (let i = 1; i < pass.length; i++) if (pass[i] < pass[k]) k = i; out.push(k); pass[k] += stride[k]; }
+    return out;
+  }
+  function strideU(len) {
+    // 표가 같은 두 작업을 보폭 스케줄링으로: 각 작업이 len번 실행될 때까지
+    const seq = strideSched([100, 100], 2 * len), done = [0, 0]; let first = 0;
+    seq.forEach((k, t) => { if (++done[k] === len && !first) first = t + 1; });
+    return first / (2 * len);
+  }
+
+  /* CFS */
+  {
+    let res = null, view = null;
+    const tasks = () => { const t = [{ nice: a() }, { nice: b() }]; if (c() === "cpu") t.push({ nice: 0 }); if (c() === "io") t.push({ nice: 0, run: 2, sleep: 8 }); return t; };
+    const calc = () => { res = cfsSim(tasks(), 300, 2); if (view) view.redraw(); };
+    const sign = (v) => (v > 0 ? "+" + v : String(v));
+    const a = ST.range("cf-a", sign, calc), b = ST.range("cf-b", sign, calc), c = ST.seg("cf-c", calc);
+    calc();
+    view = ST.canvas("#cv-cf", (ctx, w, h) => {
+      const P = ST.palette(), col = [P.c1, P.c2, P.c3], n = res.share.length, H = res.own.length;
+      const vMax = Math.max(10, Math.ceil(OS.max(res.trace[H - 1]) / 20) * 20);
+      const ch = ST.chart(ctx, { x: 58, y: 16, w: w - 76, h: h - 16 - 46 - 34 }, { x: [0, H], y: [0, vMax], xLabel: "실제 시간(ms)", yLabel: "vruntime(ms)",
+        series: OS.range(n, (k) => ({ data: [[0, 0]].concat(res.trace.map((v, t) => [t + 1, v[k]])), color: col[k], width: 2 })) });
+      const yb = h - 30; res.own.forEach((k, t) => { if (k < 0) return; ctx.fillStyle = col[k]; ctx.fillRect(ch.X(t), yb, ch.X(t + 1) - ch.X(t) + 0.3, 12); });
+      ST.text(ctx, "실행", 8, yb + 6, { size: 11, color: P.dim });
+      const ws = tasks().map((x) => niceWeight(x.nice)), cpuW = tasks().map((x, i) => (x.sleep ? 0 : ws[i]));
+      ST.stat("cf-o1", ST.pct(res.share[0])); ST.stat("cf-o2", ST.pct(res.share[1])); ST.stat("cf-o3", n > 2 ? ST.pct(res.share[2]) : "—");
+      ST.stat("cf-o4", c() === "io" ? ST.pct(cpuW[0] / OS.sum(cpuW)) + "<small> (남는 CPU 중)</small>" : ST.pct(ws[0] / OS.sum(ws)));
+    }, { aspect: 0.5, minHeight: 320, maxHeight: 400 });
+  }
+  function niceWeight(nice) {
+    // 리눅스 커널 sched_prio_to_weight 표(nice −20 … 19). nice 0 = 1024
+    return [88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916, 9548, 7620, 6100, 4904, 3906, 3121, 2501, 1991, 1586, 1277, 1024, 820, 655, 526, 423, 335, 272, 215, 172, 137, 110, 87, 70, 56, 45, 36, 29, 23, 18, 15][nice + 20];
+  }
+  function cfsSim(tasks, horizon, gran) {
+    // 1 ms 단위. tasks: [{nice, run, sleep}] (sleep = 0이면 CPU를 계속 원함). gran ms마다 vruntime이 가장 작은 태스크를 고른다.
+    // 실행한 만큼 vruntime += 1 × 1024 ÷ 가중치. 깨어난 태스크의 vruntime은 실행 가능한 태스크 중 가장 작은 값보다 작아지지 않게 당긴다.
+    const T = tasks.map((x, i) => ({ i, w: niceWeight(x.nice), run: x.run || Infinity, sleep: x.sleep || 0, v: 0, cpu: 0, left: x.run || Infinity, sleepLeft: 0 }));
+    const own = [], trace = [];
+    let cur = null, held = 0;
+    for (let t = 0; t < horizon; t++) {
+      const able = T.filter((x) => x.sleepLeft === 0);
+      if (!cur || cur.sleepLeft > 0 || held >= gran) { cur = able.length ? able.reduce((m, x) => (x.v < m.v ? x : m)) : null; held = 0; }
+      own.push(cur ? cur.i : -1);
+      T.forEach((x) => { if (x.sleepLeft > 0 && --x.sleepLeft === 0) { const others = T.filter((y) => y !== x && y.sleepLeft === 0); if (others.length) x.v = Math.max(x.v, Math.min(...others.map((y) => y.v))); x.left = x.run; } });
+      if (cur) { cur.v += 1024 / cur.w; cur.cpu++; held++; if (--cur.left === 0 && cur.sleep) { cur.sleepLeft = cur.sleep; cur = null; } }
+      trace.push(T.map((x) => x.v));
+    }
+    return { own, trace, share: T.map((x) => x.cpu / horizon) };
+  }
+
+  /* 멀티코어 부하 균형 */
+  {
+    let seed = 1, res = null, view = null;
+    const calc = () => { res = balanceSim(cores(), pol(), mig(), seed); if (view) view.resize(); };
+    const cores = ST.range("lb-c", (v) => v + "개", calc), pol = ST.seg("lb-p", calc), mig = ST.range("lb-m", (v) => v + " ms", calc);
+    calc();
+    view = ST.canvas("#cv-lb", (ctx, w, h) => {
+      const P = ST.palette(), n = cores(), x0 = w < 480 ? 44 : 58, x1 = w - 12, top = 10, lane = 30, T = Math.max(res.end, 1), X = (t) => x0 + ((x1 - x0) * t) / T;
+      for (let c = 0; c < n; c++) { const y = top + c * (lane + 6); ctx.fillStyle = P.faint; ctx.globalAlpha = 0.22; ctx.fillRect(x0, y, x1 - x0, lane); ctx.globalAlpha = 1; ST.text(ctx, "코어" + c, 4, y + lane / 2, { size: 11, bold: true }); }
+      res.segs.forEach((s) => { const y = top + s.core * (lane + 6); ctx.fillStyle = s.moved ? P.c3 : P.c1; ctx.fillRect(X(s.start), y, Math.max(1, X(s.end) - X(s.start) - 1), lane); });
+      const yb = top + n * (lane + 6);
+      ctx.strokeStyle = P.text; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(res.ideal), top - 4); ctx.lineTo(X(res.ideal), yb); ctx.stroke(); ctx.setLineDash([]);
+      const step = T > 400 ? 100 : T > 160 ? 50 : 20;
+      for (let t = 0; t <= T; t += step) ST.text(ctx, String(t), X(t), yb + 10, { align: "center", size: 10.5, color: P.dim, mono: true });
+      ST.text(ctx, "ms", x1, yb + 26, { align: "right", size: 10.5, color: P.dim });
+      ST.stat("lb-o1", ST.num(res.end) + "<small> ms</small>"); ST.stat("lb-o2", ms(res.ideal)); ST.stat("lb-o3", ST.num(res.idleWait) + "<small> ms</small>"); ST.stat("lb-o4", res.moves + "<small>개</small>");
+    }, { get height() { return 10 + cores() * 36 + 34; } });
+    $("lb-go").onclick = () => { seed++; calc(); };
+  }
+  function balanceSim(cores, policy, mig, seed) {
+    // 48개 작업이 시각 0에 도착. 길이(ms)는 로그정규(중앙값 6 ms, 꼬리가 김). 1 ms 단위.
+    // "rand": 무작위 코어에 배정, 옮기지 않음 · "short": 작업 수가 가장 적은 코어에 배정 · "steal": 무작위 배정 + 큐가 빈 코어가 가장 긴 큐의 뒤쪽 절반을 훔침(옮긴 작업은 mig ms가 더 걸림)
+    const r = OS.rng(seed), len = OS.range(48, () => Math.max(1, Math.round(r.lognormal(Math.log(6), 1)))), Q = OS.range(cores, () => []);
+    len.forEach((L, i) => { const k = policy === "short" ? Q.reduce((m, q, j) => (q.length < Q[m].length ? j : m), 0) : r.int(cores); Q[k].push({ i, left: L, moved: false }); });
+    const runN = new Array(cores).fill(null), segs = [];
+    let t = 0, idleWait = 0, moves = 0, done = 0;
+    while (done < len.length && t < 100000) {
+      for (let c = 0; c < cores; c++) {
+        if (!runN[c] && !Q[c].length && policy === "steal") {
+          let v = -1; Q.forEach((q, j) => { if (j !== c && q.length >= 2 && (v < 0 || q.length > Q[v].length)) v = j; });
+          if (v >= 0) { const take = Q[v].splice(Q[v].length - Math.floor(Q[v].length / 2)); take.forEach((x) => { x.moved = true; x.left += mig; moves++; }); Q[c].push(...take); }
+        }
+        if (!runN[c] && Q[c].length) { runN[c] = Q[c].shift(); runN[c].start = t; }
+      }
+      const waiting = Q.some((q) => q.length);
+      for (let c = 0; c < cores; c++) {
+        const x = runN[c];
+        if (!x) { if (waiting) idleWait++; continue; }
+        if (--x.left === 0) { segs.push({ core: c, i: x.i, start: x.start, end: t + 1, moved: x.moved }); runN[c] = null; done++; }
+      }
+      t++;
+    }
+    return { end: t, ideal: OS.sum(len) / cores, total: OS.sum(len), idleWait, moves, segs, len };
+  }
+
+  /* 실시간 */
+  {
+    const SETS = { a: [{ C: 2, T: 5 }, { C: 4, T: 7 }], b: [{ C: 1, T: 4 }, { C: 2, T: 6 }, { C: 1, T: 8 }], c: [{ C: 3, T: 6 }, { C: 4, T: 8 }], d: [{ C: 3, T: 5 }, { C: 3, T: 7 }] };
+    const gcd = (x, y) => (y ? gcd(y, x % y) : x);
+    let res = null, view = null;
+    const calc = () => { const T = SETS[set()], hp = T.reduce((m, x) => (m * x.T) / gcd(m, x.T), 1); res = { T, hp, s: rtSim(T, pol(), hp) }; if (view) view.resize(); };
+    const set = ST.seg("rt-set", calc), pol = ST.seg("rt-pol", calc);
+    calc();
+    view = ST.canvas("#cv-rt", (ctx, w, h) => {
+      const P = ST.palette(), col = [P.c1, P.c2, P.c3], { T, hp, s } = res, x0 = 40, x1 = w - 12, X = (t) => x0 + ((x1 - x0) * t) / hp, lane = 30, top = 22;
+      T.forEach((task, k) => {
+        const y = top + k * (lane + 22);
+        ctx.fillStyle = P.faint; ctx.globalAlpha = 0.13; ctx.fillRect(x0, y, x1 - x0, lane); ctx.globalAlpha = 1;
+        ST.text(ctx, "τ" + (k + 1), 8, y + lane / 2, { size: 12, bold: true });
+        s.tl.forEach((who, t) => { if (who === k) { ctx.fillStyle = col[k]; ctx.fillRect(X(t), y, Math.max(1, X(t + 1) - X(t) - 1), lane); } });
+        for (let t = 0; t <= hp; t += task.T) { ctx.fillStyle = P.dim; ctx.beginPath(); ctx.moveTo(X(t), y - 2); ctx.lineTo(X(t) - 4, y - 9); ctx.lineTo(X(t) + 4, y - 9); ctx.closePath(); ctx.fill(); }
+        s.miss.filter((m) => m.i === k).forEach((m) => { ctx.strokeStyle = P.bad; ctx.lineWidth = 3; const x = X(m.t), yy = y + lane / 2; ctx.beginPath(); ctx.moveTo(x - 7, yy - 7); ctx.lineTo(x + 7, yy + 7); ctx.moveTo(x + 7, yy - 7); ctx.lineTo(x - 7, yy + 7); ctx.stroke(); });
+      });
+      const yb = top + T.length * (lane + 22) - 10, step = hp > 40 ? (w < 480 ? 12 : 6) : w < 480 ? 7 : hp > 30 ? 5 : 2;
+      for (let t = 0; t <= hp; t += step) ST.text(ctx, String(t), X(t), yb, { align: "center", size: 10.5, color: P.dim, mono: true });
+      const U = OS.sum(T.map((x) => x.C / x.T)), n = T.length, bound = n * (Math.pow(2, 1 / n) - 1);
+      ST.stat("rt-o1", U.toFixed(3)); ST.stat("rt-o2", bound.toFixed(3)); ST.stat("rt-o3", s.miss.length + "<small>번</small>");
+      ST.stat("rt-o4", U > 1 ? "U > 1: 불가능" : U <= bound ? "RM·EDF 모두 보장" : "EDF만 보장");
+    }, { get height() { return 22 + res.T.length * 52 + 4; } });
+  }
+  function rtSim(tasks, policy, horizon) {
+    // 주기 작업 [{C, T}] (마감 = 다음 주기 시작). 1 단위씩 선점형으로 실행. "rm": 주기가 짧을수록 높은 고정 우선순위, "edf": 절대 마감이 가장 이른 작업.
+    // 마감까지 못 끝낸 작업은 놓친 것으로 기록하고 버린다. 동점이면 앞의 작업.
+    const jobs = [], tl = [], miss = [];
+    const order = tasks.map((x, i) => i).sort((a, b) => tasks[a].T - tasks[b].T || a - b), rank = []; order.forEach((i, k) => (rank[i] = k));
+    for (let t = 0; t < horizon; t++) {
+      tasks.forEach((x, i) => { if (t % x.T === 0) jobs.push({ i, left: x.C, dl: t + x.T }); });
+      for (let k = jobs.length - 1; k >= 0; k--) if (jobs[k].dl <= t) { miss.push({ i: jobs[k].i, t: jobs[k].dl }); jobs.splice(k, 1); }
+      let b = -1;
+      jobs.forEach((j, k) => { if (b < 0) { b = k; return; } const B = jobs[b]; if (policy === "rm" ? rank[j.i] < rank[B.i] : j.dl < B.dl || (j.dl === B.dl && j.i < B.i)) b = k; });
+      tl.push(b < 0 ? -1 : jobs[b].i);
+      if (b >= 0 && --jobs[b].left === 0) jobs.splice(b, 1);
+    }
+    jobs.forEach((j) => { if (j.dl <= horizon) miss.push({ i: j.i, t: j.dl }); });
+    return { tl, miss };
+  }
+})();
+</script>
+</body>
+</html>

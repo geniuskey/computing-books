@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>운영체제는 무엇을 하는가 · OSBook</title>
+<meta name="description" content="프로그램 여럿이 컴퓨터 한 대를 나눠 쓸 때 생기는 문제를 시분할, 다중 프로그래밍, 잃어버린 갱신, 지연 쓰기를 직접 돌려 보며 가상화·동시성·영속성·보호로 정리한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="intro">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 01</div>
+    <h1>운영체제는 무엇을 하는가</h1>
+    <p class="lead">가상의 사진 공유 서비스 ‘모아앨범’의 서버에서 <code>ps -e</code>를 실행하면 프로세스가 수백 개 나온다. 웹 서버 작업자 수십 개, 썸네일을 만드는 작업자, 데이터베이스, 로그 수집기, 관리자가 접속한 셸까지. 그런데 CPU 코어는 8개, 메모리는 16 GiB, SSD는 하나뿐이다. 그래도 프로그램들은 저마다 컴퓨터를 혼자 쓰는 것처럼 짜여 있고, 서로의 메모리를 망가뜨리지 않으며, 전원이 꺼져도 올린 사진은 남는다. 이 장에서는 이 모든 일을 뒤에서 처리하는 소프트웨어, <b>운영체제</b>가 맡은 일을 네 가지로 정리하고, 그 일들이 왜 어려운지 직접 돌려 보며 확인한다.</p>
+    <ul class="objectives">
+      <li>운영체제가 없을 때 프로그램 여럿이 컴퓨터 한 대를 나눠 쓰면 생기는 문제를 설명한다.</li>
+      <li>일괄 처리에서 시분할로 넘어온 이유를 응답 시간으로 설명한다.</li>
+      <li>CPU와 메모리의 가상화가 무엇을 숨기고 무엇을 비용으로 내는지 안다.</li>
+      <li>다중 프로그래밍의 CPU 이용률 1 − pⁿ을 계산하고, 그 가정이 깨지는 경우를 찾는다.</li>
+      <li>동시성과 영속성이 어려운 이유를 잃어버린 갱신과 지연 쓰기로 설명한다.</li>
+      <li>정책과 메커니즘을 구분하고, 이 책의 여섯 부가 어떤 문제를 다루는지 안다.</li>
+    </ul>
+  </header>
+
+  <section id="without">
+    <h2>운영체제가 없다면</h2>
+    <p>전자 공작용 마이크로컨트롤러 보드에 올리는 프로그램은 대개 운영체제 없이 돈다. 전원이 들어오면 CPU는 정해진 주소의 명령부터 실행하고, 프로그램은 센서를 읽고 LED를 켜는 일을 끝없는 반복문 안에서 되풀이한다. 장치의 레지스터를 직접 읽고 쓰며, 메모리의 어느 칸을 쓸지도 프로그램이 정한다. 프로그램이 하나뿐이고 그 프로그램을 쓴 사람이 기계 전체를 알기 때문에 이 방식으로 충분하다. 이렇게 하드웨어 위에서 바로 도는 방식을 <span class="term">베어메탈</span><span class="en">(bare metal)</span>이라고 부른다.</p>
+    <p>모아앨범 서버에서 같은 방식을 쓴다고 상상해 보자. 웹 서버와 썸네일 작업자가 같은 메모리 주소를 쓰기로 정해 버리면 한쪽이 다른 쪽의 데이터를 덮어쓴다. 썸네일 작업자가 반복문 안에서 버그로 멈추지 않으면 웹 서버는 영영 CPU를 받지 못한다. 두 프로그램이 SSD의 같은 블록에 각자 파일을 쓰면 둘 다 망가진다. 새 SSD로 바꾸면 모든 프로그램이 새 장치의 명령 형식에 맞게 다시 짜여야 한다. 프로그램끼리 미리 약속을 정하면 된다고 생각할 수 있지만, 서로 모르는 사람이 쓴 프로그램 수백 개가 모든 약속을 지키리라고 기대할 수는 없다.</p>
+    <p>그래서 하드웨어와 프로그램 사이에 심판이자 관리자 역할을 하는 소프트웨어를 둔다. 그것이 <span class="term">운영체제</span><span class="en">(operating system, OS)</span>다. 운영체제 가운데 CPU의 특권 모드에서 돌며 하드웨어를 직접 다루는 핵심 부분을 <span class="term">커널</span><span class="en">(kernel)</span>이라고 한다. 셸, 시스템 라이브러리, 서비스 관리자처럼 일반 프로그램으로 도는 부분도 넓은 의미의 운영체제에 들어간다. 이 책에서 “운영체제가 한다”고 할 때는 대개 커널이 하는 일을 가리킨다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 340" style="min-width:620px" role="img" aria-label="응용 프로그램, 시스템 콜 경계, 커널의 다섯 부분, 하드웨어가 위에서 아래로 쌓인 그림">
+        <g class="f-surface s-line" style="stroke-width:1.2"><rect x="20" y="20" width="175" height="54" rx="10"/><rect x="215" y="20" width="175" height="54" rx="10"/><rect x="410" y="20" width="175" height="54" rx="10"/><rect x="605" y="20" width="175" height="54" rx="10"/></g>
+        <g class="t" text-anchor="middle"><text x="107" y="52">모아앨범 웹 서버</text><text x="302" y="52">썸네일 작업자</text><text x="497" y="52">데이터베이스</text><text x="692" y="52">셸 · 관리 도구</text></g>
+        <path d="M20 100 H780" class="s-acc" stroke-dasharray="6 5"/>
+        <text x="20" y="93" class="t-dim">사용자 모드</text><text x="20" y="117" class="t-dim">커널 모드</text>
+        <text x="400" y="94" text-anchor="middle" class="t-acc">시스템 콜 인터페이스(read, write, fork, mmap …)</text>
+        <rect x="14" y="126" width="772" height="112" rx="12" class="f-acc-soft"/>
+        <text x="28" y="146" class="t-mono">커널</text>
+        <g class="f-elev s-line"><rect x="24" y="156" width="140" height="70" rx="8"/><rect x="178" y="156" width="140" height="70" rx="8"/><rect x="332" y="156" width="140" height="70" rx="8"/><rect x="486" y="156" width="140" height="70" rx="8"/><rect x="640" y="156" width="140" height="70" rx="8"/></g>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="94" y="186">프로세스·</text><text x="248" y="186">메모리 관리</text><text x="402" y="186">파일 시스템</text><text x="556" y="186">네트워크</text><text x="710" y="186">장치 드라이버</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="94" y="208">스케줄링(3–6장)</text><text x="248" y="208">(11–14장)</text><text x="402" y="208">(16–17장)</text><text x="556" y="208">(NetworkBook)</text><text x="710" y="208">(15장)</text></g>
+        <g class="f-surface s-line" style="stroke-width:1.2"><rect x="20" y="262" width="175" height="54" rx="10"/><rect x="215" y="262" width="175" height="54" rx="10"/><rect x="410" y="262" width="175" height="54" rx="10"/><rect x="605" y="262" width="175" height="54" rx="10"/></g>
+        <g class="t" text-anchor="middle"><text x="107" y="294">CPU 코어 8개</text><text x="302" y="294">메모리 16 GiB</text><text x="497" y="294">NVMe SSD</text><text x="692" y="294">네트워크 카드</text></g>
+        <text x="20" y="335" class="t-dim">하드웨어</text>
+      </svg></div>
+      <figcaption><b>그림 1-1.</b> 모아앨범 서버의 층. 응용 프로그램은 하드웨어를 직접 만지지 않고 시스템 콜이라는 정해진 창구로 커널에 부탁한다. 창구 아래의 커널만 특권 모드에서 돌며 CPU 시간, 메모리, 파일, 장치를 나눠 준다(<a href="kernel.html">2장</a>).</figcaption>
+    </figure>
+    <p>운영체제가 하는 일은 크게 네 가지로 묶을 수 있다. 하나의 자원을 여럿이 각자 가진 것처럼 보이게 하는 <b>가상화</b>, 동시에 일어나는 일들이 데이터를 망가뜨리지 않게 하는 <b>동시성</b> 관리, 전원이 꺼져도 데이터를 남기는 <b>영속성</b>, 그리고 프로그램끼리, 사용자끼리 서로를 해치지 못하게 막는 <b>보호</b>다. 앞의 세 가지는 Remzi·Andrea Arpaci-Dusseau의 교재 <i>Operating Systems: Three Easy Pieces</i>가 쓴 분류이고, 이 책도 그 틀을 따른다. 네 가지는 서로 얽혀 있다. 가상화를 하면 여러 실행 흐름이 생기므로 동시성 문제가 따라오고, 보호는 가상화가 제대로 되어야 가능하다.</p>
+    <div class="callout analogy"><strong>비유: 건물 관리인</strong><p>운영체제는 사무실 수백 개가 들어선 건물의 관리인과 비슷하다. 회의실을 시간 단위로 나눠 빌려주고(CPU), 층마다 호수를 정해 각자 자기 방만 열 수 있게 하고(메모리와 보호), 공용 창고에 맡긴 짐을 잃어버리지 않게 장부를 쓴다(파일 시스템). 비유가 깨지는 곳도 있다. 관리인은 한 사람이지만 커널은 따로 도는 관리자가 아니라, 프로그램이 부탁하거나 장치가 신호를 보낼 때마다 그 자리에서 깨어나 일한다.</p></div>
+  </section>
+
+  <section id="history">
+    <h2>일괄 처리에서 시분할로</h2>
+    <p>초기 컴퓨터는 매우 비쌌고 한 번에 한 작업만 실행했다. 사용자는 천공 카드에 프로그램을 담아 운영 요원에게 맡기고, 요원은 작업을 모아 순서대로 기계에 넣었다. 이를 <span class="term">일괄 처리</span><span class="en">(batch processing)</span>라고 한다. 기계가 쉬지 않는다는 점에서는 효율적이었지만, 사용자는 결과를 받기까지 몇 시간을 기다려야 했고 오타 하나를 고치는 데 하루가 걸리기도 했다.</p>
+    <p>해결책은 CPU를 아주 짧은 조각으로 잘라 여러 사용자에게 돌아가며 나눠 주는 것이었다. 한 사람에게 주는 시간 조각이 충분히 짧으면 모든 사람이 컴퓨터를 혼자 쓰는 것처럼 느낀다. 이것이 <span class="term">시분할</span><span class="en">(time sharing)</span>이다. MIT의 CTSS가 1961년에 시분할을 시연했고, 그 경험은 Multics를 거쳐 1969년 벨 연구소에서 시작된 유닉스로 이어졌다. 오늘날 리눅스, macOS, 안드로이드는 모두 이 계보의 생각 위에 서 있다.</p>
+    <p>모아앨범 서버의 장면으로 차이를 재 보자. 관리자가 지난달 사진 전체를 다시 변환하는 일괄 작업을 시작했다. CPU 시간이 60초 걸리는 작업이다. 그사이 다른 관리자가 약 2초 간격으로 짧은 명령을 다섯 번 입력한다. 명령 하나는 CPU 시간이 50 ms다. 코어 하나만 있다고 하자.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>방식</th><th>명령 다섯 개의 응답 시간(입력부터 결과까지)</th><th>평균</th><th>긴 작업이 끝난 시각</th></tr></thead>
+      <tbody>
+        <tr><td>일괄 처리: 먼저 온 작업을 끝까지</td><td class="num">57.92 · 55.73 · 54.20 · 51.99 · 50.37초</td><td class="num">54.04초</td><td class="num">60.00초</td></tr>
+        <tr><td>시분할: 100 ms씩 돌아가며</td><td class="num">0.12 · 0.13 · 0.10 · 0.09 · 0.07초</td><td class="num">0.10초</td><td class="num">60.25초</td></tr>
+      </tbody>
+    </table></div>
+    <p>시분할로 바꾸면 명령의 평균 응답 시간이 54.04초에서 0.10초로, 약 530분의 1이 된다. 긴 작업은 명령 다섯 개가 쓴 0.25초만큼 늦게 끝날 뿐이다. 응답 시간이 0.07초에서 0.13초까지 흩어지는 이유는 명령이 도착한 순간 긴 작업이 시간 조각의 어디쯤에 있었는지가 다르기 때문이다. 조각이 끝날 무렵 도착하면 거의 바로 실행되고, 조각이 막 시작된 뒤에 도착하면 그 조각이 끝날 때까지 기다린다. 그래서 명령 자체의 50 ms에 0~100 ms의 기다림이 더해진다. 아래 시뮬레이터에서 시간 조각의 길이를 바꿔 보자.</p>
+
+    <div class="sim" id="sim-batch">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>긴 일괄 작업 옆에서 짧은 명령 실행하기</h3></div>
+      <div class="sim-view"><canvas id="cv-bt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>긴 작업(사진 일괄 변환, CPU 60초)</span><span><i style="background:var(--c2)"></i>관리자의 짧은 명령(각 CPU 50 ms)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>CPU를 나누는 방식</span><div class="seg" id="bt-pol"><button data-value="fcfs">일괄 처리(먼저 온 작업을 끝까지)</button><button data-value="rr" class="on">시분할(조각씩 돌아가며)</button></div></div>
+        <label class="ctrl"><span>시간 조각 <output id="bt-q-out"></output></span><input type="range" id="bt-q" min="10" max="2000" step="10" value="100"></label>
+        <label class="ctrl"><span>명령 수(약 2초 간격) <output id="bt-n-out"></output></span><input type="range" id="bt-n" min="1" max="10" value="5"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">명령의 평균 응답 시간</span><span class="v" id="bt-o1">—</span></div>
+        <div class="stat"><span class="k">가장 오래 기다린 명령</span><span class="v" id="bt-o2">—</span></div>
+        <div class="stat"><span class="k">긴 작업이 끝난 시각</span><span class="v" id="bt-o3">—</span></div>
+        <div class="stat"><span class="k">작업을 바꾼 횟수</span><span class="v" id="bt-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 일괄 처리에서는 명령 수를 늘려도 모든 명령이 60초 뒤에야 실행된다. ② 시분할에서 시간 조각을 100 ms에서 2,000 ms까지 늘려 보자. 평균 응답 시간이 대략 조각 길이의 절반쯤씩 늘어난다. 반대로 조각을 명령(50 ms)보다 짧은 10 ms로 줄이면 명령도 조각으로 쪼개져 긴 작업과 번갈아 돌므로 응답이 오히려 조금 늦어진다. ③ 조각을 줄일수록 작업을 바꾼 횟수가 늘어난다. 이 시뮬레이터는 작업을 바꾸는 데 드는 시간(문맥 교환)을 0으로 두었다. 그 비용은 아래 시분할 시뮬레이터와 <a href="scheduling.html">5장</a>에서 다룬다. 계산은 <code>OS.schedule</code>로 실제 배치한 결과다.</div>
+    </div>
+  </section>
+
+  <section id="virtualization">
+    <h2>가상화: 하나를 여럿처럼</h2>
+    <p>시분할은 <span class="term">가상화</span><span class="en">(virtualization)</span>의 한 예다. 운영체제는 실제로는 하나뿐이거나 몇 개뿐인 자원을, 각 프로그램이 저마다 하나씩 가진 것처럼 보이게 한다. CPU의 경우 운영체제는 실행 중인 프로그램을 <span class="term">프로세스</span><span class="en">(process)</span>라는 단위로 다룬다(<a href="process.html">3장</a>). 프로세스마다 레지스터 값과 다음에 실행할 명령의 위치를 저장해 두었다가, 차례가 오면 그 값을 CPU에 되돌려 놓고 실행을 이어 간다. 이렇게 실행 중인 프로세스를 바꾸는 일을 <span class="term">문맥 교환</span><span class="en">(context switch)</span>이라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 240" style="min-width:620px" role="img" aria-label="세 프로세스가 CPU 하나를 10 ms씩 돌아가며 쓰고, 그 사이마다 1 ms의 문맥 교환이 끼는 간트 차트">
+        <g class="t" style="font-weight:700"><text x="20" y="58">A</text><text x="20" y="98">B</text><text x="20" y="138">C</text></g>
+        <text x="20" y="178" class="t-dim">문맥 교환</text>
+        <g class="s-line" style="stroke-width:1"><path d="M90 30 V196"/></g>
+        <rect x="90" y="40" width="100" height="26" rx="3" style="fill:var(--c1)"/>
+        <rect x="190" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <rect x="200" y="80" width="100" height="26" rx="3" style="fill:var(--c2)"/>
+        <rect x="300" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <rect x="310" y="120" width="100" height="26" rx="3" style="fill:var(--c3)"/>
+        <rect x="410" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <rect x="420" y="40" width="100" height="26" rx="3" style="fill:var(--c1)"/>
+        <rect x="520" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <rect x="530" y="80" width="100" height="26" rx="3" style="fill:var(--c2)"/>
+        <rect x="630" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <rect x="640" y="120" width="100" height="26" rx="3" style="fill:var(--c3)"/>
+        <rect x="740" y="160" width="10" height="26" rx="3" class="f-warn-soft"/>
+        <path d="M190 30 H420" class="s-acc" stroke-dasharray="4 4"/><text x="305" y="24" text-anchor="middle" class="t-acc">A가 다시 CPU를 받기까지 23 ms</text>
+        <path d="M90 200 H750" class="s-axis"/>
+        <g class="t-mono" text-anchor="middle"><text x="90" y="220">0</text><text x="190" y="220">10</text><text x="290" y="220">20</text><text x="390" y="220">30</text><text x="490" y="220">40</text><text x="590" y="220">50</text><text x="690" y="220">60</text></g>
+        <text x="770" y="220" class="t-dim" text-anchor="end">ms</text>
+      </svg></div>
+      <figcaption><b>그림 1-2.</b> 프로세스 A·B·C가 CPU 하나를 10 ms씩 돌아가며 쓰고, 바꿀 때마다 문맥 교환에 1 ms가 든다고 가정한 간트 차트(<code>OS.schedule</code>의 라운드 로빈 결과). 66 ms 가운데 6 ms, 즉 11분의 1이 교환에 쓰였다. 각 프로세스는 CPU의 3분의 1보다 조금 적게 받으며, 한 번 CPU를 내준 뒤 23 ms를 기다린다.</figcaption>
+    </figure>
+    <p>그림 1-2에서 보듯 가상화는 공짜가 아니다. 프로세스를 바꿀 때마다 레지스터를 저장하고 복원하는 시간이 들고, 새로 올라온 프로세스는 이전 프로세스가 채워 둔 CPU 캐시 덕을 보지 못한다. 시간 조각을 짧게 하면 각 프로세스가 기다리는 시간이 짧아져 반응이 좋아지지만, 교환에 버리는 비율이 커진다. 조각 길이 q와 교환 비용 c에 대해 교환에 쓰는 시간의 비율은 c ÷ (q + c)다. q = 10 ms, c = 1 ms이면 1 ÷ 11 ≈ 9.1%다. 실제 문맥 교환의 직접 비용은 대개 수 µs 수준이어서 이 그림처럼 크지 않지만, 캐시가 식는 간접 비용까지 생각하면 조각을 무작정 줄일 수 없다는 결론은 같다.</p>
+
+    <div class="sim" id="sim-timeshare">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>CPU 하나로 프로세스 여럿을 돌리면</h3></div>
+      <div class="sim-view"><canvas id="cv-ts"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A</span><span><i style="background:var(--c2)"></i>B</span><span><i style="background:var(--c3)"></i>C</span><span><i style="background:var(--c4)"></i>D</span><span><i style="background:var(--c5)"></i>E</span><span><i style="background:var(--text-dim)"></i>문맥 교환</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>프로세스 수 <output id="ts-n-out"></output></span><input type="range" id="ts-n" min="1" max="5" value="3"></label>
+        <label class="ctrl"><span>시간 조각 q <output id="ts-q-out"></output></span><input type="range" id="ts-q" min="1" max="50" value="10"></label>
+        <label class="ctrl"><span>문맥 교환 비용 c <output id="ts-c-out"></output></span><input type="range" id="ts-c" min="0" max="5" step="0.5" value="1"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">프로세스 하나가 받는 CPU 몫</span><span class="v" id="ts-o1">—</span></div>
+        <div class="stat"><span class="k">교환에 버리는 비율</span><span class="v" id="ts-o2">—</span></div>
+        <div class="stat"><span class="k">A가 CPU를 기다리는 가장 긴 간격</span><span class="v" id="ts-o3">—</span></div>
+        <div class="stat"><span class="k">1초에 일어나는 교환</span><span class="v" id="ts-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 교환 비용을 0으로 두면 각 프로세스는 정확히 CPU의 1/n을 받는다. 각자 느린 CPU를 하나씩 가진 셈이다. ② 교환 비용을 1 ms로 두고 시간 조각을 50 ms에서 1 ms로 줄여 보자. 기다리는 간격은 짧아지지만 1 ms 조각에서는 CPU 시간의 절반을 교환에 버린다. ③ 프로세스를 늘리면 간격이 (n − 1)q + nc로 늘어난다. 모든 프로세스가 CPU만 쓰고 I/O를 하지 않으며, 조각마다 차례대로 돌아가는(라운드 로빈) 단순한 모형이다. 차트는 처음 120 ms만 보여 준다.</div>
+    </div>
+
+    <p>메모리도 가상화한다. 같은 프로그램을 두 번 실행해 각 프로세스에서 변수의 주소를 찍어 보면 주소 공간 배치 무작위화(<a href="security.html">18장</a>)를 끈 상태에서는 두 프로세스가 똑같은 주소를 출력한다. 그런데 한 프로세스에서 그 변수를 바꿔도 다른 프로세스의 값은 바뀌지 않는다. 두 프로세스가 보는 주소는 실제 메모리 칸의 번호가 아니라 운영체제와 CPU가 함께 번역하는 <span class="term">가상 주소</span><span class="en">(virtual address)</span>이기 때문이다. 각 프로세스는 자기만의 <span class="term">주소 공간</span><span class="en">(address space)</span>을 가진다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="두 프로세스의 같은 가상 주소가 서로 다른 물리 메모리 칸으로 번역되는 그림">
+        <g class="t" style="font-weight:700" text-anchor="middle"><text x="120" y="26">프로세스 1의 주소 공간</text><text x="400" y="26">물리 메모리(RAM)</text><text x="680" y="26">프로세스 2의 주소 공간</text></g>
+        <g class="f-surface s-line"><rect x="50" y="40" width="140" height="210" rx="8"/><rect x="610" y="40" width="140" height="210" rx="8"/><rect x="330" y="40" width="140" height="210" rx="8"/></g>
+        <g class="t-dim" text-anchor="middle" style="font-size:12px"><text x="120" y="66">스택</text><text x="120" y="160">힙</text><text x="680" y="66">스택</text><text x="680" y="160">힙</text></g>
+        <rect x="58" y="186" width="124" height="30" rx="5" style="fill:var(--c1)" opacity=".85"/><text x="120" y="206" text-anchor="middle" class="t-mono" style="fill:var(--on-accent)">0x601040</text>
+        <rect x="618" y="186" width="124" height="30" rx="5" style="fill:var(--c2)" opacity=".85"/><text x="680" y="206" text-anchor="middle" class="t-mono" style="fill:var(--on-accent)">0x601040</text>
+        <g class="s-line" style="stroke-width:.8" stroke-dasharray="3 3"><path d="M330 75 H470"/><path d="M330 110 H470"/><path d="M330 145 H470"/><path d="M330 180 H470"/><path d="M330 215 H470"/></g>
+        <rect x="338" y="80" width="124" height="25" rx="4" style="fill:var(--c2)" opacity=".85"/><text x="400" y="97" text-anchor="middle" class="t-mono" style="fill:var(--on-accent);font-size:11px">칸 0x2C000 부근</text>
+        <rect x="338" y="185" width="124" height="25" rx="4" style="fill:var(--c1)" opacity=".85"/><text x="400" y="202" text-anchor="middle" class="t-mono" style="fill:var(--on-accent);font-size:11px">칸 0x7A000 부근</text>
+        <path d="M182 201 C 260 201, 260 197, 336 197" class="s-acc" fill="none"/><path d="M618 201 C 540 201, 540 92, 464 92" class="s-acc2" fill="none"/>
+        <text x="258" y="236" text-anchor="middle" class="t-dim">번역(페이지 테이블)</text><text x="542" y="236" text-anchor="middle" class="t-dim">번역(페이지 테이블)</text>
+      </svg></div>
+      <figcaption><b>그림 1-3.</b> 두 프로세스가 같은 가상 주소 0x601040에 변수를 두어도 서로 다른 물리 메모리 칸으로 번역된다. 번역은 CPU의 메모리 관리 장치(MMU)가 프로세스마다 다른 페이지 테이블을 보고 한다(<a href="paging.html">12장</a>). 물리 주소는 예시다.</figcaption>
+    </figure>
+    <p>메모리 가상화 덕분에 프로그램을 짤 때 다른 프로그램이 어느 주소를 쓰는지 신경 쓰지 않아도 되고, 버그 난 프로그램이 다른 프로그램의 메모리를 망가뜨리지도 못한다. 대가도 있다. 메모리를 읽을 때마다 주소를 번역해야 하므로 CPU에 번역 결과를 기억하는 장치(TLB)가 필요하고, 번역표 자체도 메모리를 차지한다. 또 실제 메모리보다 큰 주소 공간을 주다 보면 디스크와 메모리 사이를 오가는 비용이 생긴다(<a href="replace.html">13장</a>). 가상화는 항상 “무엇을 숨기고, 그 대가로 무엇을 내는가”의 문제다.</p>
+  </section>
+
+  <section id="multiprog">
+    <h2>다중 프로그래밍: CPU를 놀리지 않기</h2>
+    <p>시분할이 사람의 기다림을 줄이는 방법이라면, <span class="term">다중 프로그래밍</span><span class="en">(multiprogramming)</span>은 기계의 기다림을 줄이는 방법이다. 프로그램은 CPU만 쓰지 않는다. 디스크에서 사진을 읽거나 네트워크로 응답을 보내는 동안 CPU는 할 일이 없다. 그 시간에 메모리에 올라와 있는 다른 프로그램을 실행하면 CPU를 놀리지 않을 수 있다.</p>
+    <p>얼마나 많이 올려 두어야 할까? 가장 단순한 어림은 이렇다. 프로세스 하나가 시간의 비율 p만큼 I/O를 기다린다고 하자. 프로세스 n개가 서로 상관없이 I/O를 기다린다면, n개가 <b>모두 동시에</b> 기다릴 확률은 pⁿ이고 그때만 CPU가 논다.</p>
+    <div class="formula">\[ \text{CPU 이용률} \approx 1 - p^{\,n} \]<div class="where">p: 프로세스 하나가 I/O를 기다리는 시간의 비율, n: 메모리에 올라와 있는 프로세스 수. 프로세스들이 서로 독립적으로 I/O를 기다린다고 가정한다.</div></div>
+    <p>p = 0.8이면, 즉 시간의 80%를 I/O 대기에 쓰는 프로그램이면 하나만 실행할 때 CPU 이용률은 20%다. 넷을 올리면 1 − 0.8⁴ = 59.0%, 열 개면 89.3%가 된다. 프로세스를 늘릴수록 이용률은 1에 다가가지만 하나를 더할 때 얻는 몫은 점점 줄어든다. 그리고 프로세스마다 메모리가 필요하므로 무한히 늘릴 수 없다. 메모리 관리가 CPU 이용률과 이어지는 지점이다.</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 300" role="img" aria-label="I/O 대기 비율이 50%, 80%, 95%일 때 프로세스 수에 따른 CPU 이용률 곡선">
+        <path d="M90 50 V250 H760" class="s-axis"/>
+        <g class="s-line" style="stroke-width:.6" stroke-dasharray="2 4"><path d="M90 150 H760"/><path d="M90 100 H760"/></g>
+        <path d="M90 70 H760" class="s-acc" stroke-dasharray="5 4" style="stroke-width:1.2"/><text x="96" y="66" class="t-acc">90%</text>
+        <polyline points="145,150 200,100 255,75 310,62.5 365,56.3 420,53.1 475,51.6 530,50.8 585,50.4 640,50.2 695,50.1 750,50" fill="none" style="stroke:var(--c3);stroke-width:2.2"/>
+        <polyline points="145,210 200,178 255,152.4 310,131.9 365,115.5 420,102.4 475,91.9 530,83.6 585,76.8 640,71.5 695,67.2 750,63.7" fill="none" style="stroke:var(--c1);stroke-width:2.6"/>
+        <polyline points="145,240 200,230.5 255,221.5 310,212.9 365,204.8 420,197 475,189.7 530,182.7 585,176 640,169.7 695,163.8 750,158.1" fill="none" style="stroke:var(--c2);stroke-width:2.2"/>
+        <circle cx="695" cy="67.2" r="5" style="fill:var(--c1)"/><text x="690" y="88" text-anchor="end" class="t">p = 0.8, n = 11에서 91.4%</text>
+        <text x="760" y="44" text-anchor="end" class="t-dim">p = 0.5</text><text x="760" y="146" text-anchor="end" class="t-dim">p = 0.95</text><text x="300" y="150" class="t-dim">p = 0.8</text>
+        <g class="t-mono" text-anchor="end"><text x="82" y="254">0%</text><text x="82" y="154">50%</text><text x="82" y="54">100%</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="145" y="270">1</text><text x="310" y="270">4</text><text x="420" y="270">6</text><text x="585" y="270">9</text><text x="750" y="270">12</text></g>
+        <text x="425" y="294" text-anchor="middle" class="t-dim">메모리에 올린 프로세스 수 n</text>
+        <text x="20" y="160" class="t-dim" transform="rotate(-90 20 160)" text-anchor="middle">CPU 이용률 1 − pⁿ</text>
+      </svg>
+      <figcaption><b>그림 1-4.</b> 단순 공식 1 − pⁿ으로 계산한 CPU 이용률. I/O를 오래 기다리는 프로그램(p = 0.95)일수록 CPU를 채우는 데 많은 프로세스가 필요하다. p = 0.8이면 90%를 넘기는 데 11개가 필요하다.</figcaption>
+    </figure>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">시간의 80%를 I/O 대기에 쓰는 프로세스를 늘려 CPU 이용률을 90% 넘게 만들고 싶다. 그런데 모든 프로세스가 디스크 <b>하나</b>에 줄을 서서 I/O를 한다면, 프로세스를 20개 올렸을 때 CPU 이용률은 어떻게 될까?</p><p class="wi-hint">답을 고른 뒤 아래 시뮬레이터에서 I/O 방식을 ‘디스크 하나’로 바꾸고 프로세스 수를 늘려 보자.</p><div class="opts">
+      <button class="opt">공식대로 약 99%가 된다</button><button class="opt">약 90%에서 멈춘다</button><button class="opt" data-correct>25% 근처에서 더 오르지 않는다</button>
+    </div><div class="quiz-exp">프로세스 하나가 한 번 돌 때 CPU를 평균 2 ms, 디스크를 평균 8 ms 쓴다. 디스크가 하나뿐이면 디스크는 아무리 바빠도 10 ms 동안 프로세스 1.25개분의 일만 처리하므로, CPU에 일이 들어오는 속도가 디스크의 속도에 묶인다. CPU 이용률의 상한은 2 ÷ 8 = 25%다. 공식 1 − pⁿ은 I/O끼리 서로 기다리지 않는다고 가정하므로 이 상황을 놓친다. 병목인 자원을 늘리지 않으면 프로세스를 늘려도 소용없다.</div></div>
+
+    <div class="sim" id="sim-multiprog">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>프로세스를 몇 개 올려야 CPU가 바쁠까</h3></div>
+      <div class="sim-view"><canvas id="cv-mp"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>단순 공식 1 − pⁿ</span><span><i style="background:var(--c1)"></i>시뮬레이션한 CPU 이용률</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>프로세스 수 n <output id="mp-n-out"></output></span><input type="range" id="mp-n" min="1" max="12" value="4"></label>
+        <label class="ctrl"><span>I/O를 기다리는 비율 p <output id="mp-p-out"></output></span><input type="range" id="mp-p" min="50" max="95" step="5" value="80"></label>
+        <div class="ctrl"><span>I/O 장치</span><div class="seg" id="mp-io"><button data-value="own" class="on">프로세스마다 따로</button><button data-value="shared">디스크 하나를 함께</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="mp-go">다시 실행</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">공식 1 − pⁿ</span><span class="v" id="mp-o1">—</span></div>
+        <div class="stat"><span class="k">시뮬레이션한 이용률</span><span class="v" id="mp-o2">—</span></div>
+        <div class="stat"><span class="k">CPU 차례를 기다린 평균 시간</span><span class="v" id="mp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘프로세스마다 따로’에서 n을 늘려 보자. 점이 공식보다 위에 있다. 공식의 p는 프로세스가 혼자 돌 때의 I/O 비율인데, 여럿이 돌면 CPU 차례를 기다리는 시간이 생겨 각자 I/O에 쓰는 비율이 줄기 때문이다. 공식은 대략적인 어림일 뿐이다. ② ‘디스크 하나를 함께’로 바꾸면 n을 12까지 늘려도 이용률이 (1 − p) ÷ p를 넘지 못한다. ③ CPU 차례를 기다리는 시간도 함께 보자. CPU가 바빠질수록 프로세스 하나하나는 더 오래 기다린다. 프로세스는 CPU를 평균 (1 − p) × 10 ms 쓰고 I/O를 평균 p × 10 ms 하기를 되풀이하며, 두 시간 모두 지수분포에서 뽑았다. CPU는 하나이고 먼저 온 순서로 처리한다. 프로세스 수마다 4초씩 실행한 결과다.</div>
+    </div>
+    <p>이 실험이 보여 주듯, 운영체제의 설계에는 “평균적으로는 이렇다”는 단순한 공식이 길잡이가 되지만 실제 성능은 자원끼리의 기다림이 결정한다. 이 기다림을 다루는 도구인 대기열과 리틀의 법칙은 <a href="io.html">15장</a>과 <a href="perf.html">20장</a>에서 다시 만난다.</p>
+  </section>
+
+  <section id="concurrency">
+    <h2>동시성: 함께 고치는 데이터</h2>
+    <p>가상화로 실행 흐름이 여럿 생기면 새로운 문제가 따라온다. 모아앨범 웹 서버가 스레드 여러 개로 요청을 처리하면서(<a href="thread.html">4장</a>) 오늘 올라온 사진 수를 변수 하나에 세고 있다고 하자. 코드로는 <code>count++</code> 한 줄이다. 그런데 CPU는 이 한 줄을 세 단계로 실행한다.</p>
+    <pre class="codebox"><span class="c">// count++ 가 기계어 수준에서 하는 일</span>
+mov  eax, [count]   <span class="c">; ① 메모리에서 count를 읽어 레지스터에</span>
+add  eax, <span class="n">1</span>         <span class="c">; ② 레지스터 값에 1을 더하고</span>
+mov  [count], eax   <span class="c">; ③ 레지스터 값을 메모리에 쓴다</span></pre>
+    <p>스레드 1이 ①을 실행해 100을 읽은 직후 시간 조각이 끝나 스레드 2로 넘어갔다고 하자. 스레드 2도 100을 읽고, 1을 더해 101을 쓴다. 다시 스레드 1의 차례가 오면 아까 읽어 둔 100에 1을 더해 101을 쓴다. 사진은 두 장 올라왔는데 count는 한 번만 늘었다. 이를 <span class="term">잃어버린 갱신</span><span class="en">(lost update)</span>이라고 하며, 결과가 실행 순서의 우연에 따라 달라지는 상황을 <span class="term">경쟁 상태</span><span class="en">(race condition)</span>라고 한다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">두 스레드가 같은 변수에 각자 1,000번씩 <code>count++</code>를 한다. 언제 다른 스레드로 넘어갈지는 운영체제가 정한다. 실행할 때마다 최종 값은 어떻게 될까?</p><p class="wi-hint">답을 고른 뒤 아래 시뮬레이터에서 전환 확률을 바꾸며 여러 번 실행해 보자.</p><div class="opts">
+      <button class="opt">언제나 2,000이다</button><button class="opt" data-correct>2,000 이하의 값이 실행마다 다르게 나온다</button><button class="opt">언제나 1,000이다</button>
+    </div><div class="quiz-exp">세 단계 사이에서 다른 스레드로 넘어가면 증가 하나가 사라질 수 있다. 넘어가는 시점이 매번 다르므로 결과도 매번 다르고, 2,000을 넘을 수는 없다. 전환이 드물면 대부분 2,000이 나와 버그가 숨어 있다가, 부하가 커져 전환이 잦아지면 드러난다. 멀티코어에서 두 스레드가 정말로 동시에 돌면 잃어버리는 증가가 더 많아질 수 있다.</div></div>
+
+    <div class="sim" id="sim-race">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>두 스레드의 count++를 100번 실행하면</h3></div>
+      <div class="sim-view"><canvas id="cv-rc"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>스레드마다 증가 횟수 N <output id="rc-n-out"></output></span><input type="range" id="rc-n" min="100" max="2000" step="100" value="1000"></label>
+        <div class="ctrl"><span>명령 하나를 실행한 뒤 다른 스레드로 넘어갈 확률</span><div class="seg" id="rc-s"><button data-value="0">0%</button><button data-value="0.001">0.1%</button><button data-value="0.01" class="on">1%</button><button data-value="0.1">10%</button><button data-value="0.5">50%</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="rc-go">100번 더 실행</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">기대한 값 2N</span><span class="v" id="rc-o1">—</span></div>
+        <div class="stat"><span class="k">100번의 평균 결과</span><span class="v" id="rc-o2">—</span></div>
+        <div class="stat"><span class="k">2N이 맞게 나온 실행</span><span class="v" id="rc-o3">—</span></div>
+        <div class="stat"><span class="k">가장 작은 결과</span><span class="v" id="rc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 전환 확률 0%는 한 스레드가 끝난 뒤 다른 스레드가 도는 경우다. 늘 2N이 나온다. ② 0.1%로 두고 N을 100으로 줄여 보자. 100번 중 80번 안팎은 맞는 값이 나온다. 작은 시험에서는 통과하다가 실제 운영에서 틀리는 버그가 이렇게 생긴다. ③ 50%로 올리면 증가의 상당 부분이 사라진다. CPU 하나에서 두 스레드가 번갈아 도는 모형이다. 증가 한 번은 읽기·더하기·쓰기 세 명령이고, 명령 하나를 마칠 때마다 정해진 확률로 다른 스레드로 넘어간다. 해결책인 원자 연산과 락은 <a href="race.html">7장</a>과 <a href="locks.html">8장</a>에서 다룬다.</div>
+    </div>
+    <p>동시성 문제는 운영체제 바깥의 응용 프로그램에서도 생기지만, 운영체제에게는 피할 수 없는 일상이다. 커널 자체가 여러 CPU 코어에서 동시에 돌며 프로세스 목록, 빈 메모리 목록, 파일 시스템의 자료구조를 함께 고치기 때문이다. 그래서 운영체제는 자기 자신을 위해서도, 응용 프로그램을 위해서도 동시성을 다루는 도구(락, 조건 변수, 세마포어)를 만든다. 이 책의 3부가 이 이야기다.</p>
+  </section>
+
+  <section id="persistence">
+    <h2>영속성: 꺼져도 남아야 한다</h2>
+    <p>메모리(DRAM)의 내용은 전원이 꺼지면 사라진다. 사용자가 올린 사진은 SSD 같은 비휘발성 장치에 남아야 한다. 운영체제는 장치의 블록 번호 대신 <b>파일</b>과 <b>디렉터리</b>라는 이름 붙은 단위를 제공하고, 어떤 파일의 내용이 어느 블록에 있는지 장부를 관리한다. 이것이 <span class="term">파일 시스템</span><span class="en">(file system)</span>이다(<a href="fs.html">16장</a>).</p>
+    <p>그런데 SSD에 쓰는 일은 메모리에 쓰는 일보다 수천 배 느리다. 그래서 리눅스를 비롯한 대부분의 운영체제는 <code>write()</code>를 부르면 데이터를 메모리의 <span class="term">페이지 캐시</span><span class="en">(page cache)</span>에 복사하고 바로 돌아온다. 장치에 실제로 쓰는 일은 나중에 모아서 한다. 이를 <span class="term">지연 쓰기</span><span class="en">(write-back)</span>라고 한다. 리눅스의 기본 설정에서는 커널의 쓰기 작업자가 5초마다 깨어나(<code>vm.dirty_writeback_centisecs = 500</code>), 캐시에 들어온 지 30초가 넘은 데이터(<code>vm.dirty_expire_centisecs = 3000</code>)를 장치에 쓴다. 캐시에 쌓인 양이 정해진 비율을 넘거나 메모리가 모자랄 때도 쓴다.</p>
+    <p>지연 쓰기는 빠르지만 대가가 있다. <code>write()</code>가 성공했어도 전원이 그 사이에 꺼지면 데이터는 사라진다. 데이터가 장치에 닿을 때까지 기다리려면 <code>fsync()</code>를 불러야 한다. 데이터베이스가 거래를 확정할 때 <code>fsync()</code>를 부르는 이유다. 반대로 모든 쓰기마다 <code>fsync()</code>를 부르면 매번 장치를 기다려야 하므로 느려진다. 쓰는 도중에 꺼졌을 때 파일 시스템의 장부가 망가지지 않게 하는 방법은 <a href="crash.html">17장</a>에서 다룬다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">사진 업로드 서버가 초당 평균 2장을 저장하고, 각 저장은 <code>write()</code>만 부르고 <code>fsync()</code>는 부르지 않는다. 리눅스 기본 설정(30초가 지난 데이터를 5초마다 씀)에서 아무 때나 전원이 꺼지면 평균 몇 장이 사라질까?</p><p class="wi-hint">답을 고른 뒤 아래 시뮬레이터에서 ‘전원 끄기’를 여러 번 눌러 보자.</p><div class="opts">
+      <button class="opt">0장. write()가 성공했으니 남는다</button><button class="opt">약 2장. 마지막 1초 분량</button><button class="opt">약 10장. 마지막 5초 분량</button><button class="opt" data-correct>약 65장. 30초가 넘는 분량</button>
+    </div><div class="quiz-exp">한 장이 장치에 닿기까지 걸리는 시간은 적어도 30초이고, 그 뒤 쓰기 작업자가 깨어날 때까지 0~5초를 더 기다리므로 평균 32.5초다. 그동안 캐시에만 있는 사진은 평균 2 × 32.5 = 65장이다(리틀의 법칙: 평균 개수 = 도착률 × 평균 머무는 시간). 실제로는 캐시가 많이 차면 더 일찍 쓰기도 하지만, write()의 성공이 저장을 뜻하지 않는다는 결론은 같다.</div></div>
+
+    <div class="sim" id="sim-flush">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>지연 쓰기와 갑작스러운 정전</h3></div>
+      <div class="sim-view"><canvas id="cv-fl"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>장치에 기록된 저장</span><span><i style="background:var(--bad)"></i>캐시에만 있다가 사라진 저장</span><span><i style="background:var(--c1)"></i>정전 400번의 손실 분포</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>저장 방식</span><div class="seg" id="fl-m"><button data-value="cache" class="on">write()만</button><button data-value="fsync">매번 fsync()</button></div></div>
+        <label class="ctrl"><span>초당 저장 수 λ <output id="fl-l-out"></output></span><input type="range" id="fl-l" min="1" max="20" value="2"></label>
+        <label class="ctrl"><span>캐시에 머무는 최소 시간 E <output id="fl-e-out"></output></span><input type="range" id="fl-e" min="0" max="60" value="30"></label>
+        <label class="ctrl"><span>쓰기 작업자가 깨어나는 간격 W <output id="fl-w-out"></output></span><input type="range" id="fl-w" min="1" max="30" value="5"></label>
+        <div class="btn-row"><button class="btn primary" id="fl-go">전원 끄기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이번 정전에서 사라진 저장</span><span class="v" id="fl-o1">—</span></div>
+        <div class="stat"><span class="k">정전 400번의 평균</span><span class="v" id="fl-o2">—</span></div>
+        <div class="stat"><span class="k">공식 λ × (E + W/2)</span><span class="v" id="fl-o3">—</span></div>
+        <div class="stat"><span class="k">저장 한 번이 기다리는 시간</span><span class="v" id="fl-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 그림은 정전 직전 60초 동안의 저장(점)과 쓰기 작업자가 깨어난 시각(눈금)이다. ① E와 W를 줄이면 손실이 줄지만, 장치에 자주 작게 쓰게 된다. ② ‘매번 fsync()’로 바꾸면 손실은 0이 되지만 저장 한 번마다 장치를 기다린다. 이 모형에서는 fsync() 한 번에 1 ms가 걸린다고 가정했다. 실제 시간은 장치와 파일 시스템에 따라 크게 다르다. 저장은 포아송 과정으로 일어나고, 쓰기 작업자는 W초마다 깨어나 들어온 지 E초가 지난 데이터를 모두 쓴다. 캐시 양에 따른 조기 쓰기는 넣지 않았다.</div>
+    </div>
+  </section>
+
+  <section id="protection">
+    <h2>보호, 그리고 정책과 메커니즘</h2>
+    <p>운영체제의 네 번째 일은 <span class="term">보호</span><span class="en">(protection)</span>다. 한 프로그램의 버그나 악의가 다른 프로그램과 운영체제 자신을 해치지 못하게 막는다. 메모리 가상화로 다른 프로세스의 메모리를 볼 수 없게 하는 것, 파일마다 누가 읽고 쓸 수 있는지 권한을 확인하는 것(<a href="security.html">18장</a>), 한 프로세스가 CPU나 메모리를 독차지하지 못하게 한도를 거는 것(<a href="virt.html">19장</a>)이 모두 보호다. 보호의 바탕은 하드웨어다. CPU에 커널만 쓸 수 있는 특권 모드가 있고, 주소 번역을 커널만 바꿀 수 있으며, 타이머가 정해진 시간마다 커널을 깨워 주기 때문에 운영체제가 심판 노릇을 할 수 있다(<a href="kernel.html">2장</a>).</p>
+    <p>운영체제를 설계할 때 자주 쓰는 원칙이 <span class="term">정책과 메커니즘의 분리</span><span class="en">(separation of policy and mechanism)</span>다. 메커니즘은 <b>어떻게</b> 하는지, 정책은 <b>무엇을</b> 할지 정한다. 예를 들어 프로세스를 바꿔 실행하는 문맥 교환은 메커니즘이고, 다음에 어느 프로세스를 실행할지 고르는 스케줄링 규칙은 정책이다. 둘을 나눠 두면 메커니즘은 그대로 두고 정책만 바꿀 수 있다. 리눅스에서 같은 커널로 서버와 휴대폰과 실시간 제어기를 돌릴 수 있는 이유 중 하나다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>자원</th><th>메커니즘(어떻게)</th><th>정책(무엇을)</th><th>이 책</th></tr></thead>
+      <tbody>
+        <tr><td>CPU</td><td>타이머 인터럽트, 문맥 교환</td><td>다음에 누구를 실행할까, 얼마 동안</td><td><a href="scheduling.html">5장</a>, <a href="fairshare.html">6장</a></td></tr>
+        <tr><td>메모리</td><td>페이지 테이블, 페이지 폴트 처리</td><td>메모리가 모자라면 어느 페이지를 내보낼까</td><td><a href="paging.html">12장</a>, <a href="replace.html">13장</a></td></tr>
+        <tr><td>저장 장치</td><td>장치 큐, DMA</td><td>요청을 어떤 순서로 처리할까</td><td><a href="io.html">15장</a></td></tr>
+        <tr><td>캐시된 쓰기</td><td>페이지 캐시, 쓰기 작업자</td><td>얼마나 오래 모아 두었다가 쓸까</td><td><a href="mmap.html">14장</a>, <a href="crash.html">17장</a></td></tr>
+        <tr><td>접근</td><td>모드 비트, 권한 검사</td><td>누구에게 무엇을 허락할까</td><td><a href="security.html">18장</a></td></tr>
+      </tbody>
+    </table></div>
+    <p>좋은 정책에는 정답이 없다. 응답 시간을 줄이면 처리량이 줄고, 공정하게 나누면 급한 일이 늦어지고, 데이터를 안전하게 지키면 느려진다. 운영체제를 배운다는 것은 이런 맞바꿈을 숫자로 재고, 상황에 맞는 쪽을 고르는 법을 배우는 일이다. 이 장의 시뮬레이터에서 시간 조각, 프로세스 수, 쓰기 간격을 바꿀 때마다 한쪽이 좋아지면 다른 쪽이 나빠졌던 것을 떠올려 보자.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 900 330" style="min-width:680px" role="img" aria-label="이 책의 여섯 부와 각 부가 다루는 질문">
+        <a href="intro.html"><rect x="10" y="20" width="280" height="132" rx="12" class="f-acc-soft"/><text x="28" y="48" class="t-mono">1부 · 1–4장</text><text x="28" y="74" class="t" style="font-size:17px;font-weight:700">운영체제와 프로그램</text><text x="28" y="98" class="t-dim">프로그램은 어떻게 실행되는가?</text><text x="28" y="120" class="t-dim">커널 · 시스템 콜 · 프로세스 · 스레드</text></a>
+        <a href="scheduling.html"><rect x="310" y="20" width="280" height="132" rx="12" class="f-acc-soft"/><text x="328" y="48" class="t-mono">2부 · 5–6장</text><text x="328" y="74" class="t" style="font-size:17px;font-weight:700">CPU 나눠 쓰기</text><text x="328" y="98" class="t-dim">누구에게 먼저, 얼마나 줄까?</text><text x="328" y="120" class="t-dim">스케줄링 · MLFQ · CFS · 멀티코어</text></a>
+        <a href="race.html"><rect x="610" y="20" width="280" height="132" rx="12" class="f-acc-soft"/><text x="628" y="48" class="t-mono">3부 · 7–10장</text><text x="628" y="74" class="t" style="font-size:17px;font-weight:700">동시성</text><text x="628" y="98" class="t-dim">함께 고쳐도 망가지지 않으려면?</text><text x="628" y="120" class="t-dim">원자성 · 락 · 조건 변수 · 교착</text></a>
+        <a href="alloc.html"><rect x="10" y="176" width="280" height="132" rx="12" class="f-acc2-soft"/><text x="28" y="204" class="t-mono">4부 · 11–14장</text><text x="28" y="230" class="t" style="font-size:17px;font-weight:700">메모리 나눠 쓰기</text><text x="28" y="254" class="t-dim">모두에게 자기만의 메모리를</text><text x="28" y="276" class="t-dim">할당 · 페이징 · 페이지 교체 · mmap</text></a>
+        <a href="io.html"><rect x="310" y="176" width="280" height="132" rx="12" class="f-acc2-soft"/><text x="328" y="204" class="t-mono">5부 · 15–17장</text><text x="328" y="230" class="t" style="font-size:17px;font-weight:700">저장과 입출력</text><text x="328" y="254" class="t-dim">꺼져도 남고, 망가지지 않으려면?</text><text x="328" y="276" class="t-dim">장치 · 파일 시스템 · 저널링</text></a>
+        <a href="security.html"><rect x="610" y="176" width="280" height="132" rx="12" class="f-acc2-soft"/><text x="628" y="204" class="t-mono">6부 · 18–21장</text><text x="628" y="230" class="t" style="font-size:17px;font-weight:700">격리와 실전</text><text x="628" y="254" class="t-dim">지키고, 겹쳐 쓰고, 고치기</text><text x="628" y="276" class="t-dim">보안 · 가상화 · 성능 진단 · 용어집</text></a>
+      </svg></div>
+      <figcaption><b>그림 1-5.</b> 이 책의 구성. 1부에서 프로그램이 실행되는 틀을 세우고, 2부와 4부에서 CPU와 메모리의 가상화를, 3부에서 동시성을, 5부에서 영속성을, 6부에서 보호와 가상화의 실제, 그리고 이 모두를 엮는 성능 진단을 다룬다. 상자를 누르면 그 부의 첫 장으로 간다.</figcaption>
+    </figure>
+    <div class="callout tip"><strong>이 책을 읽기 전에</strong><p>컴퓨터가 처음이라면 ComputerBook의 <a href="../../computer/chapters/os.html">운영체제: 컴퓨터의 관리자</a>와 <a href="../../computer/chapters/vm.html">가상 메모리</a>를 먼저 읽으면 좋다. 이 책은 그 내용을 한 단계 더 깊이, 숫자와 시뮬레이션으로 다룬다. 코드 예는 C와 리눅스의 POSIX API를 쓰지만, 같은 개념은 macOS와 윈도우에도 있다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>운영체제는 하드웨어와 응용 프로그램 사이에서 자원을 나눠 주는 소프트웨어다. 그 핵심인 커널은 CPU의 특권 모드에서 돌며, 프로그램은 시스템 콜이라는 창구로만 커널에 부탁한다.</li>
+    <li>운영체제의 일은 가상화, 동시성, 영속성, 보호 네 가지로 묶을 수 있고, 서로 얽혀 있다.</li>
+    <li>시분할은 CPU를 짧은 조각으로 나눠 응답 시간을 줄인다. 긴 작업 옆의 짧은 명령은 일괄 처리에서 평균 54초 만에, 100 ms 조각의 시분할에서 0.1초 만에 결과를 받았다.</li>
+    <li>가상화에는 비용이 있다. 문맥 교환마다 시간이 들고(조각 q, 교환 비용 c일 때 비율 c ÷ (q + c)), 조각이 짧을수록 반응은 좋아지지만 버리는 시간이 늘어난다.</li>
+    <li>다중 프로그래밍은 I/O를 기다리는 동안 다른 프로세스를 돌려 CPU 이용률을 높인다. 단순 어림은 1 − pⁿ이지만, I/O 장치가 병목이면 프로세스를 늘려도 이용률이 오르지 않는다.</li>
+    <li>실행 흐름이 여럿이면 <code>count++</code> 같은 한 줄도 중간에 끊겨 갱신을 잃을 수 있다. 결과가 실행 순서에 따라 달라지는 경쟁 상태는 드물게 나타나서 더 위험하다.</li>
+    <li><code>write()</code>의 성공은 장치에 기록됐다는 뜻이 아니다. 지연 쓰기는 평균 λ × (E + W/2)개의 쓰기를 정전 위험에 두며, 확실히 남기려면 <code>fsync()</code>가 필요하다.</li>
+    <li>메커니즘(어떻게)과 정책(무엇을)을 나누면 같은 커널로 서로 다른 목표를 맞출 수 있다. 좋은 정책은 응답 시간, 처리량, 공정성, 안전 사이의 맞바꿈이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>1. 사용자의 프로그램이 SSD의 특정 블록에 직접 쓰지 못하고 커널에 부탁해야 하는 가장 중요한 이유는?</p><div class="opts">
+      <button class="opt">SSD는 커널만 알아들을 수 있는 언어를 쓰기 때문이다</button><button class="opt" data-correct>여러 프로그램이 같은 장치를 나눠 쓰면서 서로의 데이터를 망가뜨리지 않게 하려면 한 곳에서 확인하고 관리해야 하기 때문이다</button><button class="opt">직접 쓰는 것보다 커널을 거치는 것이 항상 빠르기 때문이다</button><button class="opt">SSD는 한 번에 한 프로그램만 쓸 수 있게 만들어졌기 때문이다</button>
+    </div><div class="quiz-exp">핵심은 보호와 관리다. 커널이 파일과 블록의 장부를 하나로 관리하고 권한을 확인해야 서로 모르는 프로그램 수백 개가 안전하게 장치를 나눠 쓴다. 커널을 거치면 오히려 시간이 더 들고(2장), 장치 명령 형식은 드라이버가 다루지만 그 때문에 막는 것은 아니다.</div></div>
+    <div class="quiz-q"><p>2. 시분할 시스템에서 시간 조각을 20 ms에서 2 ms로 줄였다. 문맥 교환 비용은 0.5 ms로 같다. 옳은 설명은?</p><div class="opts">
+      <button class="opt">교환에 쓰는 비율은 그대로이고 응답만 빨라진다</button><button class="opt">응답도 느려지고 교환에 쓰는 비율도 커진다</button><button class="opt">응답은 그대로이고 교환에 쓰는 비율만 커진다</button><button class="opt" data-correct>프로세스가 기다리는 간격은 줄지만 교환에 쓰는 비율이 약 2.4%에서 20%로 커진다</button>
+    </div><div class="quiz-exp">교환 비율은 c ÷ (q + c)다. 0.5 ÷ 20.5 ≈ 2.4%에서 0.5 ÷ 2.5 = 20%로 커진다. 대신 다른 프로세스 차례를 기다리는 간격 (n − 1)q + nc는 줄어든다. 반응성과 효율의 맞바꿈이다.</div></div>
+    <div class="quiz-q"><p>3. 시간의 60%를 I/O 대기에 쓰는 프로세스 3개를 단순 공식으로 계산한 CPU 이용률은?</p><div class="opts">
+      <button class="opt" data-correct>약 78%</button><button class="opt">약 40%</button><button class="opt">약 60%</button><button class="opt">100%</button>
+    </div><div class="quiz-exp">1 − 0.6³ = 1 − 0.216 = 0.784다. 40%는 프로세스 하나일 때(1 − 0.6)이고, 60%는 p 자체다. 공식은 세 프로세스가 독립적으로 I/O를 기다린다고 가정한 어림이다.</div></div>
+    <div class="quiz-q"><p>4. 이미지 변환 서버에 작업 프로세스를 4개에서 16개로 늘렸는데 CPU 이용률이 거의 그대로다. 작업마다 큰 원본을 네트워크 저장소 하나에서 읽는다. 가장 먼저 의심할 것은?</p><div class="opts">
+      <button class="opt">CPU가 너무 빨라서 측정이 틀렸다</button><button class="opt">프로세스가 적어서 공식 1 − pⁿ에 못 미친다</button><button class="opt" data-correct>모든 작업이 함께 쓰는 저장소가 병목이라 CPU에 일이 늦게 들어온다</button><button class="opt">문맥 교환 비용이 0이기 때문이다</button>
+    </div><div class="quiz-exp">I/O 장치를 함께 쓰면 그 장치의 처리 속도가 CPU에 일이 들어오는 속도를 묶는다. 이 장의 시뮬레이터에서 ‘디스크 하나’를 고르면 프로세스를 늘려도 이용률이 (1 − p) ÷ p에서 멈췄다. 공식 1 − pⁿ은 I/O끼리의 기다림을 모른다.</div></div>
+    <div class="quiz-q"><p>5. 두 스레드의 <code>count++</code> 버그가 개발자 노트북의 시험에서는 한 번도 드러나지 않다가 운영 서버에서 드러났다. 가장 그럴듯한 설명은?</p><div class="opts">
+      <button class="opt">운영 서버의 컴파일러가 count++를 다르게 번역했다</button><button class="opt" data-correct>읽기와 쓰기 사이에서 전환이 일어날 기회가 부하가 큰 운영 서버에서 훨씬 많다</button><button class="opt">노트북에서는 count++가 원자적으로 실행되도록 보장된다</button><button class="opt">운영 서버는 메모리가 커서 값이 넘친다</button>
+    </div><div class="quiz-exp">경쟁 상태는 실행 순서의 우연에 달려 있다. 전환이 드물면 거의 늘 맞는 값이 나온다(시뮬레이터의 0.1%). 코어가 많고 부하가 커지면 끊기는 순간이 잦아져 드러난다. 어떤 환경도 count++의 원자성을 보장하지 않는다.</div></div>
+    <div class="quiz-q"><p>6. 데이터베이스가 거래를 확정했다고 응답하기 전에 <code>fsync()</code>를 부르는 이유는?</p><div class="opts">
+      <button class="opt">write()만으로는 데이터가 다른 프로세스에게 보이지 않기 때문이다</button><button class="opt">fsync()가 write()보다 빠르기 때문이다</button><button class="opt">fsync()를 불러야 페이지 캐시에 들어가기 때문이다</button><button class="opt" data-correct>write()는 대개 페이지 캐시에 넣고 돌아오므로, 정전이 나도 남게 하려면 장치에 닿을 때까지 기다려야 하기 때문이다</button>
+    </div><div class="quiz-exp">write()가 끝나면 다른 프로세스는 페이지 캐시를 통해 새 내용을 바로 읽을 수 있다. 하지만 장치에 기록됐다는 보장은 없다. fsync()는 장치에 닿을 때까지 기다리므로 더 느리다.</div></div>
+    <div class="quiz-q"><p>7. 다음 중 ‘정책’에 해당하는 것은?</p><div class="opts">
+      <button class="opt">타이머 인터럽트가 일정 시간마다 커널을 깨우는 것</button><button class="opt">레지스터를 PCB에 저장하고 복원하는 것</button><button class="opt" data-correct>메모리가 모자랄 때 가장 오래 쓰지 않은 페이지를 내보내기로 정하는 것</button><button class="opt">페이지 테이블로 가상 주소를 번역하는 것</button>
+    </div><div class="quiz-exp">어느 페이지를 내보낼지 고르는 규칙은 정책이다. 타이머 인터럽트, 레지스터 저장·복원(문맥 교환), 주소 번역은 정책이 무엇이든 필요한 메커니즘이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const sec = (ms) => (ms >= 1000 ? ST.num(ms / 1000, 2) + "<small>초</small>" : ST.num(ms) + "<small> ms</small>");
+
+  /* 일괄 처리와 시분할 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const pol = ST.seg("bt-pol", draw), q = ST.range("bt-q", (v) => ST.num(v) + " ms", draw), n = ST.range("bt-n", (v) => v + "개", draw);
+    view = ST.canvas("#cv-bt", (ctx, w, h) => {
+      const P = ST.palette(), res = OS.schedule(batchJobs(n()), pol(), { quantum: q() }), cmd = res.jobs.slice(1), end = res.end / 1000;
+      const box = { x: 58, y: 34, w: w - 76, h: 34 }, X = (t) => box.x + (t / Math.max(end, 1)) * box.w;
+      ST.text(ctx, "CPU 하나의 시간표", box.x, 16, { size: 13, bold: true });
+      ctx.fillStyle = P.surface; ctx.fillRect(box.x, box.y, box.w, box.h);
+      res.timeline.forEach((s) => { if (s.id == null) return; const a = X(s.start / 1000), b = X(s.end / 1000); ctx.fillStyle = s.id === "L" ? P.c1 : P.c2; ctx.globalAlpha = s.id === "L" ? 0.75 : 1; ctx.fillRect(a, box.y, Math.max(b - a, s.id === "L" ? 0 : 3), box.h); ctx.globalAlpha = 1; });
+      cmd.forEach((j) => { const x = X(j.arrive / 1000); ctx.fillStyle = P.c2; ctx.beginPath(); ctx.moveTo(x, box.y + box.h + 2); ctx.lineTo(x - 5, box.y + box.h + 10); ctx.lineTo(x + 5, box.y + box.h + 10); ctx.fill(); });
+      ctx.font = "11px " + ST.color("mono"); ctx.fillStyle = P.dim; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      const step = end > 40 ? (w < 480 ? 20 : 10) : 5; for (let t = 0; t <= end + 1e-9; t += step) ctx.fillText(t + "s", X(t), box.y + box.h + 14);
+      ST.text(ctx, "▲ 명령을 입력한 시각", box.x + box.w, 16, { align: "right", size: 11.5, color: P.dim });
+      const ch = ST.chart(ctx, { x: 58, y: box.y + box.h + 62, w: w - 76, h: h - (box.y + box.h + 62) - 46 }, { x: [0.4, n() + 0.6], y: [0.01, 100], logY: true, xTicks: OS.range(n(), (i) => i + 1), xFmt: (v) => (w < 480 && n() > 6 ? String(v) : "명령 " + v), yFmt: (v) => (v < 1 ? v * 1000 + "ms" : v + "s"), yLabel: "응답 시간(로그 눈금)" });
+      cmd.forEach((j, i) => { const x0 = ch.X(i + 1 - 0.3), x1 = ch.X(i + 1 + 0.3), y = ch.Y(Math.max(0.01, j.turnaround / 1000)); ctx.fillStyle = P.c2; ST.rrect(ctx, x0, y, x1 - x0, ch.Y(0.01) - y, 3); ctx.fill(); });
+      const avg = OS.mean(cmd.map((j) => j.turnaround)), worst = OS.max(cmd.map((j) => j.turnaround));
+      ST.stat("bt-o1", sec(avg)); ST.stat("bt-o2", sec(worst)); ST.stat("bt-o3", sec(res.jobs[0].finish)); ST.stat("bt-o4", ST.num(res.switches) + "<small>번</small>");
+    }, { aspect: 0.56, minHeight: 360, maxHeight: 440 });
+  }
+  // 긴 작업 하나(CPU 60초)와 약 2초 간격으로 도착하는 50 ms짜리 명령 n개. 단위는 ms
+  function batchJobs(n) {
+    const at = [2130, 4370, 5950, 8210, 9880, 12040, 13660, 16310, 17790, 20150];
+    return [{ id: "L", arrive: 0, burst: 60000 }].concat(OS.range(n, (k) => ({ id: "c" + (k + 1), arrive: at[k], burst: 50 })));
+  }
+
+  /* 시분할의 환상 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const n = ST.range("ts-n", (v) => v + "개", draw), q = ST.range("ts-q", (v) => v + " ms", draw), c = ST.range("ts-c", (v) => v + " ms", draw);
+    view = ST.canvas("#cv-ts", (ctx, w, h) => {
+      const P = ST.palette(), WIN = 120, names = ["A", "B", "C", "D", "E"].slice(0, n()), col = [P.c1, P.c2, P.c3, P.c4, P.c5];
+      const r = timeshare(n(), q(), c(), WIN), rowH = Math.min(34, (h - 70) / (n() + 1)), x0 = 58, X = (t) => x0 + (t / WIN) * (w - 76);
+      names.concat(["교환"]).forEach((nm, i) => { const y = 14 + i * rowH; ST.text(ctx, nm, x0 - 8, y + rowH / 2, { align: "right", size: 12, bold: i < n(), color: i < n() ? P.text : P.dim }); ctx.fillStyle = P.surface; ctx.fillRect(x0, y + 3, w - 76, rowH - 6); });
+      r.timeline.forEach((s) => { if (s.start >= WIN || s.id == null) return; const i = s.id === "cs" ? n() : names.indexOf(s.id), y = 14 + i * rowH; ctx.fillStyle = s.id === "cs" ? P.dim : col[i]; ctx.fillRect(X(s.start), y + 3, Math.max(1, X(Math.min(s.end, WIN)) - X(s.start)), rowH - 6); });
+      const yb = 14 + (n() + 1) * rowH + 4; ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(x0, yb); ctx.lineTo(w - 18, yb); ctx.stroke();
+      ctx.font = "11px " + ST.color("mono"); ctx.fillStyle = P.dim; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      for (let t = 0; t <= WIN; t += w < 480 ? 40 : 20) ctx.fillText(t + "", X(t), yb + 5);
+      ST.text(ctx, "시간(ms)", x0 + (w - 76) / 2, yb + 30, { align: "center", size: 12, color: P.dim });
+      ST.stat("ts-o1", ST.pct(r.share, 1)); ST.stat("ts-o2", ST.pct(r.waste, 1)); ST.stat("ts-o3", r.gap > 0 ? ST.num(r.gap, 1) + "<small> ms</small>" : "기다리지 않음");
+      ST.stat("ts-o4", r.perSec > 0 ? ST.num(r.perSec) + "<small>번</small>" : "0<small>번</small>");
+    }, { height: 250 });
+  }
+  // 프로세스 n개(모두 CPU만 씀)를 라운드 로빈으로 돌린 시간표와 요약. share·waste는 공식, gap은 시간표에서 잰 값
+  function timeshare(n, q, c, win) {
+    const jobs = OS.range(n, (i) => ({ id: "ABCDE"[i], arrive: 0, burst: 4 * win }));
+    const res = OS.schedule(jobs, "rr", { quantum: q, switchCost: n > 1 ? c : 0 });
+    const tl = res.timeline.filter((s) => s.start < win * 4), a = tl.filter((s) => s.id === "A");
+    let gap = 0; for (let i = 1; i < a.length; i++) gap = Math.max(gap, a[i].start - a[i - 1].end);
+    return { timeline: tl, share: n > 1 ? q / (n * (q + c)) : 1, waste: n > 1 ? c / (q + c) : 0, gap, perSec: n > 1 ? 1000 / (q + c) : 0 };
+  }
+
+  /* 다중 프로그래밍 */
+  {
+    let seed = 1, view = null, cache = null;
+    const run = () => { const p = pp() / 100; cache = OS.range(12, (i) => mpSim(i + 1, p, 4000, seed * 100 + i, io() === "shared")); if (view) view.redraw(); };
+    const n = ST.range("mp-n", (v) => v + "개", () => view && view.redraw()), pp = ST.range("mp-p", (v) => v + "%", run), io = ST.seg("mp-io", run);
+    run();
+    view = ST.canvas("#cv-mp", (ctx, w, h) => {
+      const P = ST.palette(), p = pp() / 100, k = n();
+      const ch = ST.chart(ctx, null, { x: [0.5, 12.5], y: [0, 1], xTicks: OS.range(12, (i) => i + 1), yFmt: (v) => Math.round(v * 100) + "%", xLabel: "메모리에 올린 프로세스 수 n", yLabel: "CPU 이용률",
+        series: [{ data: OS.range(12, (i) => [i + 1, OS.multiprog(p, i + 1)]), color: P.c2, width: 2.5, dash: [6, 4] }],
+        hlines: io() === "shared" ? [{ y: (1 - p) / p, color: P.dim, label: "디스크가 허락하는 상한 " + ST.pct((1 - p) / p, 0) }] : [],
+        vlines: [{ x: k, color: P.faint }],
+        points: cache.map((s, i) => ({ x: i + 1, y: s.util, color: P.c1, r: i + 1 === k ? 7 : 4.5 })) });
+      ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ch.X(k), ch.Y(cache[k - 1].util), 7, 0, 7); ctx.stroke();
+      ST.stat("mp-o1", ST.pct(OS.multiprog(p, k), 1)); ST.stat("mp-o2", ST.pct(cache[k - 1].util, 1)); ST.stat("mp-o3", ST.num(cache[k - 1].wait, 1) + "<small> ms</small>");
+    }, { aspect: 0.5, minHeight: 300, maxHeight: 380 });
+    $("mp-go").onclick = () => { seed++; run(); };
+  }
+  // 프로세스 n개가 CPU 버스트(평균 (1−p)×10 ms)와 I/O(평균 p×10 ms)를 되풀이한다. shared면 I/O 장치 하나에 먼저 온 순서로 줄을 선다
+  function mpSim(n, p, T, seed, shared) {
+    const r = OS.rng(seed), c = (1 - p) * 10, d = p * 10, cq = [], dq = [], enq = new Array(n), ioEnd = new Array(n).fill(Infinity);
+    let now = 0, cpu = -1, cpuEnd = Infinity, disk = -1, busy = 0, waitSum = 0, bursts = 0;
+    for (let i = 0; i < n; i++) { cq.push(i); enq[i] = 0; }
+    const startCpu = () => { if (cpu < 0 && cq.length) { cpu = cq.shift(); waitSum += now - enq[cpu]; bursts++; cpuEnd = now + r.exp(c); } };
+    const startDisk = () => { if (shared && disk < 0 && dq.length) { disk = dq.shift(); ioEnd[disk] = now + r.exp(d); } };
+    startCpu();
+    for (;;) {
+      let k = -1, te = cpuEnd;
+      for (let i = 0; i < n; i++) if (ioEnd[i] < te) { te = ioEnd[i]; k = i; }
+      if (te > T) { if (cpu >= 0) busy += T - now; break; }
+      if (cpu >= 0) busy += te - now;
+      now = te;
+      if (k >= 0) { ioEnd[k] = Infinity; if (shared) disk = -1; cq.push(k); enq[k] = now; startDisk(); }
+      else { const j = cpu; cpu = -1; cpuEnd = Infinity; if (shared) { dq.push(j); startDisk(); } else ioEnd[j] = now + r.exp(d); }
+      startCpu();
+    }
+    return { util: busy / T, wait: bursts ? waitSum / bursts : 0 };
+  }
+
+  /* 잃어버린 갱신 */
+  {
+    let seed = 1, view = null, res = [];
+    const run = () => { const N = n(), s = +sw(); res = OS.range(100, (i) => raceRun(N, s, seed * 1000 + i)); if (view) view.redraw(); };
+    const n = ST.range("rc-n", (v) => ST.num(v) + "번", run), sw = ST.seg("rc-s", run);
+    run();
+    view = ST.canvas("#cv-rc", (ctx, w, h) => {
+      const P = ST.palette(), N2 = 2 * n(), lo = Math.min(OS.min(res), N2 - 10), bins = 30, width = (N2 + 1 - lo) / bins;
+      const hist = OS.range(bins, (i) => [lo + i * width, lo + (i + 1) * width, res.filter((v) => v >= lo + i * width && v < lo + (i + 1) * width).length]);
+      const top = Math.max(5, OS.max(hist.map((b) => b[2]))) * 1.15;
+      const ch = ST.chart(ctx, null, { x: [lo, N2 + 1], y: [0, top], xLabel: "최종 count 값", yLabel: "실행 횟수(100번 중)", xFmt: (v) => ST.num(v), vlines: [{ x: N2 + 0.5, color: P.text }] });
+      ST.bars(ctx, ch, hist, { color: P.c1, gap: 1 });
+      ST.text(ctx, w < 480 ? "2N →" : "기대한 값 2N →", ch.X(N2 + 0.5) - 6, ch.box.y + 10, { align: "right", size: 12, color: P.dim });
+      ST.stat("rc-o1", ST.num(N2)); ST.stat("rc-o2", ST.num(OS.mean(res), 1)); ST.stat("rc-o3", res.filter((v) => v === N2).length + "<small>번</small>"); ST.stat("rc-o4", ST.num(OS.min(res)));
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+    $("rc-go").onclick = () => { seed++; run(); };
+  }
+  // 두 스레드가 n번씩 count++(읽기·더하기·쓰기). 명령 하나를 마칠 때마다 확률 s로 다른 스레드로 넘어간다. 최종 count를 돌려준다
+  function raceRun(n, s, seed) {
+    const r = OS.rng(seed), left = [n, n], pc = [0, 0], reg = [0, 0];
+    let x = 0, cur = 0;
+    while (left[0] || left[1]) {
+      if (!left[cur]) cur = 1 - cur;
+      if (pc[cur] === 0) reg[cur] = x; else if (pc[cur] === 1) reg[cur]++; else { x = reg[cur]; left[cur]--; }
+      pc[cur] = (pc[cur] + 1) % 3;
+      if (left[1 - cur] && r() < s) cur = 1 - cur;
+    }
+    return x;
+  }
+
+  /* 지연 쓰기와 정전 */
+  {
+    let seed = 1, view = null, writes = [], crashes = [], crash = 0;
+    const H = 600;
+    const sim = () => { const r = OS.rng(seed), lam = l(); writes = []; for (let t = r.exp(1 / lam); t < H; t += r.exp(1 / lam)) writes.push(t); const g = OS.rng(seed + 7777); crashes = OS.range(400, () => 120 + g() * (H - 120)); crash = crashes[0]; };
+    const draw = () => view && view.redraw();
+    const m = ST.seg("fl-m", draw), l = ST.range("fl-l", (v) => v + "번", () => { sim(); draw(); }), e = ST.range("fl-e", (v) => v + "초", draw), wk = ST.range("fl-w", (v) => v + "초", draw);
+    sim();
+    view = ST.canvas("#cv-fl", (ctx, w, h) => {
+      const P = ST.palette(), fs = m() === "fsync", E = e(), W = wk(), lam = l();
+      const lost = crashes.map((c) => flushLost(writes, c, E, W, fs)), now = flushLost(writes, crash, E, W, fs);
+      const x0 = 58, tw = w - 76, X = (t) => x0 + ((t - (crash - 60)) / 60) * tw, y1 = 30;
+      ST.text(ctx, "정전 직전 60초", x0, 14, { size: 13, bold: true });
+      ctx.strokeStyle = P.faint; ctx.lineWidth = 1;
+      if (!fs) for (let k = Math.ceil((crash - 60) / W); k * W <= crash; k++) { const x = X(k * W); ctx.beginPath(); ctx.moveTo(x, y1 + 2); ctx.lineTo(x, y1 + 46); ctx.stroke(); }
+      writes.forEach((t) => { if (t < crash - 60 || t > crash) return; const gone = !fs && durableAt(t, E, W) > crash; ctx.fillStyle = gone ? P.bad : P.ok; ctx.beginPath(); if (gone) { ctx.rect(X(t) - 3.5, y1 + 20.5, 7, 7); } else ctx.arc(X(t), y1 + 24, 3.5, 0, 7); ctx.fill(); });
+      ctx.strokeStyle = P.text; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(crash), y1 - 6); ctx.lineTo(X(crash), y1 + 52); ctx.stroke();
+      ST.text(ctx, "정전", X(crash) - 4, y1 - 2, { align: "right", size: 12, bold: true });
+      ST.text(ctx, fs ? "매번 fsync(): 모든 저장이 바로 기록된다" : "눈금: 쓰기 작업자가 깨어난 시각 · 네모: 사라질 저장", x0, y1 + 64, { size: 11.5, color: P.dim });
+      const top = Math.max(4, OS.max(lost)), bins = Math.min(30, top + 1), bw = (top + 1) / bins;
+      const hist = OS.range(bins, (i) => [i * bw, (i + 1) * bw, lost.filter((v) => v >= i * bw && v < (i + 1) * bw).length]);
+      const ch = ST.chart(ctx, { x: 58, y: y1 + 92, w: tw, h: h - y1 - 92 - 46 }, { x: [0, top + 1], y: [0, OS.max(hist.map((b) => b[2])) * 1.15 || 1], xLabel: "정전 한 번에 사라진 저장 수", yLabel: "정전 횟수",
+        vlines: fs ? [] : [{ x: lam * (E + W / 2), color: P.text, label: w < 480 ? "공식" : "공식 λ(E + W/2)" }] });
+      ST.bars(ctx, ch, hist, { color: P.c1, gap: 1 });
+      ST.stat("fl-o1", ST.num(now) + "<small>번</small>"); ST.stat("fl-o2", ST.num(OS.mean(lost), 1) + "<small>번</small>"); ST.stat("fl-o3", fs ? "0<small>번</small>" : ST.num(lam * (E + W / 2), 1) + "<small>번</small>");
+      ST.stat("fl-o4", fs ? "1<small> ms(가정)</small>" : "거의 0<small>(메모리 복사)</small>");
+    }, { aspect: 0.55, minHeight: 330, maxHeight: 420 });
+    $("fl-go").onclick = () => { seed++; sim(); draw(); };
+  }
+  // 시각 t에 쓴 데이터가 장치에 닿는 시각: 들어온 지 E초가 지난 뒤 처음 깨어나는 쓰기 작업자(W초 간격)가 쓴다
+  function durableAt(t, E, W) { return Math.ceil((t + E) / W - 1e-12) * W; }
+  // 정전 시각 crash에 사라지는 저장 수(쓴 시각 ≤ crash < 장치에 닿는 시각). fsync면 쓰는 즉시 기록된다
+  function flushLost(writes, crash, E, W, fsync) {
+    if (fsync) return 0;
+    let n = 0; for (const t of writes) if (t <= crash && durableAt(t, E, W) > crash) n++;
+    return n;
+  }
+})();
+</script>
+</body>
+</html>

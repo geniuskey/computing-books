@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>페이징과 TLB · OSBook</title>
+<meta name="description" content="가상 주소를 페이지 번호와 오프셋으로 나누고, 페이지 테이블과 다단계 페이지 테이블로 바꾸고, TLB 적중률과 실효 접근 시간, 도달 범위와 큰 페이지, 문맥 교환과 ASID를 직접 계산하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<style>
+  .bits .bit.vpn { border-color: var(--c1); }
+  .bits .bit.off { border-color: var(--c2); }
+  .bits .bit.vpn.on { background: var(--c1); }
+  .bits .bit.off.on { background: var(--c2); border-color: var(--c2); }
+  .bits { padding: 14px 10px 22px; }
+  @media (max-width: 480px) { .bits .bit { width: 17px; height: 34px; font-size: 13px; border-radius: 5px; } .bits { gap: 2px; } .bits .bit small { display: none; } }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="paging">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 12</div>
+    <h1>페이징과 TLB</h1>
+    <p class="lead">가상의 사진 공유 서비스 ‘모아앨범’의 서버에는 프로세스가 수백 개 떠 있다. 이들 대부분은 프로그램 코드를 주소 0x400000 근처에 두고, 스택을 사용자 주소 공간의 꼭대기 근처에 둔다. 같은 주소를 쓰는데도 서로의 데이터를 덮어쓰지 않는다. 메모리 접근 하나하나가 실제로는 다른 물리 주소로 가기 때문이다. 앞 장의 세그먼테이션은 크기가 제각각인 덩어리를 옮기다가 외부 단편화에 부딪혔다. 이 장에서는 주소 공간을 <b>같은 크기의 작은 조각</b>으로 잘라 이 문제를 없애는 페이징을 배우고, 그 대가로 생긴 문제, 즉 메모리 접근마다 주소를 바꾸는 비용을 TLB가 어떻게 숨기는지 계산한다.</p>
+    <ul class="objectives">
+      <li>가상 주소를 페이지 번호와 오프셋으로 나누고, 페이지 테이블로 물리 주소를 구한다.</li>
+      <li>페이지 테이블 항목의 비트가 무슨 일을 하는지 알고, 선형 페이지 테이블의 크기를 계산한다.</li>
+      <li>다단계 페이지 테이블이 메모리를 아끼는 원리를 설명하고, x86-64의 4단계 주소 변환을 따라간다.</li>
+      <li>TLB 적중률로 실효 메모리 접근 시간을 계산하고, 접근 순서가 적중률을 어떻게 바꾸는지 예측한다.</li>
+      <li>TLB 도달 범위를 구하고, 큰 페이지의 이점과 비용을 판단한다.</li>
+      <li>문맥 교환 때 TLB에 생기는 일과 ASID·TLB 슛다운을 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="pages">
+    <h2>같은 크기로 자르기</h2>
+    <p>세그먼테이션의 문제는 덩어리의 크기가 제각각이라는 데 있었다. 그렇다면 모든 덩어리를 같은 크기로 만들면 어떨까? <span class="term">페이징</span><span class="en">(paging)</span>은 가상 주소 공간을 고정된 크기의 <span class="term">페이지</span><span class="en">(page)</span>로, 물리 메모리를 같은 크기의 <span class="term">페이지 프레임</span><span class="en">(page frame)</span>으로 자른다. 어느 페이지든 비어 있는 아무 프레임에나 넣을 수 있다. 빈 프레임은 모두 크기가 같으니 “들어갈 자리가 없다”는 외부 단편화가 생기지 않는다. 남는 낭비는 영역의 마지막 페이지에서 쓰지 않는 부분, 즉 영역마다 평균 반 페이지 정도의 내부 단편화뿐이다.</p>
+    <p>x86-64와 대부분의 리눅스 시스템에서 기본 페이지 크기는 4 KiB다. ARM64는 4 KiB, 16 KiB, 64 KiB 중에서 고를 수 있고, 애플 실리콘의 macOS는 16 KiB 페이지를 쓴다. 지금 시스템의 페이지 크기는 셸에서 <code>getconf PAGESIZE</code>로, C에서는 <code>sysconf(_SC_PAGESIZE)</code>로 확인할 수 있다.</p>
+    <p>페이지 크기가 2의 거듭제곱이므로 주소를 나누는 계산은 비트를 자르는 일이 된다. 페이지가 4 KiB = 2¹²바이트면 가상 주소의 아래 12비트가 페이지 안의 위치인 <span class="term">오프셋</span><span class="en">(offset)</span>이고, 나머지 위쪽 비트가 <span class="term">가상 페이지 번호</span><span class="en">(virtual page number, VPN)</span>다.</p>
+    <div class="formula">\[ \text{VPN} = \left\lfloor \frac{\text{가상 주소}}{\text{페이지 크기}} \right\rfloor, \qquad \text{오프셋} = \text{가상 주소} \bmod \text{페이지 크기} \]<div class="where">물리 주소는 페이지 테이블에서 찾은 물리 프레임 번호(PFN)에 같은 오프셋을 붙여 만든다: 물리 주소 = PFN × 페이지 크기 + 오프셋.</div></div>
+    <p>32비트 주소 0x12345678을 4 KiB 페이지로 나누면 16진수 한 자리가 4비트이므로 아래 세 자리 0x678이 오프셋, 위 다섯 자리 0x12345가 VPN이다. 운영체제는 프로세스마다 <span class="term">페이지 테이블</span><span class="en">(page table)</span>을 두어 VPN을 PFN으로 바꾸는 표를 관리한다. 이 표에서 VPN 0x12345가 PFN 0x0A3C1을 가리킨다면 물리 주소는 0x0A3C1678이다. 오프셋은 그대로 따라온다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="가상 주소 0x12345678을 VPN 0x12345와 오프셋 0x678로 나누고, 페이지 테이블에서 PFN 0x0A3C1을 찾아 물리 주소 0x0A3C1678을 만드는 과정">
+        <text x="60" y="28" class="t-dim">가상 주소 (32비트)</text>
+        <rect x="60" y="38" width="312.5" height="40" rx="5" class="f-acc-soft"/><rect x="372.5" y="38" width="187.5" height="40" rx="5" class="f-acc2-soft"/>
+        <text x="216.25" y="63" class="t-mono" text-anchor="middle">VPN 0x12345 (20비트)</text><text x="466.25" y="63" class="t-mono" text-anchor="middle">오프셋 0x678 (12비트)</text>
+        <rect x="80" y="120" width="270" height="96" rx="6" class="f-surface s-line"/>
+        <text x="215" y="112" class="t-dim" text-anchor="middle">페이지 테이블 (VPN → PFN)</text>
+        <g class="t-mono" style="font-size:12px"><text x="96" y="143">0x12344 → 0x00F10</text><text x="96" y="191">0x12346 → (무효)</text></g>
+        <rect x="88" y="152" width="254" height="24" rx="4" class="f-acc"/>
+        <text x="96" y="169" class="t-mono" style="fill:var(--on-accent);font-weight:700">0x12345 → 0x0A3C1 · 유효</text>
+        <path d="M216 78 V118" class="s-acc"/><path d="M216 112 l-5 -8 h10 z" class="f-acc"/>
+        <path d="M466 78 V238" class="s-acc2" stroke-dasharray="5 4"/>
+        <path d="M215 216 V238" class="s-acc"/>
+        <text x="60" y="230" class="t-dim">물리 주소</text>
+        <rect x="60" y="242" width="312.5" height="40" rx="5" class="f-acc-soft"/><rect x="372.5" y="242" width="187.5" height="40" rx="5" class="f-acc2-soft"/>
+        <text x="216.25" y="267" class="t-mono" text-anchor="middle">PFN 0x0A3C1</text><text x="466.25" y="267" class="t-mono" text-anchor="middle">오프셋 0x678</text>
+        <text x="580" y="267" class="t-mono" style="font-weight:700">= 0x0A3C1678</text>
+        <text x="500" y="160" class="t-dim">오프셋은 바꾸지 않고 그대로 붙인다</text>
+      </svg></div>
+      <figcaption><b>그림 12-1.</b> 페이징의 주소 변환. VPN만 표에서 찾아 바꾸고 오프셋은 그대로 붙인다. 표의 PFN 값은 설명을 위해 정한 가상의 값이다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-split">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>비트를 눌러 주소 바꾸기</h3></div>
+      <div id="sp-bits" class="bits" aria-label="가상 주소의 16비트. 누르면 0과 1이 바뀐다"></div>
+      <div class="sim-view"><canvas id="cv-split"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>페이지 번호 비트</span><span><i style="background:var(--c2)"></i>오프셋 비트</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>페이지 크기</span><div class="seg" id="sp-ps"><button data-value="10">1 KiB</button><button data-value="12" class="on">4 KiB</button><button data-value="14">16 KiB</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="sp-rand">아무 주소</button><button class="btn" id="sp-map">페이지 테이블 다시 만들기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가상 페이지 번호</span><span class="v" id="sp-o1">—</span></div>
+        <div class="stat"><span class="k">오프셋</span><span class="v" id="sp-o2">—</span></div>
+        <div class="stat"><span class="k">물리 프레임 번호</span><span class="v" id="sp-o3">—</span></div>
+        <div class="stat"><span class="k">물리 주소</span><span class="v" id="sp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 오프셋 비트(오른쪽)를 눌러 보자. 물리 주소의 같은 자리만 바뀌고 프레임은 그대로다. ② 페이지 번호 비트를 누르면 표의 다른 줄로 가서 전혀 다른 프레임이 나온다. 무효인 줄에 닿으면 페이지 폴트다. ③ 페이지 크기를 1 KiB에서 16 KiB로 바꾸면 같은 16비트가 페이지 번호 6비트·오프셋 10비트에서 2비트·14비트로 다시 나뉜다. 페이지 테이블의 줄 수도 64개에서 4개로 준다. 0번 페이지는 일부러 무효로 두었다. 실제 운영체제도 널 포인터 접근을 잡으려고 주소 0 근처를 매핑하지 않는다. 가상 주소 16비트, 물리 메모리 256 KiB(18비트)인 장난감 기계이고, 표는 시드로 만든 가상의 것이다.</div>
+    </div>
+  </section>
+
+  <section id="pte">
+    <h2>페이지 테이블 항목에 적는 것</h2>
+    <p>페이지 테이블의 한 줄을 <span class="term">페이지 테이블 항목</span><span class="en">(page table entry, PTE)</span>이라고 한다. PFN만 적는 것이 아니다. 페이지마다 허용할 일과 상태를 나타내는 비트가 붙는다. x86-64의 PTE는 8바이트이고, 대표적인 비트는 다음과 같다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>비트</th><th>이름</th><th>뜻</th><th>누가 쓰나</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0</td><td>P (present)</td><td>이 페이지가 지금 물리 메모리에 있다. 0이면 접근할 때 페이지 폴트</td><td>운영체제가 정하고 MMU가 확인</td></tr>
+        <tr><td class="num">1</td><td>R/W</td><td>쓰기를 허용한다. 0인 페이지에 쓰면 보호 폴트</td><td>운영체제</td></tr>
+        <tr><td class="num">2</td><td>U/S</td><td>사용자 모드에서 접근을 허용한다. 커널 메모리는 0</td><td>운영체제</td></tr>
+        <tr><td class="num">5</td><td>A (accessed)</td><td>최근에 읽거나 썼다</td><td>MMU가 켜고 운영체제가 지운다</td></tr>
+        <tr><td class="num">6</td><td>D (dirty)</td><td>메모리에 올라온 뒤 내용이 바뀌었다</td><td>MMU가 켠다</td></tr>
+        <tr><td class="num">63</td><td>NX (no-execute)</td><td>이 페이지의 내용을 명령으로 실행하지 못하게 한다</td><td>운영체제</td></tr>
+      </tbody>
+    </table></div>
+    <p>접근 비트와 더티 비트는 다음 장의 페이지 교체(<a href="replace.html">13장</a>)에서, NX 비트는 18장의 메모리 보호(<a href="security.html">18장</a>)에서 다시 만난다. 여기서는 페이지 테이블의 <b>크기</b>가 문제다. 가장 단순한 방법은 VPN을 인덱스로 쓰는 배열, 즉 <span class="term">선형 페이지 테이블</span><span class="en">(linear page table)</span>이다. 주소 공간의 모든 페이지에 항목이 하나씩 있어야 한다.</p>
+    <div class="formula">\[ \text{선형 페이지 테이블의 크기} = 2^{\,(\text{가상 주소 비트} - \text{오프셋 비트})} \times \text{항목 크기} \]</div>
+    <p>32비트 주소, 4 KiB 페이지, 4바이트 항목이면 2²⁰ × 4바이트 = <b>4 MiB</b>다. 프로세스마다 하나씩이니 프로세스가 100개면 페이지 테이블에만 400 MiB가 든다. 그 대부분은 아무것도 매핑하지 않은 빈 공간을 위한 “무효” 항목이다. 64비트 시스템에서는 사정이 훨씬 나쁘다.</p>
+  </section>
+
+  <section id="multilevel">
+    <h2>필요한 곳에만 표를 만들기: 다단계 페이지 테이블</h2>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">x86-64는 가상 주소 48비트, 페이지 4 KiB, 항목 8바이트를 쓴다. 선형 페이지 테이블 하나는 얼마나 클까?</p><p class="wi-hint">위의 식에 넣어 보고, 아래 시뮬레이터의 ‘선형 표’ 막대로 확인하자.</p><div class="opts">
+      <button class="opt">4 MiB</button><button class="opt">512 MiB</button><button class="opt">8 GiB</button><button class="opt" data-correct>512 GiB</button>
+    </div><div class="quiz-exp">2⁴⁸⁻¹² = 2³⁶개의 항목이 8바이트씩이니 2³⁹바이트 = 512 GiB다. 프로세스 하나의 페이지 테이블이 웬만한 서버의 물리 메모리보다 크다. 64비트 시스템에서 선형 페이지 테이블은 쓸 수 없다.</div></div>
+    <p>해결책은 페이지 테이블 자체를 페이지 크기로 잘라, <b>무언가 매핑된 부분의 표만</b> 만드는 것이다. 잘린 표 조각들이 어디 있는지는 한 단계 위의 작은 표가 가리킨다. 위쪽 표의 항목이 “이 아래 구간 전체가 비었다”고 표시하면 그 구간의 아래쪽 표는 아예 만들지 않는다. 이것이 <span class="term">다단계 페이지 테이블</span><span class="en">(multi-level page table)</span>이다.</p>
+    <p>x86-64의 <span class="term">4단계 페이징</span><span class="en">(4-level paging)</span>은 48비트 가상 주소를 9 + 9 + 9 + 9 + 12비트로 나눈다. 위의 9비트 네 개가 차례로 네 단계 표의 인덱스이고, 마지막 12비트가 오프셋이다. 표 하나는 항목 2⁹ = 512개 × 8바이트 = 4 KiB로 딱 페이지 하나다. 맨 위 표의 물리 주소는 CPU의 CR3 레지스터에 있고, 문맥 교환 때 운영체제가 이 값을 바꿔 다른 프로세스의 주소 공간으로 넘어간다. 48비트 주소 공간은 256 TiB이고 리눅스는 보통 그 아래 절반인 128 TiB를 사용자 공간으로 쓴다. 이마저 부족한 경우를 위해 Intel은 표를 한 단계 더 둔 5단계 페이징(57비트, 128 PiB)을 만들었고 리눅스도 이를 지원한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 320" style="min-width:640px" role="img" aria-label="48비트 가상 주소 0x7F3A1C2B5E10을 9비트 인덱스 네 개와 12비트 오프셋으로 나누고 CR3에서 시작해 네 단계 표를 따라가는 과정">
+        <text x="40" y="24" class="t-dim">가상 주소 0x7F3A1C2B5E10 (48비트)</text>
+        <g class="t-mono" text-anchor="middle" style="font-size:12px">
+          <rect x="40" y="34" width="135" height="44" rx="5" class="f-acc-soft"/><text x="107.5" y="52">011111110</text><text x="107.5" y="70" style="font-weight:700">254</text>
+          <rect x="175" y="34" width="135" height="44" rx="5" class="f-acc-soft"/><text x="242.5" y="52">011101000</text><text x="242.5" y="70" style="font-weight:700">232</text>
+          <rect x="310" y="34" width="135" height="44" rx="5" class="f-acc-soft"/><text x="377.5" y="52">011100001</text><text x="377.5" y="70" style="font-weight:700">225</text>
+          <rect x="445" y="34" width="135" height="44" rx="5" class="f-acc-soft"/><text x="512.5" y="52">010110101</text><text x="512.5" y="70" style="font-weight:700">181</text>
+          <rect x="580" y="34" width="180" height="44" rx="5" class="f-acc2-soft"/><text x="670" y="52">1110 0001 0000</text><text x="670" y="70" style="font-weight:700">0xE10</text>
+        </g>
+        <g class="t-dim" text-anchor="middle" style="font-size:12px"><text x="107.5" y="96">1단계 인덱스</text><text x="242.5" y="96">2단계</text><text x="377.5" y="96">3단계</text><text x="512.5" y="96">4단계</text><text x="670" y="96">오프셋</text></g>
+        <rect x="40" y="200" width="60" height="40" rx="5" class="f-warn-soft"/><text x="70" y="225" class="t" text-anchor="middle">CR3</text>
+        <g class="f-surface s-line"><rect x="130" y="140" width="110" height="150" rx="6"/><rect x="265" y="140" width="110" height="150" rx="6"/><rect x="400" y="140" width="110" height="150" rx="6"/><rect x="535" y="140" width="110" height="150" rx="6"/></g>
+        <rect x="675" y="170" width="90" height="90" rx="6" class="f-acc2-soft"/>
+        <g class="f-acc"><rect x="136" y="232" width="98" height="14" rx="3"/><rect x="271" y="222" width="98" height="14" rx="3"/><rect x="406" y="218" width="98" height="14" rx="3"/><rect x="541" y="184" width="98" height="14" rx="3"/></g>
+        <g class="t-dim" text-anchor="middle" style="font-size:11.5px"><text x="185" y="158">PML4 (512칸)</text><text x="320" y="158">PDPT</text><text x="455" y="158">PD</text><text x="590" y="158">PT</text><text x="720" y="190">데이터</text><text x="720" y="206">페이지</text></g>
+        <g class="t-mono" style="fill:var(--on-accent);font-size:10.5px" text-anchor="middle"><text x="185" y="243">[254]</text><text x="320" y="233">[232]</text><text x="455" y="229">[225]</text><text x="590" y="195">[181]</text></g>
+        <g class="s-acc"><path d="M100 220 H128"/><path d="M234 239 Q250 239 263 220"/><path d="M369 229 Q385 229 398 215"/><path d="M504 225 Q520 225 533 200"/><path d="M639 191 Q657 191 673 200"/></g>
+        <text x="720" y="240" class="t-mono" text-anchor="middle" style="font-size:11px">+0xE10</text>
+        <text x="40" y="312" class="t-dim">각 표는 4 KiB(8바이트 × 512칸). 한 단계마다 표에서 다음 표의 물리 주소를 읽으므로, TLB가 없으면 데이터 하나를 읽는 데 메모리 접근이 5번 든다.</text>
+      </svg></div>
+      <figcaption><b>그림 12-2.</b> x86-64의 4단계 주소 변환. 각 9비트 조각이 한 단계 표의 칸 번호다(254·232·225·181). 칸에 적힌 다음 표의 주소를 따라가는 일을 <span class="term">페이지 테이블 걷기</span><span class="en">(page table walk)</span>라고 하며, x86에서는 하드웨어가 직접 한다.</figcaption>
+    </figure>
+    <p>다단계 표가 얼마나 아끼는지 계산해 보자. 프로세스가 주소 0x400000에 코드와 데이터 2 MiB, 0x10000000에 힙 64 MiB, 사용자 공간 꼭대기 바로 아래에 스택 8 MiB를 매핑했다고 하자. 맨 아래 단계의 표 하나는 512 × 4 KiB = 2 MiB를 덮으므로 코드에 1개, 힙에 32개, 스택에 4개, 모두 37개가 필요하다. 그 위 단계의 표 하나는 1 GiB를 덮는다. 코드와 힙은 첫 1 GiB 안에 있고 스택은 꼭대기에 있으니 2개면 된다. 그 위 단계(512 GiB씩)도 2개, 맨 위는 1개다. 모두 37 + 2 + 2 + 1 = <b>42쪽, 168 KiB</b>다. 선형 표의 512 GiB에 비하면 약 300만분의 1이다.</p>
+
+    <div class="sim" id="sim-ptmem">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>흩어진 매핑과 페이지 테이블의 크기</h3></div>
+      <div class="sim-view"><canvas id="cv-ptmem"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>매핑한 영역 수 <output id="pm-n-out"></output></span><input type="range" id="pm-n" min="1" max="64" step="1" value="16"></label>
+        <label class="ctrl"><span>영역 하나의 크기 <output id="pm-size-out"></output></span><input type="range" id="pm-size" min="0" max="9" step="1" value="4"></label>
+        <div class="ctrl"><span>배치</span><div class="seg" id="pm-lay"><button data-value="pack">붙어 있음</button><button data-value="spread" class="on">흩어져 있음</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="pm-go">다른 자리에 흩기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">매핑한 메모리</span><span class="v" id="pm-o1">—</span></div>
+        <div class="stat"><span class="k">4단계 페이지 테이블</span><span class="v" id="pm-o2">—</span></div>
+        <div class="stat"><span class="k">데이터 대비 표의 크기</span><span class="v" id="pm-o3">—</span></div>
+        <div class="stat"><span class="k">단계별 표 개수(위→아래)</span><span class="v" id="pm-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 막대의 가로축은 로그 눈금이다. ① 영역 64개, 크기 4 KiB, ‘흩어져 있음’으로 두면 데이터는 256 KiB인데 페이지 테이블이 그보다 커진다. 영역마다 아래 세 단계의 표를 따로 만들어야 하기 때문이다. ② 같은 설정에서 ‘붙어 있음’으로 바꾸면 표가 몇 쪽으로 줄어든다. ③ 영역을 1 GiB로 키우면 표의 비율이 0.2% 안팎으로 수렴한다. 4 KiB를 매핑할 때마다 8바이트 항목이 하나씩 드는 비율이 8/4,096 ≈ 0.2%이기 때문이다. 흩어진 영역은 사용자 공간 128 TiB 안의 무작위 위치(4 KiB 경계)이고, 큰 페이지는 쓰지 않는다고 가정했다.</div>
+    </div>
+    <div class="callout deep"><strong>더 알아보기: 역 페이지 테이블</strong><p>프로세스마다 표를 두는 대신 물리 프레임마다 항목을 하나 두는 방법도 있다. 이 <span class="term">역 페이지 테이블</span><span class="en">(inverted page table)</span>은 크기가 물리 메모리에 비례하고 프로세스 수와 상관이 없다. 대신 “프로세스 p의 VPN v는 어느 프레임에 있나?”를 찾으려면 표를 뒤져야 하므로 해시 표를 함께 쓴다. IBM의 PowerPC 계열 등에서 쓰였다.</p></div>
+  </section>
+
+  <section id="tlb">
+    <h2>변환을 기억해 두기: TLB</h2>
+    <p>다단계 표는 메모리를 아끼지만 시간을 쓴다. 그림 12-2처럼 데이터 하나를 읽으려면 표를 네 번 읽고서야 데이터에 닿는다. 메모리 접근이 다섯 배로 늘어나는 셈이다. 이를 막는 것이 MMU 안의 작은 캐시인 <span class="term">TLB</span><span class="en">(translation lookaside buffer)</span>다. TLB는 최근에 쓴 VPN → PFN 변환과 권한 비트를 기억한다. 원하는 변환이 TLB에 있으면(<span class="term">TLB 적중</span><span class="en">(TLB hit)</span>) 표를 걷지 않고 바로 물리 주소를 만든다. 없으면(<span class="term">TLB 실패</span><span class="en">(TLB miss)</span>) 표를 걸어 변환을 찾고 TLB에 넣은 뒤 다시 접근한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:600px" role="img" aria-label="CPU가 만든 가상 주소가 TLB에서 적중하면 바로 메모리로 가고, 실패하면 페이지 테이블을 걸어 TLB를 채운 뒤 다시 시도하는 흐름">
+        <rect x="20" y="80" width="110" height="50" rx="8" class="f-surface s-line"/><text x="75" y="102" class="t" text-anchor="middle" style="font-weight:700">CPU</text><text x="75" y="120" class="t-dim" text-anchor="middle" style="font-size:12px">가상 주소</text>
+        <rect x="200" y="80" width="130" height="50" rx="8" class="f-acc-soft"/><text x="265" y="102" class="t" text-anchor="middle" style="font-weight:700">TLB</text><text x="265" y="120" class="t-dim" text-anchor="middle" style="font-size:12px">VPN → PFN 수십~수천 개</text>
+        <rect x="430" y="20" width="160" height="50" rx="8" class="f-ok-soft"/><text x="510" y="42" class="t" text-anchor="middle" style="font-weight:700">물리 주소로 접근</text><text x="510" y="60" class="t-dim" text-anchor="middle" style="font-size:12px">메모리 접근 1번</text>
+        <rect x="430" y="150" width="160" height="56" rx="8" class="f-warn-soft"/><text x="510" y="172" class="t" text-anchor="middle" style="font-weight:700">페이지 테이블 걷기</text><text x="510" y="191" class="t-dim" text-anchor="middle" style="font-size:12px">표를 L번 읽는다(x86-64: 4)</text>
+        <rect x="650" y="150" width="130" height="56" rx="8" class="f-bad-soft"/><text x="715" y="172" class="t" text-anchor="middle" style="font-weight:700">페이지 폴트</text><text x="715" y="191" class="t-dim" text-anchor="middle" style="font-size:12px">P 비트가 0이면 커널로</text>
+        <g class="s-line"><path d="M130 105 H196"/><path d="M330 95 Q380 45 426 45"/><path d="M330 115 Q380 178 426 178"/><path d="M590 178 H646"/><path d="M470 150 Q420 130 334 125" stroke-dasharray="5 4"/></g>
+        <g class="t-dim" style="font-size:12px"><text x="350" y="56">적중</text><text x="350" y="168">실패</text><text x="400" y="121">TLB를 채우고 다시</text></g>
+      </svg></div>
+      <figcaption><b>그림 12-3.</b> TLB가 있는 주소 변환. 적중하면 메모리 접근 한 번, 실패하면 표를 L번 더 읽는다. 표에도 없거나 무효이면 페이지 폴트로 커널에 넘어간다(<a href="replace.html">13장</a>). x86은 하드웨어가 표를 걷고, 일부 RISC 구조는 TLB 실패를 소프트웨어(커널)가 처리하기도 한다.</figcaption>
+    </figure>
+    <p>TLB가 효과를 내는지는 <span class="term">실효 메모리 접근 시간</span><span class="en">(effective access time, EAT)</span>으로 잰다. TLB 적중률을 \(h\), 메모리 접근 한 번을 \(m\), TLB 조회 시간을 \(t\), 표의 단계 수를 \(L\)이라고 하면 다음과 같다.</p>
+    <div class="formula">\[ \text{EAT} = h\,(t + m) + (1 - h)\,\bigl(t + (L + 1)\,m\bigr) \]<div class="where">적중이면 데이터 접근 한 번, 실패면 표 L번 + 데이터 한 번이다. TLB 조회는 주소 변환과 동시에 진행되는 경우가 많아 이 장의 계산에서는 t = 0으로 둔다.</div></div>
+    <p>이 예에서 메모리 접근 한 번을 100 ns라고 하자(실제 DRAM 접근 지연 시간은 자릿수로 수십~100 ns 정도이고 기계마다 다르다). x86-64처럼 4단계라면 TLB가 전혀 없을 때 접근 한 번에 500 ns가 든다. 적중률이 99%면 0.99 × 100 + 0.01 × 500 = <b>104 ns</b>, 98%면 108 ns, 90%면 140 ns다. 적중률 1%포인트가 4%의 속도 차이를 만든다. TLB가 수십~수천 개의 항목만으로 이런 적중률을 낼 수 있는 것은 프로그램의 <b>지역성</b> 덕분이다. 4바이트 정수 배열을 처음부터 차례로 읽으면 한 페이지(4 KiB)에 정수가 1,024개 들어 있으므로 1,024번 접근에 TLB 실패는 한 번뿐이다. 적중률은 1 − 1/1,024 ≈ 99.9%다.</p>
+    <div class="callout tip"><strong>실제 TLB 실패는 이 식보다 싸다</strong><p>실제 CPU는 페이지 테이블의 위쪽 단계 항목을 따로 캐시하고(페이지 걷기 캐시), 표를 읽는 접근도 일반 데이터 캐시를 거친다. 그래서 TLB 실패 한 번이 늘 메모리 접근 네 번만큼 드는 것은 아니다. 반대로 표가 캐시에 없으면 이 식만큼, 가상 머신 안에서는 그보다 훨씬 많이 든다(<a href="virt.html">19장</a>). 이 장의 식은 TLB 적중률의 효과를 가늠하는 출발점이다.</p></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">1,024 × 1,024개의 4바이트 정수 행렬이 행 우선으로 저장되어 있다(한 행이 정확히 4 KiB = 한 페이지). 이것을 <b>열 순서로</b>(한 열의 위에서 아래로, 그다음 열…) 읽는다. TLB 항목이 64개이고 가장 오래전에 쓴 항목을 내보낸다면 TLB 실패율은 얼마일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘행렬을 열 순서로’를 고르고 항목 수를 바꿔 보자.</p><div class="opts">
+      <button class="opt">약 0.1%</button><button class="opt">약 6%</button><button class="opt">약 50%</button><button class="opt" data-correct>거의 100%</button>
+    </div><div class="quiz-exp">한 열을 읽으려면 1,024개 행, 즉 1,024개의 서로 다른 페이지를 차례로 지난다. 다음 열에서 첫 행으로 돌아올 때 그 페이지의 변환은 이미 다른 1,023개에 밀려 TLB에서 사라졌다. 접근 횟수는 행 순서와 같지만 모든 접근이 실패한다. 항목이 1,024개 이상이면 한 열의 페이지가 모두 TLB에 남아 적중률이 98% 이상으로 뛴다.</div></div>
+
+    <div class="sim" id="sim-tlb">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>접근 순서가 TLB 적중률을 바꾼다</h3></div>
+      <div class="sim-view"><canvas id="cv-tlb"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>적중</span><span><i style="background:var(--bad)"></i>실패</span><span><i style="background:var(--c1)"></i>누적 적중률</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>접근 패턴</span><div class="seg" id="tl-pat"><button data-value="seq">배열을 순서대로</button><button data-value="col" class="on">행렬을 열 순서로</button><button data-value="rand">64 MiB에서 무작위</button><button data-value="hot">90%는 작은 영역</button></div></div>
+        <div class="ctrl"><span>페이지 크기</span><div class="seg" id="tl-ps"><button data-value="4096" class="on">4 KiB</button><button data-value="2097152">2 MiB</button></div></div>
+        <label class="ctrl"><span>TLB 항목 수 <output id="tl-e-out"></output></span><input type="range" id="tl-e" min="0" max="8" step="1" value="2"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">TLB 적중률</span><span class="v" id="tl-o1">—</span></div>
+        <div class="stat"><span class="k">건드린 페이지 수</span><span class="v" id="tl-o2">—</span></div>
+        <div class="stat"><span class="k">실효 접근 시간</span><span class="v" id="tl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위의 띠는 처음 512번 접근의 적중(초록)과 실패(빨강), 아래는 65,536번 접근의 누적 적중률이다. ① ‘행렬을 열 순서로’에서 항목을 64개에서 1,536개로 늘려 보자. 1,024쪽이 다 들어가는 순간 적중률이 0%에서 98%로 뛴다. ② ‘64 MiB에서 무작위’는 항목 64개로 0.4%, 1,536개로도 9% 남짓이다. 페이지를 2 MiB로 바꾸면 64 MiB가 32쪽뿐이라 거의 모두 적중한다. ③ ‘90%는 작은 영역’은 접근의 90%가 128 KiB 안에 몰린 경우다. 적중률이 90% 근처에 머문다. TLB는 모든 항목 중 아무 데나 넣을 수 있고(완전 연관) 가장 오래전에 쓴 항목을 내보낸다고 가정했다. 실효 접근 시간은 메모리 100 ns, 4 KiB 페이지는 4단계, 2 MiB 페이지는 3단계 걷기로 계산했다.</div>
+    </div>
+  </section>
+
+  <section id="reach">
+    <h2>TLB 도달 범위와 큰 페이지</h2>
+    <p>TLB의 항목 수는 많지 않다. 하드웨어가 모든 항목을 한꺼번에 비교해야 하므로 크게 만들기 어렵다. 그래서 TLB가 한 번에 덮을 수 있는 메모리의 양을 따져 봐야 한다. 이것이 <span class="term">TLB 도달 범위</span><span class="en">(TLB reach)</span>다.</p>
+    <div class="formula">\[ \text{TLB 도달 범위} = \text{TLB 항목 수} \times \text{페이지 크기} \]</div>
+    <p>1단계 데이터 TLB가 64개, 2단계 TLB가 1,536개쯤인 CPU를 생각해 보자(구체적인 개수는 CPU마다 다르다). 4 KiB 페이지라면 도달 범위는 64 × 4 KiB = <b>256 KiB</b>, 1,536 × 4 KiB = <b>6 MiB</b>다. 작업 집합이 수백 MiB인 데이터베이스나 수 GiB인 분석 프로그램이 무작위로 메모리를 건드리면 TLB 실패가 끊이지 않는다. 같은 1,536개 항목이 2 MiB 페이지를 담으면 도달 범위는 <b>3 GiB</b>가 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 240" style="min-width:600px" role="img" aria-label="TLB 도달 범위를 로그 눈금 막대로 비교: 64개 × 4 KiB는 256 KiB, 1536개 × 4 KiB는 6 MiB, 1536개 × 2 MiB는 3 GiB">
+        <g class="s-line" stroke-dasharray="3 4"><path d="M290 40 V196"/><path d="M410 40 V196"/><path d="M530 40 V196"/><path d="M650 40 V196"/><path d="M770 40 V196"/></g>
+        <g class="s-axis"><path d="M170 40 V196"/></g>
+        <g class="t" style="font-size:12.5px" text-anchor="end"><text x="160" y="66">64 × 4 KiB = <tspan class="t-mono" style="font-weight:700">256 KiB</tspan></text><text x="160" y="110">1,536 × 4 KiB = <tspan class="t-mono" style="font-weight:700">6 MiB</tspan></text><text x="160" y="154">1,536 × 2 MiB = <tspan class="t-mono" style="font-weight:700">3 GiB</tspan></text></g>
+        <rect x="170" y="50" width="60" height="26" rx="4" class="f-acc-soft"/><rect x="170" y="94" width="197.5" height="26" rx="4" class="f-acc-soft"/><rect x="170" y="138" width="467.5" height="26" rx="4" class="f-acc2-soft"/>
+        <g class="t-mono t-dim" text-anchor="middle" style="font-size:11px"><text x="170" y="214">64K</text><text x="290" y="214">1M</text><text x="410" y="214">16M</text><text x="530" y="214">256M</text><text x="650" y="214">4G</text><text x="770" y="214">64G</text></g>
+        <text x="170" y="30" class="t-dim">도달 범위 (로그 눈금: 한 칸이 16배)</text>
+        <text x="170" y="234" class="t-dim">항목 수는 예로 든 값이다. 2 MiB 페이지 TLB의 항목 수는 CPU마다 4 KiB용과 다를 수 있다.</text>
+      </svg></div>
+      <figcaption><b>그림 12-4.</b> TLB 도달 범위. 페이지를 4 KiB에서 2 MiB로 키우면 같은 항목 수로 덮는 메모리가 512배가 된다. 막대 길이는 64 KiB를 기준으로 한 log₂ 값에 비례한다.</figcaption>
+    </figure>
+    <p>x86-64는 4 KiB 외에 2 MiB와 1 GiB짜리 <span class="term">큰 페이지</span><span class="en">(huge page)</span>를 지원한다. 2 MiB 페이지는 그림 12-2에서 맨 아래 단계 표를 건너뛰고 3단계 표의 항목이 직접 프레임을 가리키게 만든 것이다. 그래서 표를 걷는 단계도 하나 줄어든다. 리눅스에서는 두 가지 방법으로 쓴다. 미리 예약한 큰 페이지 풀(hugetlbfs)에서 명시적으로 받거나, 커널이 조건이 맞는 영역을 알아서 큰 페이지로 묶어 주는 <span class="term">투명한 큰 페이지</span><span class="en">(transparent huge pages, THP)</span>를 쓴다. THP의 동작은 <code>/sys/kernel/mm/transparent_hugepage/enabled</code>의 값(<code>always</code>, <code>madvise</code>, <code>never</code>)으로 정하고, <code>madvise</code> 모드에서는 프로그램이 <code>madvise(addr, len, MADV_HUGEPAGE)</code>로 원하는 영역만 표시한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">작업 집합 1 GiB를 고르게 무작위로 건드린다. TLB 항목이 1,536개일 때, 4 KiB 페이지와 2 MiB 페이지의 실효 접근 시간은 대략 어떻게 될까? (메모리 100 ns, 4 KiB는 4단계·2 MiB는 3단계 걷기)</p><p class="wi-hint">아래 시뮬레이터에서 작업 집합을 1 GiB에 맞춰 확인하자.</p><div class="opts">
+      <button class="opt">둘 다 약 100 ns</button><button class="opt" data-correct>약 498 ns와 100 ns</button><button class="opt">약 140 ns와 104 ns</button><button class="opt">약 500 ns와 400 ns</button>
+    </div><div class="quiz-exp">4 KiB 페이지로는 1 GiB가 262,144쪽이라 TLB가 1,536/262,144 ≈ 0.6%만 덮는다. 거의 모든 접근이 표를 네 번 걸어 약 498 ns가 든다. 2 MiB 페이지로는 512쪽뿐이라 모두 TLB에 들어가고 접근 한 번에 100 ns다. 무작위 접근에서 적중률은 대략 덮는 비율, 즉 항목 수 ÷ 페이지 수다.</div></div>
+
+    <div class="sim" id="sim-reach">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>작업 집합이 도달 범위를 넘을 때</h3></div>
+      <div class="sim-view"><canvas id="cv-reach"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>4 KiB 페이지</span><span><i style="background:var(--c2)"></i>2 MiB 페이지</span><span><i style="background:var(--c3)"></i>1 GiB 페이지</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>작업 집합 <output id="rc-ws-out"></output></span><input type="range" id="rc-ws" min="0" max="20" step="1" value="14"></label>
+        <label class="ctrl"><span>TLB 항목 수 <output id="rc-e-out"></output></span><input type="range" id="rc-e" min="0" max="8" step="1" value="7"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">도달 범위(4 KiB)</span><span class="v" id="rc-o1">—</span></div>
+        <div class="stat"><span class="k">도달 범위(2 MiB)</span><span class="v" id="rc-o2">—</span></div>
+        <div class="stat"><span class="k">실효 접근 시간(4 KiB)</span><span class="v" id="rc-o3">—</span></div>
+        <div class="stat"><span class="k">실효 접근 시간(2 MiB)</span><span class="v" id="rc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 곡선은 작업 집합 전체를 고르게 무작위로 접근할 때의 TLB 적중률이다. 작업 집합이 도달 범위 안이면 100%이고, 넘으면 도달 범위 ÷ 작업 집합으로 떨어진다. 작업 집합을 넓혀 가며 4 KiB 곡선이 무너지는 지점(도달 범위)과 2 MiB 곡선이 무너지는 지점이 512배 떨어져 있음을 확인하자. 모든 페이지 크기가 같은 개수의 TLB 항목을 쓴다고 단순화했다. 실제 접근은 고르지 않고 몰리는 곳이 있어 적중률이 이보다 높다.</div>
+    </div>
+    <p>큰 페이지가 공짜는 아니다. 첫째, 내부 단편화가 커진다. 4 KiB만 쓰는 영역에도 2 MiB가 든다. 둘째, 2 MiB의 <b>물리적으로 연속된</b> 빈 프레임이 필요하다. 물리 메모리가 잘게 쪼개져 있으면(<a href="alloc.html">11장</a>의 버디 할당자) 커널이 페이지를 옮겨 빈자리를 만드는 압축을 해야 하고, 그동안 할당이 늦어진다. 셋째, 페이지 하나를 내보내거나 복사할 때의 단위가 커진다(<a href="mmap.html">14장</a>의 쓰기 시 복사). 그래서 일부 데이터베이스는 THP를 끄거나 <code>madvise</code> 모드로 쓰라고 권하고, 큰 메모리를 오래 쓰는 프로그램은 hugetlbfs로 미리 예약해 쓰기도 한다. 큰 페이지가 실제로 쓰이는지는 <code>/proc/meminfo</code>의 <code>AnonHugePages</code>(THP)와 <code>HugePages_Total</code>·<code>HugePages_Free</code>(예약한 풀)로 확인한다.</p>
+  </section>
+
+  <section id="switch">
+    <h2>문맥 교환과 TLB</h2>
+    <p>TLB의 항목은 “VPN 0x400 → PFN 0x1A2B” 같은 쌍이다. 그런데 VPN 0x400은 프로세스마다 다른 프레임을 가리킨다. 프로세스 A에서 B로 전환한 뒤에 A의 변환이 TLB에 남아 있으면 B가 A의 메모리를 읽게 된다. 가장 간단한 해결책은 문맥 교환 때마다 <b>TLB를 모두 비우는 것</b>이다. x86에서 CR3를 새 값으로 바꾸면 (전역으로 표시한 항목을 빼고) TLB가 비워진다. 안전하지만, 전환 직후의 접근은 모두 TLB 실패로 시작한다.</p>
+    <p>그래서 많은 CPU가 TLB 항목에 <span class="term">주소 공간 식별자</span><span class="en">(address space identifier, ASID)</span>를 붙인다. 항목이 “ASID 7의 VPN 0x400 → PFN 0x1A2B”가 되므로 여러 프로세스의 변환이 TLB에 함께 있어도 섞이지 않고, 전환할 때 비울 필요가 없다. x86-64에서는 같은 기능을 PCID<span class="en">(process-context identifier)</span>라고 부르며 12비트, 즉 4,096개의 값을 쓸 수 있다. 커널 영역처럼 모든 프로세스에 똑같이 매핑되는 페이지는 PTE에 전역(global) 비트를 켜서 전환 때도 TLB에 남긴다.</p>
+
+    <div class="sim" id="sim-asid">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>번갈아 도는 두 프로세스와 TLB</h3></div>
+      <div class="sim-view"><canvas id="cv-asid"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>전환마다 TLB 비우기</span><span><i style="background:var(--c2)"></i>ASID로 구분</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>전환 사이의 접근 수 <output id="as-q-out"></output></span><input type="range" id="as-q" min="0" max="7" step="1" value="3"></label>
+        <label class="ctrl"><span>프로세스마다 자주 쓰는 페이지 수 <output id="as-w-out"></output></span><input type="range" id="as-w" min="8" max="64" step="4" value="24"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">적중률(비우기)</span><span class="v" id="as-o1">—</span></div>
+        <div class="stat"><span class="k">적중률(ASID)</span><span class="v" id="as-o2">—</span></div>
+        <div class="stat"><span class="k">실효 접근 시간(비우기 → ASID)</span><span class="v" id="as-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> TLB 항목은 64개이고, 두 프로세스가 정해진 접근 수마다 번갈아 돌며 각자 자기 페이지들을 고르게 무작위로 건드린다. ① 기본 설정(전환 사이 100번 접근, 페이지 24개)에서 비우기 방식은 전환할 때마다 24쪽을 다시 채우느라 적중률이 76% 근처에 머문다. ASID 방식은 두 프로세스의 48쪽이 함께 들어가 거의 100%다. ② 전환 간격을 1,000번으로 늘리면 두 방식의 차이가 줄어든다. 전환이 드물면 비우는 비용도 드물다. ③ 페이지 수를 48 이상으로 늘리면 두 프로세스가 64칸을 나눠 써야 해서 ASID도 크게 돕지 못한다. 실효 접근 시간은 메모리 100 ns, 4단계 걷기로 계산했다.</div>
+    </div>
+    <p>여러 코어가 같은 주소 공간을 쓰면 문제가 하나 더 생긴다. 스레드가 여덟 개인 프로세스가 코어 여덟 개에서 돌고 있을 때 한 스레드가 <code>munmap</code>으로 메모리를 반납하면, 그 페이지의 변환이 다른 코어들의 TLB에도 남아 있을 수 있다. 커널은 페이지 테이블을 고친 뒤 다른 코어들에 프로세서 간 인터럽트(IPI)를 보내 해당 항목을 지우게 하고, 모두 끝났다는 응답을 기다린다. 이것을 <span class="term">TLB 슛다운</span><span class="en">(TLB shootdown)</span>이라고 한다. 메모리를 자주 매핑하고 해제하는 다중 스레드 프로그램에서는 슛다운이 눈에 띄는 비용이 될 수 있다.</p>
+    <ol class="steps-box">
+      <li>메모리를 많이 쓰는 프로그램이 이유 없이 느리면 TLB 실패를 의심해 볼 수 있다. 리눅스에서는 <code>perf stat -e dTLB-loads,dTLB-load-misses ./프로그램</code>으로 데이터 TLB 실패 비율을 잰다(지원하는 이벤트는 CPU마다 다르다).</li>
+      <li>접근 순서부터 고친다. 행렬은 저장된 순서(C는 행 우선)대로 훑고, 자주 함께 쓰는 데이터를 가까이 모은다. 코드를 바꾸지 않고 얻을 수 있는 이득 중 가장 크다.</li>
+      <li>작업 집합이 도달 범위보다 훨씬 크고 무작위로 접근한다면 큰 페이지를 검토한다. THP를 <code>madvise</code> 모드로 두고 해당 영역만 표시하는 방법이 부작용이 적다.</li>
+      <li>바꾼 뒤에는 처리량뿐 아니라 지연 시간의 꼬리(<a href="perf.html">20장</a>)와 메모리 사용량도 함께 잰다. 큰 페이지는 메모리를 더 쓰고, 할당이 가끔 늦어질 수 있다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>페이징은 가상 주소 공간을 같은 크기의 페이지로, 물리 메모리를 프레임으로 잘라 외부 단편화를 없앤다. 남는 낭비는 영역 끝의 내부 단편화뿐이다.</li>
+    <li>가상 주소의 아래 비트는 오프셋, 위 비트는 VPN이다. 페이지 테이블이 VPN을 PFN으로 바꾸고 오프셋은 그대로 붙는다.</li>
+    <li>PTE에는 PFN 외에 존재·쓰기·사용자·접근·더티·실행 금지 같은 비트가 있어 보호와 페이지 교체에 쓰인다.</li>
+    <li>선형 페이지 테이블은 48비트 주소 공간에서 512 GiB나 된다. 다단계 페이지 테이블은 매핑한 부분의 표만 만들어 이를 수백 KiB로 줄이지만, 접근마다 표를 여러 번 읽어야 한다.</li>
+    <li>TLB는 최근 변환을 기억해 표 걷기를 피한다. 4단계에서 적중률 99%면 실효 접근 시간이 메모리 접근의 1.04배, 90%면 1.4배다. 같은 데이터라도 접근 순서가 적중률을 0%와 99.9% 사이로 바꾼다.</li>
+    <li>TLB 도달 범위 = 항목 수 × 페이지 크기다. 큰 페이지는 도달 범위를 크게 늘리지만 내부 단편화와 연속 메모리 확보 비용이 따른다.</li>
+    <li>문맥 교환 때 TLB를 비우면 전환 직후 실패가 몰린다. ASID(PCID)와 전역 비트가 이를 줄이고, 여러 코어의 TLB는 슛다운으로 맞춘다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>페이지 크기가 4 KiB일 때 가상 주소 0x00403ABC의 VPN과 오프셋은?</p><div class="opts">
+      <button class="opt">VPN 0x00403A, 오프셋 0xBC</button><button class="opt" data-correct>VPN 0x403, 오프셋 0xABC</button><button class="opt">VPN 0x40, 오프셋 0x3ABC</button><button class="opt">VPN 0xABC, 오프셋 0x403</button>
+    </div><div class="quiz-exp">4 KiB = 2¹²이므로 아래 12비트, 즉 16진수 세 자리 0xABC가 오프셋이고 나머지 0x00403 = 0x403이 VPN이다. 두 자리를 오프셋으로 자르면 256바이트 페이지, 네 자리면 64 KiB 페이지에 해당한다.</div></div>
+    <div class="quiz-q"><p>32비트 가상 주소, 4 KiB 페이지, 4바이트 항목을 쓰는 선형 페이지 테이블은 프로세스 하나에 얼마나 필요한가?</p><div class="opts">
+      <button class="opt">4 KiB</button><button class="opt">1 MiB</button><button class="opt" data-correct>4 MiB</button><button class="opt">4 GiB</button>
+    </div><div class="quiz-exp">항목이 2³²⁻¹² = 2²⁰개(약 100만 개)이고 4바이트씩이니 4 MiB다. 1 MiB는 항목 수를 바이트로 착각한 값이고, 4 GiB는 주소 공간 전체의 크기다.</div></div>
+    <div class="quiz-q"><p>다단계 페이지 테이블이 선형 페이지 테이블보다 메모리를 적게 쓰는 이유는?</p><div class="opts">
+      <button class="opt">항목 하나의 크기가 더 작아서</button><button class="opt">페이지 크기를 더 크게 써서</button><button class="opt">TLB가 표의 일부를 대신 저장해서</button><button class="opt" data-correct>아무것도 매핑하지 않은 구간의 아래쪽 표를 만들지 않아서</button>
+    </div><div class="quiz-exp">위쪽 표의 항목 하나가 “이 아래 구간 전체가 비었다”고 표시하면 그 구간의 표를 만들지 않는다. 주소 공간이 대부분 비어 있으므로 크게 아낀다. 항목 크기와 페이지 크기는 같아도 되고, TLB는 캐시일 뿐 표를 대신하지 않는다.</div></div>
+    <div class="quiz-q"><p>메모리 접근 한 번이 100 ns, 페이지 테이블이 4단계, TLB 적중률이 95%다. TLB 조회 시간을 0으로 볼 때 실효 접근 시간은?</p><div class="opts">
+      <button class="opt" data-correct>120 ns</button><button class="opt">105 ns</button><button class="opt">195 ns</button><button class="opt">500 ns</button>
+    </div><div class="quiz-exp">0.95 × 100 + 0.05 × (4 + 1) × 100 = 95 + 25 = 120 ns다. 105 ns는 실패 때 표를 한 번만 읽는다고 본 값이고, 500 ns는 TLB가 없을 때의 값이다.</div></div>
+    <div class="quiz-q"><p>투명한 큰 페이지(THP)를 켰더니 처리량은 좋아졌지만 프로세스의 메모리 사용량이 늘고 가끔 할당이 늦어졌다. 가장 그럴듯한 설명은?</p><div class="opts">
+      <button class="opt">큰 페이지는 TLB 항목을 더 많이 써서</button><button class="opt" data-correct>2 MiB 단위의 내부 단편화와, 연속된 물리 메모리를 만들기 위한 압축 때문에</button><button class="opt">큰 페이지는 페이지 테이블을 한 단계 더 걸어야 해서</button><button class="opt">큰 페이지는 스왑할 수 없어서 페이지 폴트가 늘어서</button>
+    </div><div class="quiz-exp">큰 페이지는 조금만 써도 2 MiB를 차지하고, 연속된 2 MiB 프레임이 없으면 커널이 페이지를 옮겨 빈자리를 만드느라 할당이 늦어진다. 큰 페이지는 TLB 항목을 오히려 적게 쓰고, 표 걷기 단계도 하나 줄인다.</div></div>
+    <div class="quiz-q"><p>ASID가 없는 CPU에서 문맥 교환 때 TLB를 비우는 이유는?</p><div class="opts">
+      <button class="opt">TLB의 항목이 오래되면 값이 틀어지기 때문에</button><button class="opt">페이지 테이블의 크기를 줄이기 위해</button><button class="opt" data-correct>같은 VPN이 프로세스마다 다른 프레임을 가리키므로, 이전 프로세스의 변환을 쓰지 않게 하려고</button><button class="opt">커널 페이지의 변환을 지우기 위해</button>
+    </div><div class="quiz-exp">TLB 항목에 어느 프로세스의 것인지 표시가 없으면 새 프로세스가 이전 프로세스의 변환으로 남의 메모리에 접근할 수 있다. 커널 페이지는 오히려 전역 비트를 켜서 비우지 않고 남긴다.</div></div>
+    <div class="quiz-q"><p>같은 행렬의 모든 원소를 한 번씩 더하는데, 열 순서로 훑는 코드가 행 순서로 훑는 코드보다 훨씬 느리다. 행렬은 C 배열(행 우선)이고 한 행이 4 KiB 이상이다. TLB 관점에서의 이유는?</p><div class="opts">
+      <button class="opt">열 순서는 더하기 연산의 수가 더 많아서</button><button class="opt">열 순서는 페이지 폴트가 반드시 일어나서</button><button class="opt">행 순서는 TLB를 쓰지 않아서</button><button class="opt" data-correct>열 순서는 접근마다 다른 페이지로 건너가 TLB가 감당할 수 있는 페이지 수를 넘기 쉬워서</button>
+    </div><div class="quiz-exp">행 순서로 읽으면 한 페이지 안의 원소를 연달아 쓰므로 TLB 실패가 페이지당 한 번이다. 열 순서로 읽으면 매 접근이 다음 행, 즉 다른 페이지로 가므로 행 수가 TLB 항목 수보다 많으면 모든 접근이 실패할 수 있다. 연산 횟수는 같고, 메모리에 다 올라와 있다면 페이지 폴트는 없다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const ENTRIES = [16, 32, 64, 128, 256, 512, 1024, 1536, 2048];
+
+  /* 비트를 눌러 주소 바꾸기 */
+  {
+    let va = 0x5a3c, seed = 3, table = null, view = null;
+    const ps = ST.seg("sp-ps", () => { remap(); });
+    const wrap = $("sp-bits");
+    const remap = () => { const ob = +ps(); table = toyTable(2 ** (16 - ob), 2 ** (18 - ob), seed); paint(); };
+    const paint = () => {
+      const ob = +ps();
+      wrap.innerHTML = OS.range(16, (i) => { const b = 15 - i, on = (va >> b) & 1; return `<button type="button" class="bit ${b >= ob ? "vpn" : "off"}${on ? " on" : ""}" data-b="${b}" aria-label="비트 ${b}: ${on}">${on}<small>${b}</small></button>`; }).join("");
+      if (view) view.redraw();
+    };
+    wrap.addEventListener("click", (e) => { const t = e.target.closest(".bit"); if (!t) return; va ^= 1 << +t.dataset.b; paint(); });
+    $("sp-rand").onclick = () => { const r = OS.rng(seed * 977 + va); va = r.int(65536); paint(); };
+    $("sp-map").onclick = () => { seed++; remap(); };
+    remap();
+    view = ST.canvas("#cv-split", (ctx, w, h) => {
+      const P = ST.palette(), ob = +ps(), res = toyTranslate(va, ob, table), small = w < 480, x0 = 16, W = w - 32;
+      const vb = 16 - ob, pfnBits = 18 - ob, rows = Math.min(table.length, 7), first = ST.clamp(res.vpn - 3, 0, table.length - rows);
+      // 페이지 테이블 창
+      const tx = small ? x0 : x0 + W * 0.18, tw = small ? W : W * 0.64, rh = 22, ty = 22;
+      ST.text(ctx, `페이지 테이블 (${table.length}줄 중 ${first}~${first + rows - 1}번)`, tx, 10, { size: 12, color: P.dim });
+      for (let i = 0; i < rows; i++) {
+        const v = first + i, e = table[v], y = ty + i * rh, cur = v === res.vpn;
+        ctx.fillStyle = cur ? (e.valid ? P.accent : P.bad) : P.surface; ctx.globalAlpha = cur ? 0.18 : 1; ctx.fillRect(tx, y, tw, rh - 2); ctx.globalAlpha = 1;
+        if (cur) { ctx.strokeStyle = e.valid ? P.accent : P.bad; ctx.lineWidth = 1.5; ctx.strokeRect(tx, y, tw, rh - 2); }
+        ST.text(ctx, `VPN ${OS.bin(v, vb)} (${v})`, tx + 8, y + rh / 2 - 1, { size: small ? 11 : 12, mono: true, color: cur ? P.text : P.dim });
+        ST.text(ctx, e.valid ? `→ PFN ${OS.bin(e.pfn, pfnBits)} (${e.pfn})` : "→ 무효", tx + tw - 8, y + rh / 2 - 1, { size: small ? 11 : 12, mono: true, align: "right", color: e.valid ? (cur ? P.text : P.dim) : P.bad });
+      }
+      // 물리 주소
+      const py = ty + rows * rh + 22;
+      if (res.ok) {
+        const pa = OS.bin(res.pa, 18), cw = Math.min(26, W / 19), px0 = x0 + (W - cw * 18) / 2;
+        ST.text(ctx, "물리 주소 (18비트)", x0, py - 8, { size: 12, color: P.dim });
+        for (let i = 0; i < 18; i++) { const isP = i < pfnBits; ctx.fillStyle = isP ? P.c1 : P.c2; ctx.globalAlpha = pa[i] === "1" ? 0.85 : 0.18; ST.rrect(ctx, px0 + i * cw + 1, py, cw - 2, 26, 4); ctx.fill(); ctx.globalAlpha = 1; ST.text(ctx, pa[i], px0 + i * cw + cw / 2, py + 13, { align: "center", size: small ? 11 : 13, mono: true, bold: true, color: pa[i] === "1" ? P.onAccent : P.text }); }
+      } else ST.text(ctx, `✕ VPN ${res.vpn}의 항목이 무효: 페이지 폴트`, x0 + W / 2, py + 12, { align: "center", size: 13.5, bold: true, color: P.bad });
+      ST.stat("sp-o1", `${res.vpn} <small>(${OS.hex(res.vpn)})</small>`);
+      ST.stat("sp-o2", `${res.off} <small>(${OS.hex(res.off)})</small>`);
+      ST.stat("sp-o3", res.ok ? `${res.pfn}` : "무효");
+      ST.stat("sp-o4", res.ok ? `${OS.hex(res.pa, 5)}` : "페이지 폴트");
+    }, { height: 240 });
+  }
+  function toyTable(nPages, nFrames, seed) {
+    const r = OS.rng(seed), pfns = r.sample(OS.range(nFrames), nPages);
+    return OS.range(nPages, (v) => ({ valid: v !== 0 && r() < 0.75, pfn: pfns[v] }));
+  }
+  function toyTranslate(va, offsetBits, table) {
+    const s = OS.split(va, offsetBits), e = table[s.page];
+    return e && e.valid ? { vpn: s.page, off: s.offset, ok: true, pfn: e.pfn, pa: e.pfn * 2 ** offsetBits + s.offset } : { vpn: s.page, off: s.offset, ok: false };
+  }
+
+  /* 흩어진 매핑과 페이지 테이블의 크기 */
+  {
+    const SIZES = OS.range(10, (i) => 4096 * 4 ** i); let seed = 1, view = null; const draw = () => view && view.redraw();
+    const n = ST.range("pm-n", (v) => v + "개", draw), size = ST.range("pm-size", (i) => OS.bytes(SIZES[i]), draw), lay = ST.seg("pm-lay", draw);
+    $("pm-go").onclick = () => { seed++; lay.set("spread"); };
+    view = ST.canvas("#cv-ptmem", (ctx, w, h) => {
+      const P = ST.palette(), regs = ptRegions(n(), SIZES[size()], lay() === "spread", seed), t = ptTables(regs), mapped = n() * SIZES[size()], pt = t.pages * 4096, lin = 2 ** 39;
+      const x0 = w < 480 ? 92 : 150, W = w - x0 - 20, lo = 12, hi = 40, X = (b) => x0 + ((Math.log2(b) - lo) / (hi - lo)) * W;
+      const bars = [["매핑한 데이터", mapped, P.c2], ["4단계 표", pt, P.c1], ["선형 표", lin, P.dim]];
+      bars.forEach(([label, v, col], i) => {
+        const y = 24 + i * 52; ctx.fillStyle = col; ctx.globalAlpha = 0.75; ST.rrect(ctx, x0, y, Math.max(2, X(v) - x0), 30, 4); ctx.fill(); ctx.globalAlpha = 1;
+        ST.text(ctx, label, x0 - 8, y + 15, { align: "right", size: w < 480 ? 11.5 : 13, bold: true });
+        const tx = X(v) + 6, inside = tx > x0 + W - 70; ST.text(ctx, OS.bytes(v, 1), inside ? X(v) - 6 : tx, y + 15, { align: inside ? "right" : "left", size: 12, mono: true, color: inside ? P.onAccent : P.text });
+      });
+      const ticks = [2 ** 12, 2 ** 20, 2 ** 30, 2 ** 40]; ctx.strokeStyle = P.grid;
+      ticks.forEach((b) => { ctx.beginPath(); ctx.moveTo(X(b), 16); ctx.lineTo(X(b), 176); ctx.stroke(); ST.text(ctx, OS.bytes(b), X(b), 188, { align: "center", size: 11, color: P.dim, mono: true }); });
+      ST.stat("pm-o1", OS.bytes(mapped, 1)); ST.stat("pm-o2", `${OS.bytes(pt, 1)} <small>(${t.pages}쪽)</small>`); ST.stat("pm-o3", ST.pct(pt / mapped, pt / mapped < 0.1 ? 2 : 1)); ST.stat("pm-o4", `1·${t.pdpt}·${t.pd}·${t.pt}`);
+    }, { height: 200 });
+  }
+  function ptRegions(count, size, spread, seed) {
+    const r = OS.rng(seed), top = 2 ** 47, pg = 4096;
+    return OS.range(count, (i) => [spread ? Math.floor(r() * ((top - size) / pg)) * pg : 0x400000 + i * size, size]);
+  }
+  function ptTables(regions) {
+    const cover = (span) => { const s = new Set(); regions.forEach(([a, len]) => { for (let k = Math.floor(a / span); k <= Math.floor((a + len - 1) / span); k++) s.add(k); }); return s.size; };
+    const pt = cover(2 ** 21), pd = cover(2 ** 30), pdpt = cover(2 ** 39);
+    return { pml4: 1, pdpt, pd, pt, pages: 1 + pdpt + pd + pt };
+  }
+
+  /* 접근 순서와 TLB */
+  {
+    const cache = {}; let view = null; const draw = () => view && view.redraw();
+    const pat = ST.seg("tl-pat", draw), ps = ST.seg("tl-ps", draw), e = ST.range("tl-e", (i) => ST.num(ENTRIES[i]) + "개", draw);
+    const get = () => { const k = pat() + ps(); if (!cache[k]) cache[k] = tlbPattern(pat(), 65536, +ps(), 1); return cache[k]; };
+    view = ST.canvas("#cv-tlb", (ctx, w, h) => {
+      const P = ST.palette(), pages = get(), r = tlbRun(pages, ENTRIES[e()]), N = pages.length, hit = r.hits / N, levels = +ps() === 4096 ? 4 : 3;
+      const x0 = 58, W = w - 76, cells = Math.min(512, Math.floor(W / 1.5)), cw = W / cells;
+      ST.text(ctx, `처음 ${cells}번 접근`, x0, 10, { size: 12, color: P.dim });
+      for (let i = 0; i < cells; i++) { ctx.fillStyle = r.flags[i] ? P.ok : P.bad; ctx.fillRect(x0 + i * cw, 20, Math.max(1, cw - (cw > 2 ? 0.5 : 0)), 22); }
+      const pts = [], step = 512; let cum = 0;
+      for (let i = 0; i < N; i++) { cum += r.flags[i]; if ((i + 1) % step === 0) pts.push([i + 1, cum / (i + 1)]); }
+      ST.chart(ctx, { x: x0, y: 62, w: W, h: h - 62 - 46 }, { x: [0, N], y: [0, 1], yFmt: (v) => Math.round(v * 100) + "%", xFmt: (v) => (v ? v / 1024 + "K" : "0"), xTicks: w < 480 ? [0, 32768, 65536] : [0, 16384, 32768, 49152, 65536], xLabel: "접근 횟수 (K = 1,024)", yLabel: "누적 적중률", series: [{ data: pts, color: P.c1, width: 2.5 }] });
+      ST.stat("tl-o1", ST.pct(hit, hit > 0.999 || hit < 0.01 ? 3 : 2)); ST.stat("tl-o2", ST.num(new Set(pages).size) + "<small>쪽</small>"); ST.stat("tl-o3", OS.eat(hit, 100, levels).toFixed(1) + "<small> ns</small>");
+    }, { aspect: 0.42, minHeight: 250, maxHeight: 320 });
+  }
+  function tlbRun(pages, entries) {
+    const m = new Map(), flags = new Uint8Array(pages.length); let hits = 0;
+    for (let i = 0; i < pages.length; i++) { const p = pages[i]; if (m.has(p)) { hits++; flags[i] = 1; m.delete(p); } else if (m.size >= entries) m.delete(m.keys().next().value); m.set(p, 1); }
+    return { hits, flags };
+  }
+  function tlbPattern(kind, n, pageSize, seed) {
+    const r = OS.rng(seed), out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      let a;
+      if (kind === "seq") a = i * 4;
+      else if (kind === "col") a = ((i % 1024) * 1024 + Math.floor(i / 1024)) * 4;
+      else if (kind === "rand") a = r.int(16777216) * 4;
+      else a = r() < 0.9 ? r.int(32768) * 4 : r.int(16777216) * 4;
+      out[i] = Math.floor(a / pageSize);
+    }
+    return out;
+  }
+
+  /* 도달 범위 */
+  {
+    let view = null; const draw = () => view && view.redraw(), WS = (i) => 65536 * 2 ** i;
+    const ws = ST.range("rc-ws", (i) => OS.bytes(WS(i)), draw), e = ST.range("rc-e", (i) => ST.num(ENTRIES[i]) + "개", draw);
+    view = ST.canvas("#cv-reach", (ctx, w, h) => {
+      const P = ST.palette(), E = ENTRIES[e()], grid = OS.range(121, (i) => 65536 * 2 ** (i / 6));
+      const series = [[4096, P.c1], [2 ** 21, P.c2], [2 ** 30, P.c3]].map(([pg, col]) => ({ color: col, width: 2.5, data: grid.map((b) => [b, reachHit(b, pg, E)]) }));
+      ST.chart(ctx, null, { x: [65536, 65536 * 2 ** 20], y: [0, 1.05], logX: true, xTicks: [2 ** 16, 2 ** 20, 2 ** 24, 2 ** 28, 2 ** 32].filter((v, i) => w >= 480 || i % 2 === 0), yTicks: [0, 0.25, 0.5, 0.75, 1], xFmt: (v) => OS.bytes(v), yFmt: (v) => Math.round(v * 100) + "%", xLabel: "작업 집합(로그 눈금)", yLabel: "TLB 적중률", series, vlines: [{ x: WS(ws()), color: P.text }] });
+      const h4 = reachHit(WS(ws()), 4096, E), h2 = reachHit(WS(ws()), 2 ** 21, E);
+      ST.stat("rc-o1", OS.bytes(E * 4096, 1)); ST.stat("rc-o2", OS.bytes(E * 2 ** 21, 1));
+      ST.stat("rc-o3", OS.eat(h4, 100, 4).toFixed(1) + "<small> ns</small>"); ST.stat("rc-o4", OS.eat(h2, 100, 3).toFixed(1) + "<small> ns</small>");
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+  }
+  function reachHit(ws, pageSize, entries) { return Math.min(1, entries / Math.ceil(ws / pageSize)); }
+
+  /* 문맥 교환과 ASID */
+  {
+    const QS = [10, 20, 50, 100, 200, 500, 1000, 2000]; let curve = null, view = null;
+    const calc = () => { curve = QS.map((q) => [q, asidRun(64, wn(), q, false, 40000, 1), asidRun(64, wn(), q, true, 40000, 1)]); if (view) view.redraw(); };
+    const q = ST.range("as-q", (i) => ST.num(QS[i]) + "번", () => view && view.redraw()), wn = ST.range("as-w", (v) => v + "쪽", calc);
+    calc();
+    view = ST.canvas("#cv-asid", (ctx, w, h) => {
+      const P = ST.palette(), cur = curve[q()];
+      ST.chart(ctx, null, { x: [10, 2000], y: [0, 1.02], logX: true, xTicks: QS.filter((v, i) => w >= 480 || i % 2 === 1), xFmt: (v) => ST.num(v), yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: (v) => Math.round(v * 100) + "%", xLabel: "전환 사이의 접근 수(로그 눈금)", yLabel: "TLB 적중률",
+        series: [{ data: curve.map((c) => [c[0], c[1]]), color: P.c1, width: 2.5 }, { data: curve.map((c) => [c[0], c[2]]), color: P.c2, width: 2.5, dash: [6, 4] }],
+        points: [{ x: cur[0], y: cur[1], color: P.c1, r: 6 }, { x: cur[0], y: cur[2], color: P.c2, r: 6 }], vlines: [{ x: cur[0], color: P.faint }] });
+      ST.stat("as-o1", ST.pct(cur[1])); ST.stat("as-o2", ST.pct(cur[2]));
+      ST.stat("as-o3", `${OS.eat(cur[1], 100, 4).toFixed(0)} → ${OS.eat(cur[2], 100, 4).toFixed(0)}<small> ns</small>`);
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 330 });
+  }
+  function asidRun(entries, pages, quantum, asid, n, seed) {
+    const r = OS.rng(seed), m = new Map(); let hits = 0;
+    for (let i = 0; i < n; i++) {
+      const proc = Math.floor(i / quantum) % 2;
+      if (!asid && i % quantum === 0) m.clear();
+      const key = proc * 1e6 + r.int(pages);
+      if (m.has(key)) { hits++; m.delete(key); } else if (m.size >= entries) m.delete(m.keys().next().value);
+      m.set(key, 1);
+    }
+    return hits / n;
+  }
+})();
+</script>
+</body>
+</html>

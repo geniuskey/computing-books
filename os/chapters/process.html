@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>프로세스 · OSBook</title>
+<meta name="description" content="실행 중인 프로그램인 프로세스의 주소 공간과 PCB, 상태 전이와 문맥 교환, fork·exec·wait, 좀비와 고아, 셸의 파이프와 시그널을 직접 실행해 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<style>
+  .ctx-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .ctx-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface); font-family: var(--mono); font-size: 13px; line-height: 1.6; min-width: 0; }
+  .ctx-box.cur { border-color: var(--accent); background: var(--accent-soft); }
+  .ctx-box b { font-family: var(--font); display: block; font-size: 13.5px; margin-bottom: 2px; }
+  .ctx-box .done { color: var(--ok); font-family: var(--font); font-size: 12.5px; }
+  .ctx-code { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-top: 10px; }
+  .ctx-code .codebox { margin: 0; font-size: 12.5px; white-space: pre; }
+  #fk-code { margin: 0 0 10px; font-size: 12.5px; }
+  .fk-out { font-family: var(--mono); font-size: 12px; color: var(--text-dim); word-break: break-all; padding: 8px 18px 0; min-height: 1.6em; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="process">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 03</div>
+    <h1>프로세스</h1>
+    <p class="lead">모아앨범 서버에 접속해 <code>ps aux</code>를 치면 수백 줄이 쏟아진다. 그중 <code>moa-api</code>라는 같은 이름이 여덟 줄이나 보인다. 디스크에 있는 실행 파일은 하나인데 실행 중인 것은 여덟이다. 이 여덟은 서로의 변수를 건드리지 못하고, 하나가 죽어도 나머지는 계속 요청을 받는다. 운영체제는 실행 파일 하나를 어떻게 여러 개의 독립된 ‘실행’으로 만들고, 그것들을 번갈아 CPU에 올리면서도 서로 섞이지 않게 할까? 이 장에서는 그 단위인 프로세스를 만들고, 멈추고, 바꾸고, 거두는 과정을 따라간다.</p>
+    <ul class="objectives">
+      <li>프로그램과 프로세스를 구분하고, 프로세스의 주소 공간이 어떤 영역으로 나뉘는지 설명한다.</li>
+      <li>PCB에 무엇이 들어 있는지, 프로세스가 어떤 상태 사이를 오가는지 안다.</li>
+      <li>문맥 교환에서 무엇을 저장하고 복원하는지, 빠뜨리면 무슨 일이 생기는지 설명한다.</li>
+      <li><code>fork</code>·<code>exec</code>·<code>wait</code>로 셸이 명령을 실행하는 과정을 따라가고, fork가 만드는 프로세스 수와 출력 수를 계산한다.</li>
+      <li>좀비와 고아가 생기는 이유를 알고, 좀비가 쌓이는 프로그램을 진단한다.</li>
+      <li>시그널로 프로세스를 멈추고 끝내는 방법과 SIGTERM·SIGKILL의 차이를 안다.</li>
+    </ul>
+  </header>
+
+  <section id="program">
+    <h2>프로그램과 프로세스</h2>
+    <p><span class="term">프로그램</span><span class="en">(program)</span>은 디스크에 저장된 명령과 데이터의 묶음이다. 그 자체로는 아무 일도 하지 않는다. 운영체제가 프로그램을 메모리에 올리고 CPU가 그 명령을 실행하기 시작하면 <span class="term">프로세스</span><span class="en">(process)</span>가 된다. 프로세스는 <b>실행 중인 프로그램의 한 사례</b>다. 같은 레시피로 요리사 여덟 명이 동시에 요리할 수 있듯이, 같은 실행 파일로 프로세스를 여덟 개 만들 수 있다. 레시피는 하나지만 냄비와 재료, 지금 몇 번째 단계인지는 요리사마다 다르다.</p>
+    <p>그러면 프로세스마다 따로 가진 ‘냄비와 재료와 단계’는 무엇일까? 크게 세 가지다.</p>
+    <ul>
+      <li><b>주소 공간</b>: 프로세스가 읽고 쓸 수 있는 메모리 주소의 범위와 그 안의 내용. 코드, 전역 변수, 힙, 스택이 여기에 있다.</li>
+      <li><b>CPU 상태</b>: 다음에 실행할 명령의 주소인 <span class="term">프로그램 카운터</span><span class="en">(program counter, PC)</span>, 스택의 꼭대기를 가리키는 <span class="term">스택 포인터</span><span class="en">(stack pointer, SP)</span>, 계산 중인 값이 든 범용 레지스터.</li>
+      <li><b>운영체제 자원</b>: 열어 둔 파일과 소켓, 프로세스 번호(PID), 어떤 사용자의 권한으로 실행되는지, 현재 디렉터리, 시그널을 어떻게 처리할지.</li>
+    </ul>
+    <p>주소 공간부터 보자. 각 프로세스는 자기만의 주소 공간을 가진 것처럼 보인다. 프로세스 A의 주소 <code>0x601040</code>과 프로세스 B의 같은 주소는 실제로는 다른 메모리를 가리킨다. 이 착각을 만드는 방법이 <a href="paging.html">12장</a>의 페이징이다. 여기서는 주소 공간 안의 배치만 본다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 380" style="min-width:600px" role="img" aria-label="프로세스 주소 공간의 배치: 낮은 주소부터 코드, 데이터, 힙, 공유 라이브러리, 스택 순서로 놓이고 힙은 위로, 스택은 아래로 자란다">
+        <defs><marker id="pr-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="260" y="20" width="200" height="34" rx="4" class="f-bad-soft"/><text x="360" y="42" text-anchor="middle" class="t">커널 공간</text>
+        <rect x="260" y="62" width="200" height="56" rx="4" class="f-warn-soft"/><text x="360" y="94" text-anchor="middle" class="t" style="font-weight:700">스택</text>
+        <rect x="260" y="118" width="200" height="34" rx="4" class="f-surface" stroke-dasharray="4 4" style="stroke:var(--border)"/>
+        <rect x="260" y="152" width="200" height="40" rx="4" class="f-surface s-line"/><text x="360" y="177" text-anchor="middle" class="t">공유 라이브러리 · mmap</text>
+        <rect x="260" y="192" width="200" height="66" rx="4" class="f-surface" stroke-dasharray="4 4" style="stroke:var(--border)"/><text x="360" y="230" text-anchor="middle" class="t-dim">아직 쓰지 않는 주소</text>
+        <rect x="260" y="258" width="200" height="44" rx="4" class="f-acc2-soft"/><text x="360" y="285" text-anchor="middle" class="t" style="font-weight:700">힙</text>
+        <rect x="260" y="302" width="200" height="28" rx="4" class="f-acc-soft"/><text x="360" y="321" text-anchor="middle" class="t">데이터 · BSS</text>
+        <rect x="260" y="330" width="200" height="30" rx="4" class="f-acc-soft"/><text x="360" y="350" text-anchor="middle" class="t">코드(text)</text>
+        <path d="M470 98 V132" class="s-acc" marker-end="url(#pr-a)"/><text x="480" y="122" class="t-acc">아래로 자람</text>
+        <path d="M470 270 V238" class="s-acc" marker-end="url(#pr-a)"/><text x="480" y="250" class="t-acc">위로 자람</text>
+        <g class="t-dim"><text x="580" y="42">사용자 모드에서는 접근 불가</text><text x="580" y="86">지역 변수, 반환 주소,</text><text x="580" y="104">함수 인자(호출마다 프레임 하나)</text><text x="580" y="177">libc 같은 공유 코드, 큰 malloc</text><text x="580" y="277">malloc·new로 받은 메모리</text><text x="580" y="321">전역·정적 변수</text><text x="580" y="350">실행 파일에서 읽은 기계어</text></g>
+        <g class="t-mono" text-anchor="end"><text x="245" y="66">높은 주소</text><text x="245" y="82">0x00007FFFFFFFFFFF</text><text x="245" y="356">낮은 주소</text><text x="245" y="340">0x0000000000000000</text></g>
+      </svg></div>
+      <figcaption><b>그림 3-1.</b> 리눅스 x86-64 프로세스의 사용자 주소 공간(개념도, 크기는 비율대로가 아니다). 4단계 페이징에서 사용자 공간은 아래쪽 2<sup>47</sup>바이트, 곧 128 TiB다. 힙과 스택은 가운데의 빈 주소를 향해 서로 반대 방향으로 자란다. 실제 시작 주소는 실행할 때마다 무작위로 바뀐다(<a href="security.html">18장</a>의 ASLR).</figcaption>
+    </figure>
+    <p>스택은 함수를 호출할 때마다 <span class="term">스택 프레임</span><span class="en">(stack frame)</span>을 하나씩 쌓는다. 프레임에는 지역 변수와 돌아갈 주소가 들어 있고, 함수가 끝나면 걷힌다. 스택이 무한히 자랄 수는 없다. 리눅스에서는 프로세스마다 스택 크기 한도가 있고, 많은 배포판에서 기본값은 8 MiB다(<code>ulimit -s</code>가 <code>8192</code>, 단위 KiB). 한도를 넘으면 커널이 프로세스에 <code>SIGSEGV</code> 시그널을 보내고, 프로그램은 대개 ‘Segmentation fault’를 남기고 죽는다. 이것이 <span class="term">스택 오버플로</span><span class="en">(stack overflow)</span>다.</p>
+    <p>한도 8 MiB에서 프레임 하나가 1 KiB인 재귀 함수는 8 MiB ÷ 1 KiB = 8,192단계까지만 들어갈 수 있다. 프레임이 64바이트로 작다면 131,072단계까지 간다. 지역 배열 <code>char buf[16384]</code>를 둔 함수라면 512단계에서 끝난다. 재귀를 쓰는 트리 순회가 입력이 커지면 갑자기 죽는 이유가 여기에 있다. 힙은 사정이 다르다. 힙은 남은 주소 공간과 메모리가 허락하는 만큼 자라고, 부족하면 <code>malloc</code>이 <code>NULL</code>을 돌려준다(리눅스의 과다 할당은 <a href="mmap.html">14장</a>).</p>
+
+    <div class="sim" id="sim-layout">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>재귀와 malloc으로 주소 공간 채우기</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-lay"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>재귀 깊이 <output id="lay-d-out"></output></span><input type="range" id="lay-d" min="0" max="12" value="7"></label>
+          <div class="ctrl"><span>프레임 하나의 크기</span><div class="seg" id="lay-f"><button data-value="64">64 B</button><button data-value="1024" class="on">1 KiB</button><button data-value="16384">16 KiB</button></div></div>
+          <div class="ctrl"><span>스택 한도</span><div class="seg" id="lay-l"><button data-value="1">1 MiB</button><button data-value="8" class="on">8 MiB</button><button data-value="64">64 MiB</button></div></div>
+          <label class="ctrl"><span>힙에 할당한 양 <output id="lay-h-out"></output></span><input type="range" id="lay-h" min="0" max="7" value="3"></label>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">스택 사용량</span><span class="v" id="lay-o1">—</span></div>
+        <div class="stat"><span class="k">이 프레임으로 갈 수 있는 깊이</span><span class="v" id="lay-o2">—</span></div>
+        <div class="stat"><span class="k">힙</span><span class="v" id="lay-o3">—</span></div>
+        <div class="stat"><span class="k">상태</span><span class="v" id="lay-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 프레임 1 KiB, 한도 8 MiB에서 깊이를 8,000에서 16,000으로 올려 보자. 스택이 점선(한도)을 넘는 순간 프로세스가 죽는다. ② 같은 깊이에서 한도만 64 MiB로 올리면 살아난다. <code>ulimit -s</code>로 한도를 바꾸는 것과 같다. ③ 힙을 4 GiB까지 늘려도 스택에는 영향이 없다. 둘은 주소 공간의 다른 쪽에서 자란다. 그림의 높이는 비율대로가 아니다(스택 칸은 한도에 대한 비율, 힙 칸은 로그 눈금). 인자와 환경 변수가 스택의 맨 위를 조금 차지하는 것은 무시했다.</div>
+    </div>
+  </section>
+
+  <section id="pcb">
+    <h2>PCB와 프로세스의 상태</h2>
+    <p>운영체제는 프로세스 하나마다 그 프로세스에 관한 모든 것을 적은 자료구조를 하나 둔다. 이것을 <span class="term">프로세스 제어 블록</span><span class="en">(process control block, PCB)</span>이라고 한다. 리눅스에서는 <code>struct task_struct</code>가 이 역할을 한다. PCB에는 대략 다음이 들어 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>항목</th><th>예</th><th>왜 필요한가</th></tr></thead>
+      <tbody>
+        <tr><td>식별자</td><td>PID, 부모의 PID(PPID)</td><td>프로세스를 가리키고 가족 관계를 따라간다</td></tr>
+        <tr><td>상태</td><td>실행, 준비, 대기, 좀비</td><td>스케줄러가 누구를 CPU에 올릴 수 있는지 안다</td></tr>
+        <tr><td>저장된 CPU 상태</td><td>PC, SP, 범용 레지스터</td><td>멈췄던 곳에서 그대로 이어 달린다</td></tr>
+        <tr><td>메모리 정보</td><td>페이지 테이블의 위치, 영역 목록</td><td>이 프로세스의 주소를 실제 메모리로 바꾼다</td></tr>
+        <tr><td>열린 파일</td><td>파일 디스크립터 표</td><td><code>read(3, …)</code>의 3번이 어느 파일인지 안다</td></tr>
+        <tr><td>스케줄링 정보</td><td>우선순위, 지금까지 쓴 CPU 시간</td><td>다음에 누구를 고를지 정한다(<a href="scheduling.html">5장</a>)</td></tr>
+        <tr><td>자격 증명</td><td>사용자 ID, 그룹 ID</td><td>무엇에 접근할 수 있는지 판단한다(<a href="security.html">18장</a>)</td></tr>
+      </tbody>
+    </table></div>
+    <p>프로세스는 태어나서 죽을 때까지 몇 가지 <span class="term">프로세스 상태</span><span class="en">(process state)</span>를 오간다. CPU가 하나라면 어느 순간 실제로 <b>실행</b> 중인 프로세스는 하나뿐이다. 나머지는 CPU만 주어지면 바로 달릴 수 있는 <b>준비</b> 상태이거나, 디스크 읽기나 네트워크 패킷처럼 어떤 사건이 일어나기를 기다리는 <b>대기</b> 상태다. 대기 중인 프로세스에는 CPU를 줘도 할 일이 없다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="프로세스 상태 전이도: 생성, 준비, 실행, 대기, 종료 다섯 상태와 그 사이의 전이">
+        <defs><marker id="pr-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-dim)"/></marker></defs>
+        <g class="s-line" style="stroke-width:1.5"><rect x="20" y="104" width="110" height="52" rx="26" class="f-surface"/><rect x="660" y="104" width="120" height="52" rx="26" class="f-surface"/></g>
+        <rect x="215" y="104" width="120" height="52" rx="26" class="f-acc2-soft"/>
+        <rect x="465" y="104" width="120" height="52" rx="26" class="f-acc-soft"/>
+        <rect x="340" y="222" width="120" height="52" rx="26" class="f-warn-soft"/>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="75" y="135">생성</text><text x="275" y="135">준비</text><text x="525" y="135">실행</text><text x="400" y="253">대기</text><text x="720" y="135">종료</text></g>
+        <g fill="none" class="s-line" style="stroke-width:1.5" marker-end="url(#pr-b)">
+          <path d="M132 130 H211"/>
+          <path d="M300 102 C350 52 450 52 500 101"/>
+          <path d="M500 158 C450 196 350 196 300 159"/>
+          <path d="M585 130 H656"/>
+          <path d="M540 158 C540 200 500 238 464 246"/>
+          <path d="M338 246 C300 238 262 200 262 160"/>
+        </g>
+        <g class="t-dim" text-anchor="middle"><text x="172" y="120">허가</text><text x="400" y="48">디스패치(스케줄러가 고름)</text><text x="400" y="176">선점(타이머 인터럽트)</text><text x="620" y="120">exit</text><text x="600" y="232">I/O 요청·sleep·wait</text><text x="215" y="232">I/O 완료·깨움</text></g>
+      </svg></div>
+      <figcaption><b>그림 3-2.</b> 다섯 가지 프로세스 상태. 실행에서 대기로 가는 것은 프로세스 자신이 무언가를 기다리기 때문이고, 실행에서 준비로 가는 것은 운영체제가 CPU를 빼앗았기 때문이다. 대기에서 곧바로 실행으로 가는 화살표는 없다. 기다리던 일이 끝나도 먼저 준비 줄에 서야 한다.</figcaption>
+    </figure>
+    <p>리눅스의 <code>ps</code>는 상태를 한 글자로 보여 준다. 교과서의 다섯 상태와 정확히 일대일로 맞지는 않는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th><code>ps</code>의 STAT</th><th>뜻</th><th>교과서의 상태</th></tr></thead>
+      <tbody>
+        <tr><td><code>R</code></td><td>실행 중이거나 실행 대기열에 있음</td><td>실행 또는 준비(둘을 구분하지 않는다)</td></tr>
+        <tr><td><code>S</code></td><td>깨울 수 있는 잠(시그널이 오면 깬다)</td><td>대기</td></tr>
+        <tr><td><code>D</code></td><td>깨울 수 없는 잠(대개 I/O 완료를 기다림)</td><td>대기</td></tr>
+        <tr><td><code>T</code></td><td>작업 제어 시그널로 멈춤(Ctrl+Z)</td><td>—</td></tr>
+        <tr><td><code>Z</code></td><td>끝났지만 부모가 회수하지 않음</td><td>종료(좀비, 이 장의 6절)</td></tr>
+      </tbody>
+    </table></div>
+    <p>대부분의 서버 프로세스는 대부분의 시간을 <code>S</code>로 보낸다. 요청이 올 때까지 소켓에서 기다리기 때문이다. 그래서 <code>ps</code>에 수백 개의 프로세스가 보여도 CPU는 한가할 수 있다. 실행과 대기를 오가는 모습을 직접 보자. 아래 시뮬레이터는 CPU 하나에 프로세스 세 개를 올리고, 각 프로세스가 CPU를 쓰다가 I/O를 기다리기를 되풀이하게 한다.</p>
+
+    <div class="sim" id="sim-states">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>세 프로세스의 상태를 시간 위에 펼치기</h3></div>
+      <div class="sim-view"><canvas id="cv-st"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1);height:10px"></i>A 실행(진한 칸)</span><span><i style="background:var(--c2);height:10px"></i>B 실행</span><span><i style="background:var(--c3);height:10px"></i>C 실행</span><span>옅은 칸: 준비(CPU를 기다림)</span><span>빗금: 대기(I/O를 기다림)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>I/O 대기 시간 <output id="st-w-out"></output></span><input type="range" id="st-w" min="2" max="30" value="12"></label>
+        <div class="ctrl"><span>타임 슬라이스</span><div class="seg" id="st-q"><button data-value="2">2 ms</button><button data-value="5" class="on">5 ms</button><button data-value="10">10 ms</button><button data-value="inf">없음</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="st-go">다른 작업 묶음</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">CPU 이용률</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">평균 준비 시간</span><span class="v" id="st-o2">—</span></div>
+        <div class="stat"><span class="k">문맥 교환</span><span class="v" id="st-o3">—</span></div>
+        <div class="stat"><span class="k">모두 끝난 시각</span><span class="v" id="st-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> A는 CPU를 길게 쓰는 프로세스, B는 CPU를 잠깐 쓰고 I/O를 오래 기다리는 프로세스, C는 그 중간이다. ① I/O 대기를 30 ms로 늘리면 세 프로세스가 모두 대기 중인 구간이 생기고(맨 위 CPU 줄의 빈칸) 이용률이 떨어진다. ② 타임 슬라이스를 ‘없음’으로 바꾸면 A가 CPU를 오래 붙잡는 동안 B와 C가 준비 상태로 줄을 선다. 2 ms로 줄이면 줄은 짧아지지만 문맥 교환이 늘어난다(이 비용의 크기는 <a href="scheduling.html">5장</a>). 준비 줄은 선착순이고, 타임 슬라이스가 끝나는 순간 I/O를 마친 프로세스는 밀려난 프로세스보다 앞에 선다. I/O 장치는 서로 기다리지 않는다고 가정했고 문맥 교환 자체에 드는 시간은 0으로 두었다.</div>
+    </div>
+  </section>
+
+  <section id="switch">
+    <h2>문맥 교환: 멈췄다가 그대로 이어 달리기</h2>
+    <p>CPU의 레지스터는 한 벌뿐이다. 프로세스 A가 레지스터 <code>R0</code>에 반복문의 카운터를 넣어 두고 달리다가 타이머 인터럽트로 멈추면, 다음에 올라오는 B도 같은 <code>R0</code>를 쓴다. A가 나중에 다시 올라왔을 때 카운터가 그대로 있으려면, 운영체제가 A를 내리기 전에 레지스터를 어딘가 적어 두고 다시 올릴 때 되돌려 놓아야 한다. 실행 중인 프로세스를 바꾸면서 CPU 상태를 저장하고 복원하는 일을 <span class="term">문맥 교환</span><span class="en">(context switch)</span>이라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:620px" role="img" aria-label="타이머 인터럽트로 프로세스 A에서 커널을 거쳐 프로세스 B로 넘어가는 문맥 교환의 순서">
+        <defs><marker id="pr-c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <g class="t" style="font-weight:700"><text x="10" y="60">A</text><text x="10" y="138">커널</text><text x="10" y="216">B</text></g>
+        <g class="t-dim" style="font-size:11.5px"><text x="10" y="76">사용자 모드</text><text x="10" y="154">커널 모드</text><text x="10" y="232">사용자 모드</text></g>
+        <path d="M90 66 H790 M90 144 H790 M90 222 H790" class="s-axis" stroke-dasharray="2 5"/>
+        <rect x="90" y="48" width="160" height="36" rx="5" style="fill:var(--c1)" opacity=".85"/><text x="170" y="71" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">A 실행</text>
+        <rect x="610" y="204" width="180" height="36" rx="5" style="fill:var(--c2)" opacity=".85"/><text x="700" y="227" text-anchor="middle" class="t" style="fill:var(--on-accent);font-weight:700">B 실행</text>
+        <g class="f-surface s-line"><rect x="262" y="120" width="80" height="48" rx="5"/><rect x="348" y="120" width="80" height="48" rx="5"/><rect x="434" y="120" width="80" height="48" rx="5"/><rect x="520" y="120" width="80" height="48" rx="5"/></g>
+        <g class="t" text-anchor="middle" style="font-size:12px"><text x="302" y="140">A의</text><text x="302" y="157">레지스터 저장</text><text x="388" y="140">스케줄러:</text><text x="388" y="157">다음은 B</text><text x="474" y="140">주소 공간</text><text x="474" y="157">전환</text><text x="560" y="140">B의</text><text x="560" y="157">레지스터 복원</text></g>
+        <path d="M252 86 L268 116" class="s-acc" marker-end="url(#pr-c)"/><text x="262" y="104" class="t-acc" text-anchor="end">타이머 인터럽트</text>
+        <path d="M600 170 L614 200" class="s-acc" marker-end="url(#pr-c)"/><text x="618" y="188" class="t-acc">사용자 모드로 복귀</text>
+        <text x="430" y="104" text-anchor="middle" class="t-dim">이 동안 A도 B도 실행되지 않는다: 직접 비용</text>
+        <text x="700" y="260" text-anchor="middle" class="t-dim">처음에는 캐시·TLB가 차갑다: 간접 비용</text>
+      </svg></div>
+      <figcaption><b>그림 3-3.</b> 문맥 교환의 순서. 인터럽트가 걸리면 CPU는 커널 모드로 들어가며 A의 사용자 레지스터를 A의 커널 스택에 저장한다. 스케줄러가 B를 고르면 커널은 B의 커널 스택과 페이지 테이블로 바꾸고, B가 지난번에 저장해 둔 레지스터를 되돌린 뒤 B의 사용자 코드로 돌아간다.</figcaption>
+    </figure>
+    <p>무엇을 저장해야 하는지는 분명하다. 프로세스가 다음 순간에 쓸 수 있는 CPU 상태 전부, 곧 PC와 SP를 포함한 레지스터다. 주소 공간 전체를 복사하지는 않는다. 메모리는 프로세스마다 이미 따로 있으므로, 어느 주소 공간을 쓸지 가리키는 값(x86-64의 <code>CR3</code> 레지스터에 든 페이지 테이블의 위치)만 바꾸면 된다. 그래서 문맥 교환은 메모리 크기와 상관없이 빠르다.</p>
+    <p>빠르다고 공짜는 아니다. 레지스터를 저장하고 스케줄러를 돌리고 되돌리는 <b>직접 비용</b>은 측정 방법과 기계에 따라 다르지만 자릿수로 1~수 µs다. 더 큰 것은 <b>간접 비용</b>이다. 새로 올라온 B는 A가 채워 둔 캐시와 TLB 속에서 출발하므로, 한동안 메모리를 기다리며 느리게 달린다. 이 비용이 직접 비용보다 클 때도 많다. 문맥 교환을 얼마나 자주 할지는 반응성과 이 비용 사이의 저울질이고, <a href="scheduling.html">5장</a>에서 타임 슬라이스를 고를 때 다시 만난다.</p>
+    <p>저장을 빠뜨리면 어떻게 될까? 아래의 장난감 CPU에는 레지스터가 <code>PC</code>, <code>R0</code>, <code>R1</code> 세 개뿐이다. 프로세스 A는 1부터 5까지 더하고(답 15), 프로세스 B는 1을 네 번 두 배로 만든다(답 16). 둘 다 같은 레지스터를 쓴다. <code>JGT R0, 0</code>은 <code>R0</code>가 0보다 크면 0번 줄로 돌아가라는 명령이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">커널이 문맥 교환 때 <code>PC</code>만 바꾸고 <code>R0</code>·<code>R1</code>은 저장도 복원도 하지 않는다. 타이머가 세 명령마다 울린다면 A와 B의 결과는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘레지스터 저장·복원’을 끄고 타이머 간격을 3으로 맞춰 확인하자.</p><div class="opts">
+      <button class="opt">A는 15, B는 16으로 그대로다. 명령 순서가 바뀌지 않았기 때문이다</button><button class="opt" data-correct>둘 다 틀린 값이 나온다. 한쪽이 남긴 R0·R1을 다른 쪽이 이어받는다</button><button class="opt">A만 맞고 B만 틀린다. 먼저 시작한 쪽은 안전하다</button>
+    </div><div class="quiz-exp">두 프로세스가 한 벌의 레지스터를 번갈아 쓰므로 B는 A가 쓰던 R0·R1에서 출발하고, A도 다시 올라왔을 때 B가 바꿔 놓은 값을 이어받는다. 간격이 3이면 A와 B가 둘 다 54를 남기고 끝난다(마지막에 같은 R1을 이어받았기 때문이다). 명령 하나하나는 정확히 실행됐지만 결과는 둘 다 틀렸다. 프로세스는 자기가 언제 멈췄는지 모르므로, 레지스터를 지키는 책임은 전적으로 운영체제에 있다.</div></div>
+
+    <div class="sim" id="sim-ctx">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>레지스터 한 벌을 나눠 쓰는 두 프로세스</h3></div>
+      <div class="sim-view pad">
+        <div class="ctx-grid"><div class="ctx-box" id="ctx-cpu"></div><div class="ctx-box" id="ctx-pa"></div><div class="ctx-box" id="ctx-pb"></div></div>
+        <div class="ctx-code"><pre class="codebox" id="ctx-ca"></pre><pre class="codebox" id="ctx-cb"></pre></div>
+      </div>
+      <div class="log" id="ctx-log"></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>타이머 간격(명령 수) <output id="ctx-k-out"></output></span><input type="range" id="ctx-k" min="1" max="16" value="3"></label>
+        <label class="check"><input type="checkbox" id="ctx-save" checked> 커널이 레지스터를 저장·복원</label>
+        <div class="btn-row"><button class="btn primary" id="ctx-step">한 단계</button><button class="btn" id="ctx-play">자동 실행</button><button class="btn" id="ctx-end">끝까지</button><button class="btn" id="ctx-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">A의 결과(정답 15)</span><span class="v" id="ctx-o1">—</span></div>
+        <div class="stat"><span class="k">B의 결과(정답 16)</span><span class="v" id="ctx-o2">—</span></div>
+        <div class="stat"><span class="k">문맥 교환</span><span class="v" id="ctx-o3">—</span></div>
+        <div class="stat"><span class="k">진행</span><span class="v" id="ctx-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 저장·복원을 켠 채 타이머 간격을 1부터 16까지 바꿔 보자. 문맥 교환 횟수는 크게 달라지지만 결과는 언제나 15와 16이다. 이것이 문맥 교환이 ‘보이지 않는다’는 뜻이다. ② 저장·복원을 끄면 간격에 따라 결과가 제각각이 된다. 간격을 16으로 크게 하면 A가 한 번에 끝나서 A는 맞지만, B는 A가 남긴 값에서 출발해 틀린다. 커널은 PC를 프로세스마다 따로 기억한다고 가정했다(하드웨어가 인터럽트 때 돌아갈 주소를 저장하므로). 한쪽이 끝나면 남은 쪽이 혼자 끝까지 달린다.</div>
+    </div>
+  </section>
+
+  <section id="fork">
+    <h2>fork: 자기 자신을 복제하기</h2>
+    <p>유닉스 계열 운영체제에서 새 프로세스는 거의 언제나 기존 프로세스가 <code>fork()</code> 시스템 콜로 자신을 복제해서 생긴다. 호출한 쪽이 <span class="term">부모 프로세스</span><span class="en">(parent process)</span>, 새로 생긴 쪽이 <span class="term">자식 프로세스</span><span class="en">(child process)</span>다. 자식은 부모의 주소 공간, 레지스터, 열린 파일을 그대로 물려받은 사본에서 출발한다. 그래서 <code>fork()</code>는 <b>한 번 불리고 두 번 돌아온다</b>. 부모에게는 자식의 PID를, 자식에게는 0을 돌려준다. 실패하면 부모에게 −1을 돌려주고 자식은 생기지 않는다. 같은 코드를 실행하는 두 프로세스가 자기가 누구인지 아는 방법은 이 반환값뿐이다.</p>
+    <pre class="codebox"><span class="k">#include</span> &lt;stdio.h&gt;
+<span class="k">#include</span> &lt;stdlib.h&gt;
+<span class="k">#include</span> &lt;sys/wait.h&gt;
+<span class="k">#include</span> &lt;unistd.h&gt;
+
+<span class="k">int</span> main(<span class="k">void</span>) {
+    pid_t pid = fork();                  <span class="c">// 여기서 프로세스가 둘이 된다</span>
+    <span class="k">if</span> (pid &lt; <span class="n">0</span>) { perror(<span class="s">"fork"</span>); exit(<span class="n">1</span>); }
+    <span class="k">if</span> (pid == <span class="n">0</span>) {                      <span class="c">// 자식: fork()가 0을 돌려준다</span>
+        <span class="k">char</span> *argv[] = {<span class="s">"convert"</span>, <span class="s">"in.jpg"</span>, <span class="s">"-resize"</span>, <span class="s">"256x256"</span>, <span class="s">"thumb.jpg"</span>, NULL};
+        execvp(argv[<span class="n">0</span>], argv);           <span class="c">// 성공하면 돌아오지 않는다</span>
+        perror(<span class="s">"execvp"</span>);                <span class="c">// 여기까지 왔다면 exec가 실패한 것</span>
+        _exit(<span class="n">127</span>);
+    }
+    <span class="k">int</span> status;                          <span class="c">// 부모: fork()가 자식의 PID를 돌려준다</span>
+    waitpid(pid, &amp;status, <span class="n">0</span>);            <span class="c">// 자식이 끝날 때까지 기다렸다가 회수한다</span>
+    <span class="k">if</span> (WIFEXITED(status)) printf(<span class="s">"exit code %d\n"</span>, WEXITSTATUS(status));
+    <span class="k">return</span> <span class="n">0</span>;
+}</pre>
+    <p>모아앨범의 썸네일 작업자가 이미지 변환 프로그램을 부르는 전형적인 모양이다. 부모는 fork로 자식을 만들고, 자식은 <code>execvp</code>로 다른 프로그램(<code>convert</code>)이 되고, 부모는 <code>waitpid</code>로 자식이 끝나기를 기다린다. exec는 다음 절에서 보고, 먼저 fork 자체가 만드는 프로세스의 수를 세어 보자.</p>
+    <p>반복문 안에서 fork를 부르면 자식도 반복문의 나머지를 실행한다. <code>for (i = 0; i &lt; n; i++) fork();</code>는 매번 프로세스 수를 두 배로 만들어 2<sup>n</sup>개를 남긴다. 반복문 안에서 출력까지 하면 더 헷갈린다. 출력 함수 <code>printf</code>는 글자를 곧바로 내보내지 않고 프로세스 안의 버퍼에 모았다가 내보내는데, fork는 이 <b>버퍼도 복제한다</b>. 표준 출력이 터미널이면 C 라이브러리는 줄 단위로 버퍼를 비우지만, 파이프나 파일로 보내면 버퍼가 찰 때나 프로세스가 끝날 때만 비운다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q"><code>for (i = 0; i &lt; 3; i++) { fork(); printf("x\n"); }</code>를 터미널에서 실행하면 x가 14줄 나온다. 출력을 파이프로 보내 <code>./a.out | wc -l</code>로 세면 몇 줄일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘출력을 파이프로 보냄’을 켜고 n = 3으로 확인하자.</p><div class="opts">
+      <button class="opt">14줄. 같은 프로그램이니 출력도 같다</button><button class="opt">8줄. 마지막 프로세스 8개만 출력한다</button><button class="opt" data-correct>24줄. 끝날 때 프로세스 8개가 각각 3줄씩 비운다</button><button class="opt">3줄. 버퍼 하나를 모두가 함께 쓴다</button>
+    </div><div class="quiz-exp">터미널이면 printf가 부를 때마다 내보내므로 2 + 4 + 8 = 14줄이다. 파이프면 아무도 중간에 버퍼를 비우지 않는다. fork는 그때까지 쌓인 버퍼를 자식에게 복제하므로, 끝까지 남은 프로세스 8개는 각자 자기 몫의 반복 세 번에 해당하는 3줄을 들고 있다가 끝날 때 내보낸다. 8 × 3 = 24줄이다. fork 전에 <code>fflush(stdout)</code>을 부르면 이런 중복이 사라진다.</div></div>
+
+    <div class="sim" id="sim-fork">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>fork가 만드는 프로세스 나무</h3></div>
+      <div class="sim-view pad"><pre class="codebox" id="fk-code"></pre><canvas id="cv-fk"></canvas></div>
+      <div class="fk-out" id="fk-out"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>코드</span><div class="seg" id="fk-kind"><button data-value="loop" class="on">반복문 안에서 fork</button><button data-value="fan">자식은 break</button><button data-value="chain">부모는 break</button><button data-value="andor">&amp;&amp;와 ||</button></div></div>
+        <label class="ctrl"><span>반복 횟수 n <output id="fk-n-out"></output></span><input type="range" id="fk-n" min="1" max="6" value="3"></label>
+        <label class="check"><input type="checkbox" id="fk-pipe"> 출력을 파이프로 보냄(완전 버퍼링)</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">프로세스 수(처음 것 포함)</span><span class="v" id="fk-o1">—</span></div>
+        <div class="stat"><span class="k">출력된 줄 수</span><span class="v" id="fk-o2">—</span></div>
+        <div class="stat"><span class="k">가장 깊은 세대</span><span class="v" id="fk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘반복문 안에서 fork’에서 n을 1씩 올리면 프로세스 수가 두 배씩 는다. n = 6이면 64개다. ② 파이프를 켜고 끄며 출력 줄 수를 비교하자. 터미널에서는 2<sup>n+1</sup> − 2줄, 파이프에서는 n × 2<sup>n</sup>줄이다. ③ ‘자식은 break’는 부모 하나가 자식 n개를 낳는 부채꼴, ‘부모는 break’는 n세대가 한 줄로 이어지는 사슬이 된다. 둘 다 n + 1개다. ④ <code>fork() &amp;&amp; fork() || fork()</code>는 단락 평가 때문에 5개다. 노드의 숫자는 생긴 순서이고(실제 PID와는 다르다), 처음 프로세스는 강조색으로 그렸다. 나머지 세 코드는 반복문이 끝난 뒤 한 번만 출력하므로 버퍼링과 상관없다. fork는 실패하지 않는다고 가정했다.</div>
+    </div>
+    <p>반복문 안의 fork는 반복 i번째(1부터 셈)에 프로세스가 2<sup>i</sup>개가 되고, 그 모두가 그 반복의 printf를 한 번씩 실행한다. 버퍼가 복제되는 경우에는 끝까지 남은 2<sup>n</sup>개가 저마다 n줄씩 들고 있다.</p>
+    <div class="formula">\[ \text{프로세스 수} = 2^n, \qquad \text{터미널의 줄 수} = \sum_{i=1}^{n} 2^i = 2^{n+1} - 2, \qquad \text{파이프의 줄 수} = n \cdot 2^n \]<div class="where">n = 3이면 프로세스 8개, 터미널 14줄, 파이프 24줄이다. 파이프 쪽이 늘 많다. n = 1일 때만 2줄로 같다.</div></div>
+    <div class="callout warn"><strong>포크 폭탄과 프로세스 수 제한</strong><p>자기 자신을 끝없이 fork하는 프로그램은 몇 초 만에 프로세스 표를 채워 시스템을 멈춘다. 그래서 리눅스는 사용자마다 만들 수 있는 프로세스 수(<code>ulimit -u</code>)와 시스템 전체의 PID 상한(<code>/proc/sys/kernel/pid_max</code>)을 둔다. 컨테이너에서는 cgroups의 <code>pids</code> 컨트롤러로 묶음마다 제한한다(<a href="virt.html">19장</a>).</p></div>
+  </section>
+
+  <section id="exec">
+    <h2>exec와 셸: 다른 프로그램으로 갈아타기</h2>
+    <p>fork만으로는 같은 프로그램의 사본만 늘어난다. 다른 프로그램을 실행하려면 <code>exec</code> 계열 시스템 콜(<code>execve</code>와 이를 감싼 <code>execvp</code>, <code>execl</code> 등)을 쓴다. exec는 <b>지금 프로세스의 주소 공간을 버리고</b> 새 실행 파일의 코드와 데이터로 채운 뒤, 새 프로그램의 시작점에서 실행을 다시 시작한다. 프로세스는 새로 생기지 않는다. PID도, 부모도, 열린 파일도 그대로다(<code>FD_CLOEXEC</code> 표시가 있는 파일 디스크립터만 닫힌다). 성공한 exec는 돌아오지 않는다. 돌아갈 코드가 이미 사라졌기 때문이다. 그래서 exec 다음 줄은 exec가 실패했을 때만 실행된다.</p>
+    <p>왜 프로세스를 만드는 일을 fork와 exec 두 단계로 나눴을까? <b>그 사이에 할 일이 있기 때문이다.</b> 셸이 <code>grep ERROR app.log | wc -l</code>을 실행하는 과정을 보자. 셸은 파이프를 하나 만들고 자식 둘을 fork한다. 각 자식은 exec하기 <b>전에</b> 자기 표준 출력이나 표준 입력을 파이프로 바꿔 끼운다. exec된 <code>grep</code>과 <code>wc</code>는 파이프의 존재를 모른다. 그냥 1번에 쓰고 0번에서 읽을 뿐이다.</p>
+    <pre class="codebox"><span class="k">int</span> fd[<span class="n">2</span>];
+pipe(fd);                          <span class="c">// fd[0]: 읽는 끝, fd[1]: 쓰는 끝</span>
+<span class="k">if</span> (fork() == <span class="n">0</span>) {                 <span class="c">// 첫째 자식: grep</span>
+    dup2(fd[<span class="n">1</span>], STDOUT_FILENO);    <span class="c">// 표준 출력(1번)을 파이프의 쓰는 끝으로</span>
+    close(fd[<span class="n">0</span>]); close(fd[<span class="n">1</span>]);
+    execlp(<span class="s">"grep"</span>, <span class="s">"grep"</span>, <span class="s">"ERROR"</span>, <span class="s">"app.log"</span>, (<span class="k">char</span> *)NULL);
+    _exit(<span class="n">127</span>);
+}
+<span class="k">if</span> (fork() == <span class="n">0</span>) {                 <span class="c">// 둘째 자식: wc</span>
+    dup2(fd[<span class="n">0</span>], STDIN_FILENO);     <span class="c">// 표준 입력(0번)을 파이프의 읽는 끝으로</span>
+    close(fd[<span class="n">0</span>]); close(fd[<span class="n">1</span>]);
+    execlp(<span class="s">"wc"</span>, <span class="s">"wc"</span>, <span class="s">"-l"</span>, (<span class="k">char</span> *)NULL);
+    _exit(<span class="n">127</span>);
+}
+close(fd[<span class="n">0</span>]); close(fd[<span class="n">1</span>]);        <span class="c">// 셸도 닫아야 wc가 입력의 끝(EOF)을 본다</span>
+<span class="k">while</span> (wait(NULL) &gt; <span class="n">0</span>) ;           <span class="c">// 두 자식을 모두 회수한다</span></pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:620px" role="img" aria-label="셸이 grep과 wc를 파이프로 잇는 모습: 두 자식의 파일 디스크립터 0번과 1번이 파이프의 양 끝을 가리킨다">
+        <defs><marker id="pr-d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-dim)"/></marker><marker id="pr-e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+        <rect x="300" y="14" width="200" height="50" rx="8" class="f-surface s-line"/><text x="400" y="36" text-anchor="middle" class="t" style="font-weight:700">셸(bash)</text><text x="400" y="54" text-anchor="middle" class="t-dim">pipe → fork × 2 → wait</text>
+        <path d="M340 66 L190 108" class="s-line" style="stroke-width:1.4" marker-end="url(#pr-d)"/><path d="M460 66 L610 108" class="s-line" style="stroke-width:1.4" marker-end="url(#pr-d)"/>
+        <rect x="60" y="112" width="250" height="160" rx="8" style="fill:var(--c1);fill-opacity:.1;stroke:var(--c1)"/>
+        <rect x="490" y="112" width="250" height="160" rx="8" style="fill:var(--c2);fill-opacity:.1;stroke:var(--c2)"/>
+        <g class="t" style="font-weight:700"><text x="76" y="136">자식 1: grep ERROR app.log</text><text x="506" y="136">자식 2: wc -l</text></g>
+        <g class="f-elev s-line"><rect x="76" y="150" width="200" height="30" rx="4"/><rect x="76" y="186" width="200" height="30" rx="4"/><rect x="76" y="222" width="200" height="30" rx="4"/><rect x="506" y="150" width="200" height="30" rx="4"/><rect x="506" y="186" width="200" height="30" rx="4"/><rect x="506" y="222" width="200" height="30" rx="4"/></g>
+        <g class="t-mono" style="font-size:12px"><text x="86" y="170">0 → 터미널(키보드)</text><text x="86" y="206">1 → 파이프 쓰는 끝</text><text x="86" y="242">2 → 터미널(화면)</text><text x="516" y="170">0 → 파이프 읽는 끝</text><text x="516" y="206">1 → 터미널(화면)</text><text x="516" y="242">2 → 터미널(화면)</text></g>
+        <rect x="330" y="182" width="140" height="38" rx="19" class="f-acc-soft"/><text x="400" y="206" text-anchor="middle" class="t" style="font-weight:700">파이프</text>
+        <path d="M278 201 H326" class="s-acc" marker-end="url(#pr-e)"/><path d="M472 201 H502" class="s-acc" marker-end="url(#pr-e)"/>
+        <text x="400" y="250" text-anchor="middle" class="t-dim">커널 안의 버퍼</text>
+      </svg></div>
+      <figcaption><b>그림 3-4.</b> <code>grep ERROR app.log | wc -l</code>을 실행한 직후의 파일 디스크립터. 자식들은 exec하기 전에 <code>dup2</code>로 0번이나 1번을 파이프의 한쪽 끝으로 바꿔 끼웠다. <code>grep</code>은 평소처럼 1번에 쓰고 <code>wc</code>는 0번에서 읽을 뿐이다. 리다이렉션(<code>&gt; out.txt</code>)도 같은 방법으로, fork와 exec 사이에서 파일을 열고 dup2한다.</figcaption>
+    </figure>
+    <p>파이프의 쓰는 끝을 가진 프로세스가 하나라도 남아 있으면 읽는 쪽은 입력이 끝났다고 판단하지 못한다. 셸이 자기 사본을 닫지 않으면 <code>wc</code>는 영원히 기다린다. 파이프 프로그램이 멈추는 흔한 이유다. 파이프 안의 버퍼는 크기가 정해져 있어서(리눅스에서는 기본 65,536바이트) 가득 차면 쓰는 쪽이 대기 상태가 된다. 빠른 생산자와 느린 소비자가 저절로 속도를 맞추는 셈이다(이 구조는 <a href="condvar.html">9장</a>의 유한 버퍼다).</p>
+    <div class="callout deep"><strong>fork는 정말 다 복사할까</strong><p>부모가 1 GiB를 쓰는 프로세스라도 fork는 금방 끝난다. 리눅스는 페이지를 실제로 복사하지 않고 부모와 자식이 함께 읽게 해 두었다가, 한쪽이 쓰려는 순간에만 그 페이지를 복사한다. 이것이 <span class="term">쓰기 시 복사</span><span class="en">(copy-on-write)</span>이고 <a href="mmap.html">14장</a>에서 자세히 본다. 곧바로 exec할 자식이라면 이 복제조차 낭비이므로, fork와 exec를 한 번에 하는 <code>posix_spawn</code>도 있다.</p></div>
+  </section>
+
+  <section id="exit">
+    <h2>종료와 회수: 좀비와 고아</h2>
+    <p>프로세스는 <code>exit()</code>를 부르거나 <code>main</code>에서 돌아오거나, 처리하지 않은 시그널을 받으면 끝난다. 커널은 이때 주소 공간과 열린 파일 같은 자원을 대부분 거둔다. 하지만 PCB의 일부, 곧 PID와 <span class="term">종료 상태</span><span class="en">(exit status)</span>와 CPU 사용 시간은 남겨 둔다. 부모가 “내 자식은 어떻게 끝났지?”라고 물을 수 있어야 하기 때문이다. 부모가 <code>wait()</code>나 <code>waitpid()</code>로 이 정보를 가져가야 비로소 자식의 흔적이 완전히 사라진다. 이를 <b>회수</b><span class="en">(reaping)</span>한다고 한다.</p>
+    <p>끝났지만 아직 회수되지 않은 프로세스가 <span class="term">좀비 프로세스</span><span class="en">(zombie process)</span>다. <code>ps</code>에서 STAT이 <code>Z</code>, 이름 옆에 <code>&lt;defunct&gt;</code>로 보인다. 좀비는 CPU도 메모리도 거의 쓰지 않는다. 문제는 <b>PID를 붙잡고 있다</b>는 것이다. PID는 유한하다. 커널의 <code>pid_max</code> 기본값은 대개 32,768이고, 이보다 크게 올려 두는 배포판도 많다. 사용자마다의 프로세스 수 제한(<code>ulimit -u</code>)은 이보다 훨씬 먼저 걸릴 수 있다.</p>
+    <p>모아앨범의 썸네일 작업자가 사진 한 장마다 자식을 fork하면서 wait를 빠뜨렸다고 하자. 초당 50장이 올라오면 좀비가 초당 50개씩 쌓인다. PID 32,768개를 다 쓰는 데 32,768 ÷ 50 ≈ 655초, 다른 프로세스가 이미 쓰고 있는 PID 몇백 개를 빼도 약 11분이다. 그다음부터는 이 서버에서 fork가 실패한다. 관리자가 SSH로 들어와 명령 하나를 실행하는 것조차 새 프로세스가 필요하므로 실패할 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">좀비 3,000개가 쌓였다. 관리자가 <code>kill -9</code>로 좀비들을 하나씩 죽이면 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘부모가 30초에 죽음’을 골라 보며 생각해 보자.</p><div class="opts">
+      <button class="opt" data-correct>아무 변화가 없다. 좀비는 이미 끝난 프로세스라 시그널을 받을 수 없다</button><button class="opt">좀비가 하나씩 사라진다. SIGKILL은 무엇이든 끝낸다</button><button class="opt">좀비의 부모가 함께 죽는다</button><button class="opt">커널이 좀비를 init에게 넘긴다</button>
+    </div><div class="quiz-exp">좀비는 실행되는 코드가 없는 기록일 뿐이라 SIGKILL도 소용없다. 좀비를 없애려면 부모가 wait하게 고치거나, 부모를 끝내야 한다. 부모가 끝나면 남은 자식(좀비 포함)은 init(PID 1)의 자식이 되고, init은 이들을 곧바로 회수한다. 근본 원인은 회수하지 않는 부모다.</div></div>
+
+    <div class="sim" id="sim-zombie">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>wait를 빠뜨린 썸네일 작업자</h3></div>
+      <div class="sim-view"><canvas id="cv-zb"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>실행 중인 자식</span><span><i style="background:var(--c2)"></i>좀비(끝났지만 회수되지 않음)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>부모가 자식을 회수하는 방법</span><div class="seg" id="zb-pol"><button data-value="none" class="on">회수하지 않음</button><button data-value="poll">10초마다 모아서</button><button data-value="sigchld">SIGCHLD 받을 때마다</button><button data-value="orphan">부모가 30초에 죽음</button></div></div>
+        <label class="ctrl"><span>초당 작업 수 <output id="zb-r-out"></output></span><input type="range" id="zb-r" min="1" max="100" value="50"></label>
+        <label class="ctrl"><span>자식 하나의 실행 시간 <output id="zb-d-out"></output></span><input type="range" id="zb-d" min="0" max="4" value="2"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">60초 뒤의 좀비</span><span class="v" id="zb-o1">—</span></div>
+        <div class="stat"><span class="k">가장 많았던 좀비</span><span class="v" id="zb-o2">—</span></div>
+        <div class="stat"><span class="k">PID 32,768개가 바닥나기까지</span><span class="v" id="zb-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘회수하지 않음’에서 좀비 수는 끝없이 오르는 직선이다. 기울기가 초당 작업 수다. ② ‘10초마다 모아서’(<code>waitpid(-1, &amp;st, WNOHANG)</code>를 반복)는 톱니 모양이 된다. 좀비는 생기지만 한도 안에 머문다. ③ ‘SIGCHLD 받을 때마다’ 회수하면 좀비가 거의 0이다. ④ ‘부모가 30초에 죽음’에서는 30초까지 좀비가 쌓이다가 부모가 죽는 순간 한꺼번에 사라진다. 남은 자식을 넘겨받은 init이 회수하기 때문이다. 작업은 같은 간격으로 들어오고 자식의 실행 시간은 모두 같다고 단순화했다. PID 고갈 시간은 이미 쓰이고 있는 PID를 300개로 두고 계산했다.</div>
+    </div>
+    <p>부모가 자식보다 먼저 끝나면 자식은 <span class="term">고아 프로세스</span><span class="en">(orphan process)</span>가 된다. 고아는 문제가 아니다. 커널이 고아의 부모를 init(PID 1)으로 바꾸고(리눅스에서는 <code>prctl</code>의 <code>PR_SET_CHILD_SUBREAPER</code>로 지정한 가까운 조상이 받을 수도 있다), init은 넘겨받은 자식이 끝나는 대로 회수한다. 서버 프로그램이 일부러 고아를 만들기도 한다. 터미널과 상관없이 계속 도는 데몬을 만드는 전통적인 방법이 fork한 뒤 부모를 끝내는 것이었다.</p>
+    <p>컨테이너에서는 이 규칙이 예상 밖의 문제를 만든다. 컨테이너 안에서는 처음 실행한 프로그램이 PID 1이 된다. 그 프로그램이 셸 스크립트나 웹 서버처럼 고아를 회수할 생각이 없는 프로그램이면 좀비가 쌓인다. 그래서 컨테이너의 PID 1로 자식을 회수하고 시그널을 전달하기만 하는 작은 init 프로그램(tini 등)을 두기도 한다.</p>
+    <ol class="steps-box">
+      <li><code>ps -eo pid,ppid,stat,comm | awk '$3 ~ /^Z/'</code>로 좀비와 그 부모(PPID)를 찾는다.</li>
+      <li>좀비가 늘고 있는지 시간을 두고 다시 센다. 몇 개가 잠깐 보였다 사라지는 것은 정상이다.</li>
+      <li>부모 프로그램의 코드에서 fork나 프로세스 실행 뒤 wait를 하는지, SIGCHLD 처리기에서 <code>waitpid(-1, …, WNOHANG)</code>를 <b>더 이상 없을 때까지</b> 반복하는지 확인한다. 시그널은 겹치면 한 번만 배달될 수 있다.</li>
+      <li>당장 PID가 부족하면 부모를 재시작한다. 좀비는 init이 거둔다. 좀비에게 <code>kill</code>을 보내는 것은 소용없다.</li>
+    </ol>
+  </section>
+
+  <section id="signal">
+    <h2>시그널: 프로세스에 보내는 짧은 알림</h2>
+    <p>터미널에서 Ctrl+C를 누르면 실행 중인 프로그램이 멈춘다. 이때 일어나는 일은 키보드 입력을 받은 터미널 드라이버가 앞쪽 프로세스 그룹에 <code>SIGINT</code>라는 <span class="term">시그널</span><span class="en">(signal)</span>을 보내는 것이다. 시그널은 커널이 프로세스에 전하는 번호 하나짜리 알림이다. 받은 프로세스는 정해진 기본 동작(대개 종료)을 따르거나, 미리 등록한 <span class="term">시그널 처리기</span><span class="en">(signal handler)</span> 함수를 실행하거나, 무시한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>시그널</th><th>언제 오나</th><th>기본 동작</th><th>잡을 수 있나</th></tr></thead>
+      <tbody>
+        <tr><td><code>SIGINT</code></td><td>터미널에서 Ctrl+C</td><td>종료</td><td>예</td></tr>
+        <tr><td><code>SIGTERM</code></td><td><code>kill PID</code>의 기본값, 서비스 관리자의 정상 종료 요청</td><td>종료</td><td>예</td></tr>
+        <tr><td><code>SIGKILL</code></td><td><code>kill -9 PID</code>, 메모리가 바닥났을 때의 OOM 킬러</td><td>종료</td><td><b>아니요</b></td></tr>
+        <tr><td><code>SIGSTOP</code> / <code>SIGTSTP</code></td><td><code>kill -STOP</code> / Ctrl+Z</td><td>멈춤(T 상태)</td><td>SIGSTOP은 아니요, SIGTSTP은 예</td></tr>
+        <tr><td><code>SIGCONT</code></td><td><code>fg</code>, <code>kill -CONT</code></td><td>멈춘 프로세스를 이어서 실행</td><td>예</td></tr>
+        <tr><td><code>SIGCHLD</code></td><td>자식이 끝나거나 멈춤</td><td>무시</td><td>예</td></tr>
+        <tr><td><code>SIGSEGV</code></td><td>허용되지 않은 메모리에 접근</td><td>종료하고 코어 덤프</td><td>예(하지만 대개 고칠 방법이 없다)</td></tr>
+      </tbody>
+    </table></div>
+    <p>SIGTERM과 SIGKILL의 차이가 실무에서 중요하다. SIGTERM을 받은 웹 서버는 새 요청을 그만 받고, 처리 중인 요청을 마치고, 버퍼를 디스크에 쓰고, 연결을 정리한 뒤 스스로 끝날 수 있다. SIGKILL은 커널이 프로세스를 그 자리에서 없애므로 정리할 기회가 없다. 그래서 서비스 관리자는 먼저 SIGTERM을 보내고 기다렸다가, 정해진 시간 안에 끝나지 않으면 SIGKILL을 보낸다. systemd의 기본 대기 시간은 90초, <code>docker stop</code>의 기본값은 10초다. 셸은 시그널로 끝난 프로세스의 종료 코드를 128 + 시그널 번호로 보여 주므로, 종료 코드 137(= 128 + 9)은 SIGKILL로 죽었다는 뜻이다. 컨테이너가 137로 끝났다면 메모리 한도를 넘어 OOM 킬러에게 죽었을 가능성부터 살핀다(<a href="mmap.html">14장</a>).</p>
+    <p>좀비와 시그널은 이어져 있다. 자식이 끝나면 커널은 부모에게 SIGCHLD를 보낸다. 기본 동작이 ‘무시’라서 부모가 아무것도 하지 않으면 좀비가 남는다. 부모가 SIGCHLD의 처리 방법을 명시적으로 <code>SIG_IGN</code>으로 정해 두면 자식이 좀비로 남지 않는다(POSIX.1-2001이 정한 동작). 시그널 처리기는 프로그램의 어느 지점에서든 끼어들 수 있으므로, 처리기 안에서는 <code>printf</code>나 <code>malloc</code>처럼 내부 상태를 가진 함수를 부르면 안 된다. 왜 그런지는 <a href="race.html">7장</a>의 경쟁 상태를 보면 알 수 있다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>프로그램은 디스크의 파일이고, 프로세스는 그 프로그램을 실행 중인 사례다. 프로세스는 자기만의 주소 공간, CPU 상태(PC·SP·레지스터), 운영체제 자원(열린 파일, PID, 자격 증명)을 가진다.</li>
+    <li>주소 공간은 코드·데이터·힙·공유 라이브러리·스택으로 나뉜다. 스택은 크기 한도가 있어(흔히 8 MiB) 깊은 재귀는 한도 ÷ 프레임 크기 단계에서 SIGSEGV로 죽는다.</li>
+    <li>운영체제는 프로세스마다 PCB(리눅스의 <code>task_struct</code>)를 두고, 프로세스는 준비·실행·대기 상태를 오간다. 대기는 스스로 기다리는 것이고, 실행에서 준비로 가는 것은 선점이다.</li>
+    <li>문맥 교환은 레지스터를 저장·복원하고 주소 공간을 바꾸는 일이다. 직접 비용은 자릿수로 1~수 µs이고, 캐시·TLB를 다시 채우는 간접 비용이 더 클 수 있다. 저장을 빠뜨리면 프로세스들의 계산이 서로 섞인다.</li>
+    <li><code>fork()</code>는 한 번 불리고 두 번 돌아온다(부모에게 자식 PID, 자식에게 0). 반복문 안의 fork는 프로세스를 2<sup>n</sup>개로 만들고, 표준 입출력 버퍼까지 복제해 출력이 중복될 수 있다.</li>
+    <li><code>exec</code>는 같은 프로세스에 새 프로그램을 채우고 성공하면 돌아오지 않는다. fork와 exec 사이에서 셸은 파이프와 리다이렉션을 설정한다.</li>
+    <li>끝났지만 회수되지 않은 자식이 좀비다. 좀비는 PID를 붙잡으므로 wait를 빠뜨리면 PID가 바닥날 수 있다. 부모가 먼저 끝난 고아는 init이 넘겨받아 회수한다.</li>
+    <li>시그널은 커널이 보내는 짧은 알림이다. SIGTERM은 정리할 기회를 주고 SIGKILL은 주지 않는다. 종료 코드 137은 SIGKILL로 죽었다는 뜻이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p><code>pid_t p = fork();</code> 바로 다음 줄에서 <code>p == 0</code>이 참인 것은?</p><div class="opts">
+      <button class="opt">부모 프로세스</button><button class="opt" data-correct>자식 프로세스</button><button class="opt">부모와 자식 모두</button><button class="opt">fork가 실패했을 때의 부모</button>
+    </div><div class="quiz-exp">fork는 자식에게 0을, 부모에게 자식의 PID(양수)를 돌려준다. 실패하면 부모에게 −1을 돌려주고 자식은 생기지 않는다. 같은 코드를 실행하는 두 프로세스는 이 반환값으로 자기 역할을 나눈다.</div></div>
+    <div class="quiz-q"><p><code>for (i = 0; i &lt; 2; i++) { fork(); printf("x\n"); }</code>의 출력을 파일로 보냈다(완전 버퍼링). 파일에는 몇 줄이 있을까?</p><div class="opts">
+      <button class="opt">4줄</button><button class="opt">6줄</button><button class="opt" data-correct>8줄</button><button class="opt">2줄</button>
+    </div><div class="quiz-exp">끝까지 남는 프로세스는 2² = 4개이고, 각자 반복 두 번에 해당하는 2줄을 버퍼에 들고 있다가 끝날 때 쓴다. 4 × 2 = 8줄이다. 터미널이라면 줄마다 비우므로 2 + 4 = 6줄이 나온다.</div></div>
+    <div class="quiz-q"><p>네트워크 소켓에서 <code>read()</code>를 불렀는데 아직 받은 데이터가 없다. 이 프로세스는 대개 어느 상태가 되고, <code>ps</code>에는 무엇으로 보일까?</p><div class="opts">
+      <button class="opt">준비 상태, R</button><button class="opt">실행 상태, R</button><button class="opt">종료 상태, Z</button><button class="opt" data-correct>대기 상태, S</button>
+    </div><div class="quiz-exp">데이터가 올 때까지 CPU를 줘도 할 일이 없으므로 대기 상태가 된다. 소켓 읽기는 시그널로 깨울 수 있는 잠이라 S로 보인다. R은 실행 중이거나 CPU를 기다리는 상태, Z는 끝났지만 회수되지 않은 상태다.</div></div>
+    <div class="quiz-q"><p>문맥 교환 때 운영체제가 반드시 저장해야 하는 것으로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt" data-correct>PC와 SP를 포함한 CPU 레지스터</button><button class="opt">프로세스의 힙과 스택 전체</button><button class="opt">프로세스가 연 파일의 내용</button><button class="opt">CPU 캐시의 내용</button>
+    </div><div class="quiz-exp">메모리는 프로세스마다 이미 따로 있으므로 복사할 필요가 없고, 어느 페이지 테이블을 쓸지만 바꾼다. 파일 내용도 커널이 관리한다. 캐시는 저장하지 않으며, 그래서 교환 뒤 캐시가 차가워지는 간접 비용이 생긴다. 프로세스가 다음 순간 쓸 수 있는 레지스터만은 반드시 저장해야 한다.</div></div>
+    <div class="quiz-q"><p>다음 코드에서 <code>printf("done")</code>은 언제 실행될까? <code>execvp("ls", argv); printf("done\n");</code></p><div class="opts">
+      <button class="opt">ls가 끝난 뒤 항상</button><button class="opt">ls가 시작되기 직전 항상</button><button class="opt" data-correct>execvp가 실패했을 때만</button><button class="opt">부모 프로세스에서만</button>
+    </div><div class="quiz-exp">exec가 성공하면 지금 프로세스의 코드가 ls로 바뀌므로 돌아갈 곳이 없다. 다음 줄은 exec가 실패해서(예: 프로그램을 찾지 못함) 돌아왔을 때만 실행된다. 그래서 exec 다음에는 오류를 알리고 <code>_exit</code>하는 코드를 둔다.</div></div>
+    <div class="quiz-q"><p>셸이 <code>sort &lt; in.txt &gt; out.txt</code>를 실행할 때 입력·출력 파일을 연결하는 시점은?</p><div class="opts">
+      <button class="opt">fork하기 전에 셸 자신의 0번·1번을 바꿔 둔다</button><button class="opt" data-correct>fork한 자식이 exec하기 전에 파일을 열고 dup2한다</button><button class="opt">exec한 뒤 sort가 스스로 in.txt를 연다</button><button class="opt">sort가 끝난 뒤 셸이 결과를 out.txt에 복사한다</button>
+    </div><div class="quiz-exp">fork와 exec 사이에서 자식이 파일을 열고 dup2로 0번과 1번에 끼우면, exec된 sort는 리다이렉션을 모른 채 평소처럼 0번에서 읽고 1번에 쓴다. 셸 자신의 0번·1번을 바꾸면 셸이 망가지고, sort가 스스로 열 수는 없다(파일 이름을 모른다).</div></div>
+    <div class="quiz-q"><p>서버에 좀비가 계속 늘고 있고 모두 PPID가 4120이다. 가장 알맞은 조치는?</p><div class="opts">
+      <button class="opt">좀비마다 <code>kill -9</code>를 보낸다</button><button class="opt">서버를 재부팅하는 것 외에는 방법이 없다</button><button class="opt">init(PID 1)에 SIGCHLD를 보낸다</button><button class="opt" data-correct>4120번 프로그램이 자식을 wait하도록 고치고, 급하면 4120번을 재시작한다</button>
+    </div><div class="quiz-exp">좀비는 이미 끝났으므로 시그널을 받지 못한다. 원인은 회수하지 않는 부모다. 부모를 고치는 것이 근본 해결이고, 부모를 끝내면 좀비는 init에게 넘어가 곧바로 회수된다. 재부팅까지 할 필요는 없다.</div></div>
+    <div class="quiz-q"><p>배포 스크립트가 서버 프로세스를 끝낼 때 처음부터 <code>kill -9</code>를 쓰지 말라고 하는 가장 큰 이유는?</p><div class="opts">
+      <button class="opt">SIGKILL은 관리자만 보낼 수 있기 때문이다</button><button class="opt">SIGKILL은 프로세스를 끝내지 못할 때가 많기 때문이다</button><button class="opt" data-correct>SIGKILL은 잡을 수 없어서 처리 중인 요청과 버퍼를 정리할 기회가 없기 때문이다</button><button class="opt">SIGKILL을 받으면 좀비가 반드시 생기기 때문이다</button>
+    </div><div class="quiz-exp">SIGTERM은 처리기로 잡아 새 요청을 막고 진행 중인 일을 마무리할 수 있지만, SIGKILL은 커널이 즉시 없애므로 정리 코드가 돌지 않는다. 자기 프로세스에는 일반 사용자도 SIGKILL을 보낼 수 있고, 회수는 부모가 하므로 좀비 여부와는 상관없다.</div></div>
+  </div></section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* 주소 공간 */
+  {
+    const DEPTH = [0, 1, 10, 100, 1000, 2000, 4000, 8000, 16000, 32000, 65536, 131072, 200000], HEAP = [0, 1, 4, 16, 64, 256, 1024, 4096];
+    let view = null; const draw = () => view && view.redraw();
+    const d = ST.range("lay-d", (i) => ST.num(DEPTH[i]) + "단계", draw), h = ST.range("lay-h", (i) => OS.bytes(HEAP[i] * 1048576), draw);
+    const f = ST.seg("lay-f", draw), l = ST.seg("lay-l", draw);
+    view = ST.canvas("#cv-lay", (ctx, w, H) => {
+      const P = ST.palette(), frame = +f(), lim = +l() * 1048576, s = stackDepth(DEPTH[d()], frame, lim), heap = HEAP[h()] * 1048576, narrow = w < 480;
+      const bx = narrow ? 18 : 40, bw = narrow ? Math.min(150, w * 0.42) : Math.min(190, w * 0.36), lx = bx + bw + 14, fs = narrow ? 11 : 12.5;
+      const top = 18, bot = H - 18, stackH = 120, heapH = 10 + 72 * (Math.log2(1 + HEAP[h()]) / 12);
+      const region = (y, hh, fill, label, sub) => {
+        ctx.fillStyle = fill; ST.rrect(ctx, bx, y, bw, hh, 4); ctx.fill(); ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.stroke();
+        if (label) { ST.text(ctx, label, lx, y + hh / 2 - (sub ? 8 : 0), { size: fs, bold: true }); if (sub) ST.text(ctx, sub, lx, y + hh / 2 + 9, { size: fs - 1, color: P.dim }); }
+      };
+      // 아래에서 위로: 코드, 데이터, 힙
+      let y = bot - 30; region(y, 30, P.surface, "코드", "실행 파일의 기계어"); y -= 24; region(y, 24, P.surface, "데이터·BSS", null);
+      ctx.save(); ctx.globalAlpha = 0.3; ctx.fillStyle = P.c3; ST.rrect(ctx, bx, y - heapH, bw, heapH, 4); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = P.c3; ctx.lineWidth = 1.5; ST.rrect(ctx, bx, y - heapH, bw, heapH, 4); ctx.stroke();
+      ST.text(ctx, "힙 " + OS.bytes(heap), lx, y - heapH / 2, { size: fs, bold: true });
+      ST.text(ctx, "↑", bx + bw / 2, y - heapH - 10, { align: "center", size: 14, color: P.c3, bold: true });
+      // 위쪽: 스택 한도 칸과 사용량
+      const sTop = top + 6, sLim = sTop + stackH, used = s.used >= lim ? stackH : Math.max(s.used > 0 ? 3 : 0, (stackH * s.used) / lim);
+      ctx.strokeStyle = P.border; ctx.setLineDash([4, 4]); ST.rrect(ctx, bx, sTop, bw, stackH, 4); ctx.stroke(); ctx.setLineDash([]);
+      ctx.save(); ctx.globalAlpha = 0.85; ctx.fillStyle = s.overflow ? P.bad : P.c1; ST.rrect(ctx, bx, sTop, bw, used, 4); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = P.text; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(bx - 6, sLim); ctx.lineTo(bx + bw + 6, sLim); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, "스택 " + OS.bytes(s.used, 1), lx, sTop + 12, { size: fs, bold: true });
+      ST.text(ctx, "한도 " + OS.bytes(lim), lx, sLim, { size: fs, color: P.dim });
+      ST.text(ctx, "↓", bx + bw / 2, sLim + 12, { align: "center", size: 14, color: P.c1, bold: true });
+      if (s.overflow) ST.text(ctx, "한도 초과 → SIGSEGV", lx, sTop + 32, { size: fs, bold: true, color: P.bad });
+      // 가운데: 공유 라이브러리
+      const mid = (sLim + 22 + (y - heapH - 22)) / 2;
+      region(mid - 14, 28, P.surface, "공유 라이브러리", null);
+      ST.text(ctx, "높은 주소", bx, top - 4, { size: 11, color: P.dim, base: "middle" });
+      ST.text(ctx, "낮은 주소", bx, bot + 9, { size: 11, color: P.dim });
+      ST.stat("lay-o1", OS.bytes(Math.min(s.used, lim), 1)); ST.stat("lay-o2", ST.num(s.max) + "<small>단계</small>"); ST.stat("lay-o3", OS.bytes(heap));
+      ST.stat("lay-o4", s.overflow ? '<span style="color:var(--bad)">✕ 스택 넘침</span>' : '<span style="color:var(--ok)">✓ 정상</span>');
+    }, { aspect: 0.8, minHeight: 360, maxHeight: 420 });
+  }
+
+  /* 프로세스 상태 */
+  {
+    let seed = 1, res = null, view = null;
+    const run = () => { res = stateSim(stProcs(seed, W()), Q() === "inf" ? Infinity : +Q()); if (view) view.redraw(); };
+    const W = ST.range("st-w", (v) => v + " ms", () => run()), Q = ST.seg("st-q", () => run());
+    run();
+    view = ST.canvas("#cv-st", (ctx, w, h) => {
+      const P = ST.palette(), cols = [P.c1, P.c2, P.c3], end = Math.max(1, res.end), lanes = ["CPU", "A", "B", "C"];
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 76, h: h - 60 }, { x: [0, end], y: [0, 4], yTicks: [], xLabel: "시간 (ms)" });
+      const laneH = ch.box.h / 4, Y = (k) => ch.box.y + k * laneH + laneH * 0.18, bh = laneH * 0.64;
+      lanes.forEach((name, k) => ST.text(ctx, name, 10, Y(k) + bh / 2, { size: 12.5, bold: true }));
+      const hatch = (x, yy, ww) => { ctx.save(); ctx.beginPath(); ctx.rect(x, yy, ww, bh); ctx.clip(); ctx.strokeStyle = P.dim; ctx.globalAlpha = 0.55; ctx.lineWidth = 1; for (let s = -bh; s < ww + bh; s += 6) { ctx.beginPath(); ctx.moveTo(x + s, yy + bh); ctx.lineTo(x + s + bh, yy); ctx.stroke(); } ctx.restore(); ctx.strokeStyle = P.border; ctx.strokeRect(x, yy, ww, bh); };
+      res.seg.forEach((segs, i) => segs.forEach((g) => {
+        const x = ch.X(g.a), ww = Math.max(0.8, ch.X(g.b) - x), yy = Y(i + 1);
+        if (g.s === "run") { ctx.fillStyle = cols[i]; ctx.fillRect(x, yy, ww, bh); ctx.fillRect(x, Y(0), ww, bh); }
+        else if (g.s === "ready") { ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = cols[i]; ctx.fillRect(x, yy, ww, bh); ctx.restore(); }
+        else if (g.s === "blocked") hatch(x, yy, ww);
+      }));
+      ctx.strokeStyle = P.border; ctx.strokeRect(ch.X(0), Y(0), ch.X(end) - ch.X(0), bh);
+      const ready = res.seg.map((s) => s.filter((g) => g.s === "ready").reduce((a, g) => a + g.b - g.a, 0));
+      ST.stat("st-o1", ST.pct(res.busy / end, 0)); ST.stat("st-o2", ST.fmt(OS.mean(ready), 3) + "<small> ms</small>"); ST.stat("st-o3", res.switches + "<small>번</small>"); ST.stat("st-o4", ST.num(res.end) + "<small> ms</small>");
+    }, { aspect: 0.42, minHeight: 250, maxHeight: 320 });
+    $("st-go").onclick = () => { seed++; run(); };
+  }
+
+  /* 문맥 교환 */
+  {
+    let res = null, idx = 0;
+    const kk = ST.range("ctx-k", (v) => v + "개", () => reset()), save = $("ctx-save");
+    const LINES = { A: ["ADD R1, R0", "SUB R0, 1", "JGT R0, 0", "HALT"], B: ["ADD R1, R1", "SUB R0, 1", "JGT R0, 0", "HALT"] };
+    const regs = (o) => `PC = ${o.pc}<br>R0 = ${o.R0}<br>R1 = ${o.R1}`;
+    const render = () => {
+      const e = res.trace[idx];
+      $("ctx-cpu").innerHTML = `<b>CPU 레지스터 (지금 ${e.cur})</b>${regs(e.cpu)}`;
+      ["A", "B"].forEach((p) => {
+        const box = $(p === "A" ? "ctx-pa" : "ctx-pb"), q = e.pcb[p];
+        box.classList.toggle("cur", e.cur === p);
+        box.innerHTML = `<b>${p}의 PCB에 저장된 값</b>${regs(q)}` + (q.res != null ? `<div class="done">✓ 끝남: R1 = ${q.res}</div>` : "");
+        $(p === "A" ? "ctx-ca" : "ctx-cb").innerHTML = `<span class="c">// ${p === "A" ? "A: 1+2+…+5 (R0=5, R1=0에서 시작)" : "B: 1을 네 번 두 배 (R0=4, R1=1)"}</span>\n` + LINES[p].map((t, i) => { const s = `${i}: ${t}`; return e.cur === p && e.cpu.pc === i && q.res == null ? `<span class="hl">${s}</span>` : s; }).join("\n");
+      });
+      $("ctx-log").innerHTML = res.trace.slice(Math.max(1, idx - 9), idx + 1).map((t, i, a) => `<div class="${i === a.length - 1 ? "new" : ""}">${t.ev === "switch" ? "── " + t.text + " ──" : t.text}</div>`).join("") || "<div>‘한 단계’를 누르면 명령을 하나씩 실행한다.</div>";
+      const fin = idx === res.trace.length - 1;
+      ST.stat("ctx-o1", e.pcb.A.res == null ? "…" : e.pcb.A.res === 15 ? `${e.pcb.A.res} <small style="color:var(--ok)">✓</small>` : `${e.pcb.A.res} <small style="color:var(--bad)">✕</small>`);
+      ST.stat("ctx-o2", e.pcb.B.res == null ? "…" : e.pcb.B.res === 16 ? `${e.pcb.B.res} <small style="color:var(--ok)">✓</small>` : `${e.pcb.B.res} <small style="color:var(--bad)">✕</small>`);
+      ST.stat("ctx-o3", e.switches + "<small>번</small>"); ST.stat("ctx-o4", fin ? "끝" : `${idx} / ${res.trace.length - 1}`);
+    };
+    const reset = () => { res = ctxRun(kk(), save.checked, 400); idx = 0; if (loop) loop.stop(); $("ctx-play").textContent = "자동 실행"; render(); };
+    const step = () => { if (idx < res.trace.length - 1) { idx++; render(); } else if (loop) { loop.stop(); $("ctx-play").textContent = "자동 실행"; } };
+    let loop = null, acc = 0;
+    reset();
+    loop = ST.loop($("sim-ctx"), (dt) => { acc += dt; if (acc > 0.45) { acc = 0; step(); } }); loop.stop();
+    save.onchange = reset;
+    $("ctx-step").onclick = step; $("ctx-reset").onclick = reset;
+    $("ctx-end").onclick = () => { idx = res.trace.length - 1; render(); };
+    $("ctx-play").onclick = () => { if (idx >= res.trace.length - 1) reset(); const on = loop.toggle(); $("ctx-play").textContent = on ? "멈춤" : "자동 실행"; };
+    if (still) loop.stop();
+  }
+
+  /* fork 나무 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const kind = ST.seg("fk-kind", draw), n = ST.range("fk-n", (v) => String(v), draw), pipe = $("fk-pipe");
+    pipe.onchange = draw;
+    const CODE = {
+      loop: (k) => `<span class="k">for</span> (i = <span class="n">0</span>; i &lt; <span class="n">${k}</span>; i++) {\n    fork();\n    printf(<span class="s">"x\\n"</span>);\n}`,
+      fan: (k) => `<span class="k">for</span> (i = <span class="n">0</span>; i &lt; <span class="n">${k}</span>; i++)\n    <span class="k">if</span> (fork() == <span class="n">0</span>) <span class="k">break</span>;   <span class="c">// 자식은 반복을 멈춘다</span>\nprintf(<span class="s">"x\\n"</span>);`,
+      chain: (k) => `<span class="k">for</span> (i = <span class="n">0</span>; i &lt; <span class="n">${k}</span>; i++)\n    <span class="k">if</span> (fork() != <span class="n">0</span>) <span class="k">break</span>;   <span class="c">// 부모는 반복을 멈춘다</span>\nprintf(<span class="s">"x\\n"</span>);`,
+      andor: () => `fork() &amp;&amp; fork() || fork();   <span class="c">// n과 상관없다</span>\nprintf(<span class="s">"x\\n"</span>);`,
+    };
+    view = ST.canvas("#cv-fk", (ctx, w, h) => {
+      const P = ST.palette(), k = kind(), r = forkRun(k, n(), pipe.checked), N = r.procs.length;
+      $("fk-code").innerHTML = CODE[k](n());
+      const kids = {}, depth = {}; r.procs.forEach((p) => { (kids[p.parent] = kids[p.parent] || []).push(p.id); depth[p.id] = p.parent ? depth[p.parent] + 1 : 0; });
+      const order = []; const walk = (id) => { order.push(id); (kids[id] || []).forEach(walk); }; walk(1);
+      const maxD = Math.max(...Object.values(depth)), padL = 46, padR = 16, slot = (w - padL - padR) / Math.max(1, N - 1);
+      const rad = Math.max(3, Math.min(13, slot * 0.38, ((h - 60) / (maxD + 1)) * 0.3)), top = 14 + rad, span = h - top - 40;
+      const X = (id) => (N === 1 ? (padL + w - padR) / 2 : padL + order.indexOf(id) * slot), GY = (g) => top + (maxD ? (g / maxD) * span : span / 2), Y = (id) => GY(depth[id]);
+      ctx.strokeStyle = P.axis; ctx.lineWidth = 1.2;
+      r.procs.forEach((p) => { if (p.parent) { ctx.beginPath(); ctx.moveTo(X(p.parent), Y(p.parent)); ctx.lineTo(X(p.id), Y(p.id)); ctx.stroke(); } });
+      r.procs.forEach((p) => {
+        ctx.fillStyle = p.parent ? P.c2 : P.c1; ctx.beginPath(); ctx.arc(X(p.id), Y(p.id), rad, 0, 7); ctx.fill();
+        if (rad >= 9) ST.text(ctx, String(p.id), X(p.id), Y(p.id), { align: "center", size: 11, bold: true, color: P.onAccent });
+      });
+      for (let g = 0; g <= maxD; g++) ST.text(ctx, g + "세대", 4, GY(g), { size: 10.5, color: P.dim });
+      ST.text(ctx, k === "loop" ? (pipe.checked ? "파이프: 끝날 때 버퍼를 한꺼번에 씀" : "터미널: printf마다 한 줄씩 씀") : "반복이 끝난 뒤 프로세스마다 한 번씩 출력", w / 2, h - 10, { align: "center", size: 11.5, color: P.dim });
+      $("fk-out").textContent = "출력: " + (r.out > 80 ? "x ".repeat(80) + "…" : "x ".repeat(r.out)).trim();
+      ST.stat("fk-o1", N + "<small>개</small>"); ST.stat("fk-o2", r.out + "<small>줄</small>"); ST.stat("fk-o3", maxD + "<small>세대</small>");
+    }, { aspect: 0.42, minHeight: 230, maxHeight: 300 });
+  }
+
+  /* 좀비 */
+  {
+    const DUR = [0.2, 0.5, 1, 2, 5];
+    let view = null; const draw = () => view && view.redraw();
+    const pol = ST.seg("zb-pol", draw), rate = ST.range("zb-r", (v) => v + "건", draw), dur = ST.range("zb-d", (i) => DUR[i] + "초", draw);
+    view = ST.canvas("#cv-zb", (ctx, w, h) => {
+      const P = ST.palette(), r = zombieSim(rate(), DUR[dur()], pol(), 60, 0.25), top = Math.max(5, OS.max(r.zom), OS.max(r.run)) * 1.12;
+      const vl = pol() === "orphan" ? [{ x: 30, color: P.dim, label: "부모 종료" }] : pol() === "poll" ? [10, 20, 30, 40, 50].map((x) => ({ x, color: P.faint })) : [];
+      ST.chart(ctx, null, { x: [0, 60], y: [0, top], xLabel: "시간 (초)", yLabel: "프로세스 수", vlines: vl,
+        series: [{ data: r.ts.map((t, i) => [t, r.run[i]]), color: P.c1, width: 2 }, { data: r.ts.map((t, i) => [t, r.zom[i]]), color: P.c2, width: 2.5 }] });
+      const last = r.zom[r.zom.length - 1], left = (32768 - 300) / rate();
+      ST.stat("zb-o1", ST.num(last) + "<small>개</small>"); ST.stat("zb-o2", ST.num(OS.max(r.zom)) + "<small>개</small>");
+      ST.stat("zb-o3", pol() === "none" ? (left >= 120 ? "약 " + ST.num(Math.round(left / 60)) + "<small>분</small>" : "약 " + ST.num(Math.round(left)) + "<small>초</small>") : "바닥나지 않음");
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 340 });
+  }
+
+  /* ---------- 계산 함수(검사 스크립트가 꺼내 쓴다) ---------- */
+  // 재귀 깊이와 프레임 크기로 스택 사용량을 구한다. 인자·환경 변수가 차지하는 부분은 무시한다
+  function stackDepth(depth, frame, limit) { const used = depth * frame; return { used, overflow: used > limit, max: Math.floor(limit / frame) }; }
+  // 세 프로세스의 CPU·I/O 버스트: [CPU, I/O, CPU, …, CPU] (ms)
+  function stProcs(seed, w) {
+    const r = OS.rng(seed), pick = (a, b) => a + r.int(b - a + 1);
+    const make = (k, c0, c1, io) => { const out = []; for (let i = 0; i < k; i++) { if (i) out.push(io()); out.push(pick(c0, c1)); } return out; };
+    return [make(3, 6, 10, () => 2), make(5, 1, 2, () => pick(Math.max(1, w - 2), w + 2)), make(4, 3, 5, () => Math.max(1, Math.round(w / 2)))];
+  }
+  // CPU 하나, 선착순 준비 줄, 타임 슬라이스 q의 라운드 로빈. I/O는 서로 기다리지 않는다.
+  // 반환 { seg: 프로세스마다 [{s: "ready"|"run"|"blocked", a, b}], end, busy, switches }
+  function stateSim(procs, q) {
+    const st = procs.map(() => ({ k: 0, rem: 0, seg: [], state: null, since: 0 }));
+    const set = (i, s, t) => { const p = st[i]; if (p.state !== null && t > p.since + 1e-9) { const L = p.seg[p.seg.length - 1]; if (L && L.s === p.state && Math.abs(L.b - p.since) < 1e-9) L.b = t; else p.seg.push({ s: p.state, a: p.since, b: t }); } p.state = s; p.since = t; };
+    const ready = [], wake = [];
+    procs.forEach((p, i) => { st[i].rem = p[0]; set(i, "ready", 0); ready.push(i); });
+    let t = 0, busy = 0, last = -1, switches = 0;
+    const admit = () => { wake.sort((a, b) => a.t - b.t || a.i - b.i); while (wake.length && wake[0].t <= t + 1e-9) { const x = wake.shift(); set(x.i, "ready", x.t); ready.push(x.i); } };
+    for (let guard = 0; guard < 100000; guard++) {
+      admit();
+      if (!ready.length) { if (!wake.length) break; t = wake[0].t; continue; }
+      const i = ready.shift(), p = st[i], run = Math.min(q, p.rem);
+      if (last !== -1 && last !== i) switches++;
+      last = i; set(i, "run", t); t += run; busy += run; p.rem -= run;
+      admit();
+      if (p.rem <= 1e-9) {
+        if (p.k + 1 >= procs[i].length) set(i, "done", t);
+        else { set(i, "blocked", t); wake.push({ i, t: t + procs[i][p.k + 1] }); p.k += 2; p.rem = procs[i][p.k]; }
+      } else { set(i, "ready", t); ready.push(i); }
+    }
+    return { seg: st.map((p) => p.seg), end: t, busy, switches };
+  }
+  // 레지스터 PC·R0·R1 한 벌을 나눠 쓰는 두 프로세스. k 명령마다 타이머 인터럽트. save=false면 PC만 바꾼다
+  function ctxRun(k, save, limit) {
+    const prog = { A: [["ADD", "R1", "R0"], ["SUB", "R0", 1], ["JGT", "R0", 0], ["HALT"]], B: [["ADD", "R1", "R1"], ["SUB", "R0", 1], ["JGT", "R0", 0], ["HALT"]] };
+    const pcb = { A: { pc: 0, R0: 5, R1: 0, res: null }, B: { pc: 0, R0: 4, R1: 1, res: null } }, cpu = { pc: 0, R0: 5, R1: 0 }, other = (p) => (p === "A" ? "B" : "A");
+    let cur = "A", since = 0, switches = 0;
+    const snap = (ev, text) => ({ ev, text, cur, switches, cpu: { ...cpu }, pcb: { A: { ...pcb.A }, B: { ...pcb.B } } });
+    const trace = [snap("start", "A를 CPU에 올림")];
+    const swap = (why) => {
+      const o = other(cur), P = pcb[cur], Q = pcb[o];
+      P.pc = cpu.pc; if (save) { P.R0 = cpu.R0; P.R1 = cpu.R1; }
+      cpu.pc = Q.pc; if (save) { cpu.R0 = Q.R0; cpu.R1 = Q.R1; }
+      cur = o; since = 0; switches++;
+      trace.push(snap("switch", `${why}: ${save ? `${other(o)} 저장, ${o} 복원` : `PC만 ${o}의 것으로`}`));
+    };
+    for (let step = 0; step < (limit || 400); step++) {
+      const ins = prog[cur][cpu.pc], P = pcb[cur];
+      if (ins[0] === "HALT") {
+        P.res = cpu.R1; P.pc = cpu.pc; trace.push(snap("exit", `${cur}  ${cpu.pc}: HALT → 결과 R1 = ${cpu.R1}`));
+        if (pcb[other(cur)].res != null) return { trace, res: { A: pcb.A.res, B: pcb.B.res }, switches, finished: true };
+        swap(`${cur} 종료`); continue;
+      }
+      const pc = cpu.pc;
+      if (ins[0] === "ADD") { cpu[ins[1]] += cpu[ins[2]]; cpu.pc++; }
+      else if (ins[0] === "SUB") { cpu[ins[1]] -= ins[2]; cpu.pc++; }
+      else cpu.pc = cpu[ins[1]] > 0 ? ins[2] : cpu.pc + 1;
+      since++;
+      trace.push(snap("run", `${cur}  ${pc}: ${ins[0]} ${ins.slice(1).join(", ")}  → R0=${cpu.R0}, R1=${cpu.R1}`));
+      if (since >= k && pcb[other(cur)].res == null) swap("타이머 인터럽트");
+    }
+    return { trace, res: { A: pcb.A.res, B: pcb.B.res }, switches, finished: false };
+  }
+  // fork 코드를 실행해 프로세스 나무와 출력 줄 수를 구한다. buffered: 표준 출력이 완전 버퍼링(파이프·파일)
+  function forkRun(kind, n, buffered) {
+    const procs = [{ id: 1, parent: 0, born: -1 }]; let out = 0;
+    const spawn = (parent, born) => { const p = { id: procs.length + 1, parent, born }; procs.push(p); return p; };
+    if (kind === "loop") {
+      const go = (p, j0, pending, forked) => {
+        for (let j = j0; j < n; j++) {
+          if (!(forked && j === j0)) go(spawn(p.id, j), j, pending, true);
+          if (buffered) pending++; else out++;
+        }
+        out += pending;
+      };
+      go(procs[0], 0, 0, false);
+    } else if (kind === "fan") { for (let j = 0; j < n; j++) { spawn(1, j); out++; } out++; }
+    else if (kind === "chain") { let p = procs[0]; for (let j = 0; j < n; j++) p = spawn(p.id, j); out = n + 1; }
+    else { const c1 = spawn(1, 0); const c2 = spawn(1, 1); spawn(c2.id, 2); spawn(c1.id, 2); out = 5; }
+    return { procs, out };
+  }
+  // rate건/초로 자식을 만들고 각 자식은 dur초 뒤 끝난다. 시각 t마다 실행 중인 자식과 좀비 수
+  function zombieSim(rate, dur, pol, T, dt) {
+    const kids = [], stop = pol === "orphan" ? 30 : T;
+    for (let j = 0; j / rate < stop - 1e-9; j++) {
+      const s = j / rate, e = s + dur;
+      const reap = pol === "poll" ? Math.ceil(e / 10 - 1e-9) * 10 : pol === "sigchld" ? e : pol === "orphan" ? Math.max(e, 30) : Infinity;
+      kids.push([s, e, reap]);
+    }
+    const ts = [], run = [], zom = [];
+    for (let i = 0; i * dt <= T + 1e-9; i++) { const t = i * dt; let a = 0, z = 0; for (const [s, e, r] of kids) { if (t >= s && t < e) a++; else if (t >= e && t < r) z++; } ts.push(t); run.push(a); zom.push(z); }
+    return { ts, run, zom, kids: kids.length };
+  }
+})();
+</script>
+</body>
+</html>

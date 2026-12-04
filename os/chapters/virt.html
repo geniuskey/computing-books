@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>가상 머신과 컨테이너 · OSBook</title>
+<meta name="description" content="트랩 후 에뮬레이션과 x86의 문제, 이진 변환과 하드웨어 지원, 중첩 페이지 테이블의 2차원 페이지 걷기, 네임스페이스와 cgroups, CPU 스로틀링, 이미지 계층을 직접 돌려 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<style>
+  .tr-list { margin: 0; }
+  .tr-list .ann { float: right; color: var(--text-dim); }
+  .tr-list .ann.bad { color: var(--bad); font-weight: 700; }
+  .tr-list .ann.cost { color: var(--warn); font-weight: 700; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="virt">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 19</div>
+    <h1>가상 머신과 컨테이너</h1>
+    <p class="lead">클라우드에서 ‘vCPU 2개, 메모리 4 GiB’ 서버를 빌리면, 실제로는 물리 서버 한 대를 수십 명이 나눠 쓴다. 각자는 자기 운영체제를 깔고 커널 모드에서 페이지 테이블을 바꾸며 기계를 혼자 가진 것처럼 행동한다. 그런데 커널 모드는 원래 한 운영체제만 가질 수 있는 자리다. 한편 같은 서버에서 컨테이너 수백 개가 뜰 때는 커널이 하나뿐이다. 이 장에서는 운영체제를 속이는 두 가지 방법, 즉 기계 전체를 흉내 내는 가상 머신과 운영체제 하나를 칸막이로 나누는 컨테이너가 각각 무엇을 대가로 무엇을 얻는지 살펴본다.</p>
+    <ul class="objectives">
+      <li>가상 머신과 컨테이너가 무엇을 공유하고 무엇을 나누는지 구분한다.</li>
+      <li>포펙·골드버그 조건으로 트랩 후 에뮬레이션이 언제 가능한지 설명하고, 고전 x86이 왜 그 조건을 어겼는지 안다.</li>
+      <li>이진 변환·반가상화·하드웨어 지원이 그 문제를 푸는 방식과 비용을 비교한다.</li>
+      <li>중첩 페이지 테이블에서 TLB 실패 한 번이 메모리를 몇 번 읽게 하는지 계산한다.</li>
+      <li>네임스페이스와 cgroups가 컨테이너를 만드는 방식을 알고, CPU 제한 때문에 생기는 스로틀링을 진단한다.</li>
+      <li>이미지 계층과 쓰기 시 복사의 비용을 알고, 상황에 맞는 격리 수준을 고른다.</li>
+    </ul>
+  </header>
+
+  <section id="two-ways">
+    <h2>서버 한 대를 나눠 주는 두 가지 방법</h2>
+    <p>모아앨범 팀이 새 기능을 시험할 서버를 세 대 원한다. 회사에는 남는 물리 서버가 한 대뿐이다. 방법은 크게 둘이다. 첫째, 물리 서버 위에 <b>가짜 기계</b>를 세 대 만들고 각각에 운영체제를 따로 설치한다. 둘째, 운영체제는 하나만 두고 그 안에서 프로그램들이 서로를 보지 못하게 <b>칸막이</b>를 친다.</p>
+    <p>첫째 방법이 <span class="term">가상 머신</span><span class="en">(virtual machine, VM)</span>이다. 가상 머신을 만들고 관리하는 소프트웨어를 <span class="term">하이퍼바이저</span><span class="en">(hypervisor)</span> 또는 <span class="term">가상 머신 모니터</span><span class="en">(virtual machine monitor, VMM)</span>라고 한다. 가상 머신 안의 운영체제를 <b>게스트</b>, 하이퍼바이저가 도는 쪽을 <b>호스트</b>라고 부른다. 하이퍼바이저가 하드웨어 위에서 바로 도는 방식(Xen, VMware ESXi)을 1형, 일반 운영체제 위의 프로그램으로 도는 방식(VirtualBox)을 2형이라고 부르기도 한다. 리눅스의 KVM은 리눅스 커널 자체를 하이퍼바이저로 만드는 커널 모듈로, 2007년 리눅스 2.6.20에 들어갔다. 1형·2형의 경계는 KVM에서 흐려진다.</p>
+    <p>둘째 방법이 <span class="term">컨테이너</span><span class="en">(container)</span>다. 컨테이너는 가상 기계가 아니라 <b>평범한 프로세스</b>다. 다만 커널이 그 프로세스에게 보여 주는 것(프로세스 목록, 파일 시스템, 네트워크, 호스트 이름)과 쓸 수 있는 양(CPU, 메모리, I/O)을 제한한다. 그래서 컨테이너 안의 프로그램은 호스트 커널의 시스템 콜을 직접 부른다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="가상 머신은 게스트 커널을 각자 가지고, 컨테이너는 호스트 커널 하나를 함께 쓴다">
+        <text x="200" y="22" text-anchor="middle" class="t" style="font-weight:700">가상 머신</text><text x="600" y="22" text-anchor="middle" class="t" style="font-weight:700">컨테이너</text>
+        <g class="f-surface s-line"><rect x="20" y="250" width="360" height="36" rx="8"/><rect x="420" y="250" width="360" height="36" rx="8"/></g>
+        <g class="t" text-anchor="middle"><text x="200" y="273">하드웨어(CPU · 메모리 · 디스크 · NIC)</text><text x="600" y="273">하드웨어</text></g>
+        <rect x="20" y="206" width="360" height="36" rx="8" class="f-acc-soft"/><text x="200" y="229" text-anchor="middle" class="t" style="font-weight:700">하이퍼바이저(호스트)</text>
+        <rect x="420" y="206" width="360" height="36" rx="8" class="f-acc-soft"/><text x="600" y="229" text-anchor="middle" class="t" style="font-weight:700">호스트 커널 하나(네임스페이스 · cgroups)</text>
+        <g class="f-acc2-soft"><rect x="20" y="152" width="112" height="46" rx="8"/><rect x="144" y="152" width="112" height="46" rx="8"/><rect x="268" y="152" width="112" height="46" rx="8"/></g>
+        <g class="t" text-anchor="middle"><text x="76" y="173">게스트 커널</text><text x="200" y="173">게스트 커널</text><text x="324" y="173">게스트 커널</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="76" y="190">리눅스 6.x</text><text x="200" y="190">리눅스 5.x</text><text x="324" y="190">윈도우</text></g>
+        <g class="f-elev s-line"><rect x="20" y="60" width="112" height="84" rx="8"/><rect x="144" y="60" width="112" height="84" rx="8"/><rect x="268" y="60" width="112" height="84" rx="8"/>
+          <rect x="420" y="112" width="112" height="86" rx="8"/><rect x="544" y="112" width="112" height="86" rx="8"/><rect x="668" y="112" width="112" height="86" rx="8"/></g>
+        <g class="t" text-anchor="middle"><text x="76" y="96">앱 + 라이브러리</text><text x="200" y="96">앱 + 라이브러리</text><text x="324" y="96">앱 + 라이브러리</text>
+          <text x="476" y="150">앱 + 라이브러리</text><text x="600" y="150">앱 + 라이브러리</text><text x="724" y="150">앱 + 라이브러리</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="76" y="118">VM 1</text><text x="200" y="118">VM 2</text><text x="324" y="118">VM 3</text><text x="476" y="172">컨테이너 1</text><text x="600" y="172">컨테이너 2</text><text x="724" y="172">컨테이너 3</text></g>
+        <text x="600" y="70" text-anchor="middle" class="t-dim">게스트 커널이 없다: 시스템 콜이 곧장 호스트 커널로</text>
+        <path d="M600 80 V104" class="s-acc2" stroke-dasharray="4 4"/>
+      </svg></div>
+      <figcaption><b>그림 19-1.</b> 가상 머신은 기계를 흉내 내므로 VM마다 다른 운영체제를 돌릴 수 있다. 컨테이너는 호스트 커널 하나를 함께 쓰므로 가볍지만, 리눅스 호스트에서는 리눅스용 프로그램만 돌고 커널 버그 하나가 모든 컨테이너에 영향을 준다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>가상 머신</th><th>컨테이너</th></tr></thead>
+      <tbody>
+        <tr><td>나누는 단위</td><td>CPU·메모리·장치를 가진 기계 전체</td><td>프로세스가 보는 이름 공간과 쓰는 자원의 양</td></tr>
+        <tr><td>커널</td><td>VM마다 하나(게스트 커널)</td><td>호스트 커널 하나를 공유</td></tr>
+        <tr><td>시작 시간</td><td>게스트 운영체제 부팅이 필요하다(보통 초 단위)</td><td>프로세스 하나를 띄우는 시간에 가깝다</td></tr>
+        <tr><td>메모리 부담</td><td>게스트 커널과 페이지 캐시를 VM마다 따로 가진다</td><td>커널과 페이지 캐시를 함께 쓴다</td></tr>
+        <tr><td>공격 표면</td><td>하이퍼바이저와 가상 장치의 좁은 인터페이스</td><td>호스트 커널의 시스템 콜 수백 개</td></tr>
+      </tbody>
+    </table></div>
+    <p>두 방법은 경쟁 관계라기보다 층이다. 클라우드에서 빌린 VM 위에서 다시 컨테이너 수십 개를 돌리는 것이 흔한 구성이다. 이제 각 층이 운영체제를 어떻게 속이는지 차례로 보자.</p>
+  </section>
+
+  <section id="trap">
+    <h2>트랩 후 에뮬레이션과 x86의 문제</h2>
+    <p>게스트 커널은 자신이 커널 모드에 있다고 믿고 특권 명령을 쓴다. 인터럽트를 끄고(<code>cli</code>), 페이지 테이블의 위치를 바꾸고(<code>mov cr3</code>), 장치 레지스터에 쓴다(<code>out</code>). 하지만 진짜 커널 모드는 하이퍼바이저의 자리다. 게스트에게 진짜 커널 모드를 주면 게스트가 인터럽트를 꺼 버려 하이퍼바이저가 CPU를 되찾지 못한다(<a href="kernel.html">2장</a>의 타이머 이야기와 같다).</p>
+    <p>가장 깔끔한 해법은 게스트 커널을 <b>사용자 모드에서 돌리는 것</b>이다. 게스트가 특권 명령을 쓰면 CPU가 트랩을 일으키고, 하이퍼바이저가 그 명령의 효과를 <b>가상 CPU의 상태</b>에 흉내 내고 돌아온다. 이를 <span class="term">트랩 후 에뮬레이션</span><span class="en">(trap-and-emulate)</span>이라고 한다. 게스트가 <code>cli</code>를 쓰면 진짜 인터럽트는 켜 둔 채 ‘이 게스트는 지금 인터럽트를 껐다’는 표시(가상 IF)만 0으로 바꾼다.</p>
+    <p>이 방법이 언제 통하는지는 1974년 제럴드 포펙<span class="en">(Gerald Popek)</span>과 로버트 골드버그<span class="en">(Robert Goldberg)</span>가 CACM 논문에서 정리했다. 가상 머신 모니터는 세 성질을 가져야 한다. 게스트가 실제 기계에서와 <b>똑같이 동작</b>하고(동등성), 모니터가 <b>자원을 통제</b>하고(안전), 대부분의 명령은 <b>모니터를 거치지 않고 실행</b>된다(효율). 이들은 명령을 두 무리로 나눴다. 사용자 모드에서 쓰면 트랩이 나는 <span class="term">특권 명령</span><span class="en">(privileged instruction)</span>, 그리고 기계의 설정을 바꾸거나 기계 상태에 따라 결과가 달라지는 <span class="term">민감한 명령</span><span class="en">(sensitive instruction)</span>이다.</p>
+    <div class="callout"><strong>포펙·골드버그 정리(요지)</strong><p>모든 민감한 명령이 특권 명령이면, 즉 민감한 명령이 사용자 모드에서 하나도 빠짐없이 트랩을 일으키면 트랩 후 에뮬레이션으로 효율적인 가상 머신 모니터를 만들 수 있다.</p></div>
+    <p>고전적인 x86은 이 조건을 어겼다. 2000년 로빈<span class="en">(John Robin)</span>과 어바인<span class="en">(Cynthia Irvine)</span>은 펜티엄에서 <b>민감하지만 특권이 아닌 명령이 17개</b> 있다고 분석했다. 대표가 <code>popf</code>다. <code>popf</code>는 스택에서 플래그 레지스터를 되살리는데, 커널 모드에서는 인터럽트 플래그(IF)도 바꾸지만 사용자 모드에서는 IF를 바꾸는 부분만 <b>트랩 없이 조용히 무시</b>한다. 그 반대인 <code>pushf</code>는 사용자 모드에서도 진짜 플래그를 그대로 읽어 간다. 하이퍼바이저는 둘 다 알아챌 기회가 없다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">게스트 커널이 <code>pushf; cli; …; popf</code>로 짧은 임계 구역을 만든다. 고전 x86에서 게스트를 사용자 모드로 돌리는 트랩 후 에뮬레이션을 쓰면 임계 구역이 끝난 뒤 게스트의 가상 인터럽트 플래그는 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 방식을 ‘트랩 후 에뮬레이션’으로 두고 확인하자.</p><div class="opts">
+      <button class="opt">다시 1이 된다. <code>popf</code>도 트랩이 나서 하이퍼바이저가 되돌린다</button><button class="opt" data-correct>0으로 남는다. <code>cli</code>는 트랩이 나지만 <code>popf</code>는 조용히 무시된다</button><button class="opt">게스트가 즉시 일반 보호 예외로 죽는다</button>
+    </div><div class="quiz-exp">인터럽트를 끄는 명령 <code>cli</code>는 특권 명령이라 트랩이 나고, 하이퍼바이저가 가상 IF를 0으로 만든다. 그런데 <code>popf</code>는 사용자 모드에서 IF 변경을 조용히 무시하므로 하이퍼바이저는 게스트가 인터럽트를 다시 켜려 했다는 사실을 모른다. 게스트는 인터럽트가 켜졌다고 믿지만 가상 인터럽트는 영영 전달되지 않는다. 동등성이 깨진 것이다.</div></div>
+    <div class="sim" id="sim-trap">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>게스트 커널의 임계 구역을 네 가지 방식으로 돌리기</h3></div>
+      <div class="sim-view"><canvas id="cv-tr"></canvas></div>
+      <div class="sim-panel"><pre class="codebox tr-list" id="tr-list"></pre></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>코드 목록에 표시할 방식</span><div class="seg" id="tr-mode"><button data-value="native">원래 기계</button><button data-value="trap" class="on">트랩 후 에뮬레이션</button><button data-value="bt">이진 변환</button><button data-value="hw">하드웨어 지원</button></div></div>
+        <label class="ctrl"><span>한 번 돌 때의 일반 명령 수 <output id="tr-plain-out"></output></span><input type="range" id="tr-plain" min="0" max="1000" step="10" value="200"></label>
+        <label class="ctrl"><span>트랩 한 번의 비용 <output id="tr-trap-out"></output></span><input type="range" id="tr-trap" min="200" max="5000" step="100" value="2000"></label>
+        <label class="ctrl"><span>VM exit 한 번의 비용 <output id="tr-exit-out"></output></span><input type="range" id="tr-exit" min="100" max="3000" step="50" value="800"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">원래 기계(한 번 돌 때)</span><span class="v" id="tr-o1">—</span></div>
+        <div class="stat"><span class="k">선택한 방식(한 번 돌 때)</span><span class="v" id="tr-o2">—</span></div>
+        <div class="stat"><span class="k">1,000번 돌린 뒤 가상 IF</span><span class="v" id="tr-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘트랩 후 에뮬레이션’에서 코드 목록의 <code>popf</code> 줄을 보자. 비용은 싸지만 결과가 틀린다. ② ‘이진 변환’과 ‘하드웨어 지원’은 둘 다 결과가 맞다. 일반 명령 수를 0으로 줄이면 특권 명령의 비중이 커져 어느 방식이든 느려진다. ③ VM exit 비용을 올려 이진 변환이 하드웨어 지원보다 빨라지는 지점을 찾아보자. 비용은 모두 가정한 사이클 수다. 일반 명령은 1사이클, 이진 변환은 명령마다 처음 한 번 50사이클을 들여 바꿔 쓰고, 바꿔 쓴 특권·민감 명령은 20사이클, 장치 접근은 하이퍼바이저 호출 300사이클로 두었다. 하드웨어 지원은 중첩 페이지 테이블이 있어 <code>mov cr3</code>에서 빠져나가지 않는다고 가정했다. 장치를 흉내 내는 일 자체의 비용은 모든 방식에서 같으므로 뺐다.</div>
+    </div>
+    <p>기본값에서 원래 기계는 한 번 도는 데 205사이클이 든다. 트랩 후 에뮬레이션은 특권 명령 세 개가 트랩을 일으켜 6,202사이클, 약 30배가 들고 결과도 틀린다. 1990년대 말의 해법은 두 갈래였다.</p>
+    <ul>
+      <li><span class="term">이진 변환</span><span class="en">(binary translation)</span>: 게스트 커널 코드를 실행하기 직전에 읽어서, 문제가 되는 명령을 하이퍼바이저를 부르는 안전한 코드로 <b>바꿔 쓴</b> 사본을 실행한다. 바꾼 사본은 캐시에 두고 재사용한다. VMware가 1999년 제품에서 이 방식을 썼다. 시뮬레이터 기본값에서는 처음 한 번 바꿔 쓰는 비용을 치른 뒤 한 번 도는 데 580사이클이 든다.</li>
+      <li><span class="term">반가상화</span><span class="en">(paravirtualization)</span>: 게스트 커널의 소스를 고쳐 특권 명령 대신 하이퍼바이저를 직접 부르는 <b>하이퍼콜</b><span class="en">(hypercall)</span>을 쓰게 한다. 2003년 SOSP에 발표된 Xen이 대표적이다. 빠르지만 게스트 운영체제를 고쳐야 한다.</li>
+    </ul>
+  </section>
+
+  <section id="hw">
+    <h2>하드웨어 지원과 I/O 가상화</h2>
+    <p>2005~2006년 인텔은 VT-x, AMD는 AMD-V라는 가상화 지원을 CPU에 넣었다. 생각은 단순하다. 커널 모드·사용자 모드와는 별개로 <b>루트 모드</b>와 <b>비루트 모드</b>라는 축을 하나 더 둔다. 하이퍼바이저는 루트 모드에서, 게스트는 비루트 모드의 <b>진짜 커널 모드</b>에서 돈다. 게스트의 <code>popf</code>는 이제 게스트 자신의 플래그를 정상적으로 바꾼다. 그 대신 하이퍼바이저가 미리 지정한 사건(장치 접근, 특정 레지스터 쓰기, 외부 인터럽트 등)이 생기면 CPU가 게스트 상태를 메모리의 제어 구조(인텔은 VMCS)에 저장하고 하이퍼바이저로 넘어간다. 이것이 <span class="term">VM exit</span>이고, 다시 게스트로 돌아가는 것이 VM entry다.</p>
+    <p>하드웨어 지원은 동등성 문제를 근본적으로 풀었지만 공짜는 아니다. VM exit 한 번은 게스트와 호스트의 레지스터·제어 상태를 통째로 바꾸므로 시스템 콜보다 훨씬 비싸다. 2006년 VMware의 애덤스<span class="en">(Keith Adams)</span>와 에이지슨<span class="en">(Ole Agesen)</span>은 ASPLOS 논문에서 1세대 VT-x를 쓴 모니터가 여러 벤치마크에서 잘 다듬은 이진 변환보다 오히려 느렸다고 보고했다. 시뮬레이터에서 VM exit 비용을 올려 보면 같은 현상을 볼 수 있다. 이후 세대의 CPU에서 exit 비용이 줄고, 아래에서 볼 중첩 페이지 테이블이 exit 자체를 줄이면서 지금은 하드웨어 지원이 표준이 되었다.</p>
+    <p>VM exit가 가장 많이 나는 곳은 I/O다. 게스트가 가상 네트워크 카드의 레지스터를 건드릴 때마다 exit가 나면 패킷 하나에 exit가 여러 번 생긴다. 그래서 I/O 가상화는 세 단계로 발전했다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>방식</th><th>게스트가 보는 장치</th><th>exit가 나는 때</th><th>대가</th></tr></thead>
+      <tbody>
+        <tr><td>완전 에뮬레이션</td><td>실제로 있던 장치(예: 오래된 이더넷 카드)를 흉내 낸 것</td><td>장치 레지스터를 읽고 쓸 때마다</td><td>게스트 수정이 필요 없지만 가장 느리다</td></tr>
+        <tr><td>반가상화 장치(virtio)</td><td>가상화를 위해 설계한 장치. 게스트와 호스트가 공유 메모리의 링 버퍼로 요청을 주고받는다</td><td>요청을 여러 개 쌓은 뒤 알릴 때만</td><td>게스트에 virtio 드라이버가 필요하다(리눅스에는 기본으로 있다)</td></tr>
+        <tr><td>장치 직접 할당(패스스루, SR-IOV)</td><td>실제 장치 또는 장치가 쪼개 준 가상 기능</td><td>거의 없다. DMA는 IOMMU가 주소를 바꿔 준다</td><td>VM을 다른 서버로 옮기기 어렵고 장치 지원이 필요하다</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout tip"><strong>클라우드 VM에서 보이는 흔적</strong><p>클라우드 VM 안에서 <code>lspci</code>를 실행하면 virtio 장치나 클라우드 업체의 가상 장치가 보이고, <code>top</code>의 <code>st</code>(steal) 값은 같은 물리 CPU를 다른 VM이 쓰느라 내 가상 CPU가 기다린 시간을 보여 준다. steal은 <a href="perf.html">20장</a>에서 다시 다룬다.</p></div>
+  </section>
+
+  <section id="npt">
+    <h2>메모리 가상화: 2차원 페이지 걷기</h2>
+    <p>CPU보다 까다로운 것은 메모리다. 게스트 커널은 자기 페이지 테이블로 <b>게스트 가상 주소</b>를 <b>게스트 물리 주소</b>로 바꾼다고 믿는다. 하지만 게스트 물리 주소는 진짜 RAM 주소가 아니다. 하이퍼바이저가 또 한 번 <b>호스트 물리 주소</b>로 바꿔야 한다. 주소 변환이 두 겹이 된다(<a href="paging.html">12장</a>).</p>
+    <p>하드웨어 지원 이전의 해법은 <span class="term">그림자 페이지 테이블</span><span class="en">(shadow page table)</span>이었다. 하이퍼바이저가 게스트 가상 주소에서 호스트 물리 주소로 <b>곧장</b> 가는 표를 몰래 만들어 진짜 CPU에 걸어 둔다. TLB 실패 비용은 원래 기계와 같다. 그 대신 게스트가 자기 페이지 테이블을 고칠 때마다 그림자 표도 맞춰 고쳐야 하므로, 게스트의 페이지 테이블을 쓰기 금지로 두고 쓸 때마다 트랩을 받는다. 프로세스를 자주 만들고 없애는 작업에서 비용이 커진다.</p>
+    <p>2007~2008년 AMD(NPT)와 인텔(EPT)이 넣은 <span class="term">중첩 페이지 테이블</span><span class="en">(nested page table, EPT/NPT)</span>은 두 겹의 변환을 하드웨어가 직접 한다. 게스트는 자기 페이지 테이블을 마음대로 고치고, 하이퍼바이저는 게스트 물리 → 호스트 물리 표를 따로 관리한다. 트랩이 사라진다. 대가는 TLB 실패 때 드러난다. 게스트 페이지 테이블의 각 단계가 가리키는 주소가 <b>게스트 물리 주소</b>라서, 그 항목을 읽으려면 먼저 호스트 표를 걸어 진짜 주소를 알아내야 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="게스트 4단계와 호스트 4단계 페이지 테이블을 함께 걸으면 메모리 참조가 24번 생긴다">
+        <text x="20" y="24" class="t" style="font-weight:700">게스트 단계 →</text>
+        <g class="t-mono" text-anchor="middle"><text x="200" y="24">gCR3→L4</text><text x="310" y="24">L4 항목</text><text x="420" y="24">L3 항목</text><text x="530" y="24">L2 항목</text><text x="640" y="24">데이터 주소</text></g>
+        <g class="t-dim" text-anchor="end"><text x="140" y="64">호스트 L4</text><text x="140" y="112">호스트 L3</text><text x="140" y="160">호스트 L2</text><text x="140" y="208">호스트 L1</text><text x="140" y="262">게스트 항목 읽기</text></g>
+        <g class="f-acc-soft"><circle cx="200" cy="60" r="14"/><circle cx="200" cy="108" r="14"/><circle cx="200" cy="156" r="14"/><circle cx="200" cy="204" r="14"/><circle cx="310" cy="60" r="14"/><circle cx="310" cy="108" r="14"/><circle cx="310" cy="156" r="14"/><circle cx="310" cy="204" r="14"/><circle cx="420" cy="60" r="14"/><circle cx="420" cy="108" r="14"/><circle cx="420" cy="156" r="14"/><circle cx="420" cy="204" r="14"/><circle cx="530" cy="60" r="14"/><circle cx="530" cy="108" r="14"/><circle cx="530" cy="156" r="14"/><circle cx="530" cy="204" r="14"/><circle cx="640" cy="60" r="14"/><circle cx="640" cy="108" r="14"/><circle cx="640" cy="156" r="14"/><circle cx="640" cy="204" r="14"/></g>
+        <g class="f-acc2-soft"><circle cx="200" cy="258" r="14"/><circle cx="310" cy="258" r="14"/><circle cx="420" cy="258" r="14"/><circle cx="530" cy="258" r="14"/></g>
+        <circle cx="640" cy="258" r="14" class="f-ok-soft"/>
+        <g class="t-mono" text-anchor="middle" style="fill:var(--text)"><text x="200" y="64">1</text><text x="200" y="112">2</text><text x="200" y="160">3</text><text x="200" y="208">4</text><text x="200" y="262">5</text><text x="310" y="64">6</text><text x="310" y="112">7</text><text x="310" y="160">8</text><text x="310" y="208">9</text><text x="310" y="262">10</text><text x="420" y="64">11</text><text x="420" y="112">12</text><text x="420" y="160">13</text><text x="420" y="208">14</text><text x="420" y="262">15</text><text x="530" y="64">16</text><text x="530" y="112">17</text><text x="530" y="160">18</text><text x="530" y="208">19</text><text x="530" y="262">20</text><text x="640" y="64">21</text><text x="640" y="112">22</text><text x="640" y="160">23</text><text x="640" y="208">24</text><text x="640" y="262">D</text></g>
+        <g class="s-line" stroke-dasharray="3 4"><path d="M200 74 V94 M200 122 V142 M200 170 V190 M200 218 V244 M310 74 V94 M310 122 V142 M310 170 V190 M310 218 V244 M420 74 V94 M420 122 V142 M420 170 V190 M420 218 V244 M530 74 V94 M530 122 V142 M530 170 V190 M530 218 V244 M640 74 V94 M640 122 V142 M640 170 V190 M640 218 V244"/><path d="M214 258 C250 258 260 46 296 54 M324 258 C360 258 370 46 406 54 M434 258 C470 258 480 46 516 54 M544 258 C580 258 590 46 626 54"/></g>
+        <text x="400" y="306" text-anchor="middle" class="t">주소 변환에 메모리 참조 (4+1)×(4+1) − 1 = 24번, 그리고 데이터 D를 읽는 1번</text>
+      </svg></div>
+      <figcaption><b>그림 19-2.</b> 2차원 페이지 걷기. 게스트 페이지 테이블의 시작 주소(gCR3)와 각 단계의 항목이 가리키는 주소는 모두 게스트 물리 주소라서, 그 칸을 읽기 전에 호스트 표 4단계를 먼저 걸어야 한다(세로 1~4). 게스트 4단계에 마지막 데이터 주소의 변환까지 다섯 번 호스트 표를 걸고(20번), 게스트 항목을 네 번 읽는다(4번). 원래 기계라면 4번이면 된다.</figcaption>
+    </figure>
+    <p>일반화하면 게스트가 \(n\)단계, 호스트가 \(m\)단계일 때 TLB 실패 한 번의 최악 비용은 다음과 같다.</p>
+    <div class="formula">\[ \text{변환에 필요한 메모리 참조} = (n+1)(m+1) - 1 = nm + n + m \]<div class="where">원래 기계에서는 \(n\)번이다. x86-64의 4단계끼리면 24번, 둘 다 5단계면 35번이다. 호스트가 2 MiB 큰 페이지로 게스트 메모리를 잡으면 호스트 표가 3단계로 줄어 19번이 된다.</div></div>
+    <p>숫자로 실효 접근 시간을 보자. 메모리 접근 한 번을 100 ns로 가정하고 TLB 적중률이 99%라면 원래 기계는 \(0.99 \times 100 + 0.01 \times 5 \times 100 = 104\) ns다. 중첩 페이지 테이블에서는 실패 한 번이 25번의 메모리 접근이 되어 \(0.99 \times 100 + 0.01 \times 25 \times 100 = 124\) ns, 약 19% 느리다. 호스트에 2 MiB 페이지를 쓰면 119 ns로 줄고, 적중률이 99.9%면 원래 기계 100.4 ns, 중첩 102.4 ns로 차이가 거의 사라진다. 실제 CPU는 페이지 테이블 항목을 따로 담는 캐시가 있어 최악보다 훨씬 적게 읽지만, <b>TLB 실패가 잦은 작업일수록 가상화 비용이 커진다</b>는 결론은 같다. 그래서 VM에서는 큰 페이지가 원래 기계보다 더 큰 효과를 낸다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">게스트는 5단계 페이지 테이블, 호스트도 5단계를 쓴다. TLB 실패 한 번에 주소 변환만을 위해 메모리를 최악으로 몇 번 읽을까?</p><p class="wi-hint">아래 시뮬레이터에서 게스트·호스트 단계를 바꿔 ‘실패 한 번의 참조 수’를 확인하자.</p><div class="opts">
+      <button class="opt">10번</button><button class="opt">25번</button><button class="opt" data-correct>35번</button>
+    </div><div class="quiz-exp">\((5+1)(5+1) - 1 = 35\)번이다. 단계를 더하는 것이 아니라 곱하는 구조라서 단계 하나가 늘 때 비용이 크게 는다. 데이터를 읽는 1번까지 치면 36번이다.</div></div>
+    <div class="sim" id="sim-npt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>그림자 페이지 테이블과 중첩 페이지 테이블의 저울질</h3></div>
+      <div class="sim-view"><canvas id="cv-np"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>TLB 적중</span><span><i style="background:var(--c2)"></i>TLB 실패(페이지 걷기)</span><span><i style="background:var(--c3)"></i>페이지 테이블 갱신 트랩</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>TLB 적중률 <output id="np-hit-out"></output></span><input type="range" id="np-hit" min="900" max="999" value="990"></label>
+        <div class="ctrl"><span>게스트 페이지 테이블</span><div class="seg" id="np-n"><button data-value="4" class="on">4단계</button><button data-value="5">5단계</button></div></div>
+        <div class="ctrl"><span>호스트가 게스트 메모리를 잡는 페이지</span><div class="seg" id="np-m"><button data-value="4" class="on">4 KiB(4단계)</button><button data-value="3">2 MiB(3단계)</button><button data-value="2">1 GiB(2단계)</button></div></div>
+        <label class="ctrl"><span>메모리 접근 1만 번당 페이지 테이블 갱신 <output id="np-u-out"></output></span><input type="range" id="np-u" min="0" max="200" step="5" value="20"></label>
+        <label class="ctrl"><span>갱신 트랩 한 번의 비용 <output id="np-t-out"></output></span><input type="range" id="np-t" min="5" max="50" value="20"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">실패 한 번의 참조(원래 → 중첩)</span><span class="v" id="np-o1">—</span></div>
+        <div class="stat"><span class="k">그림자 페이지 테이블</span><span class="v" id="np-o2">—</span></div>
+        <div class="stat"><span class="k">중첩 페이지 테이블</span><span class="v" id="np-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 갱신을 0으로 두면 그림자 방식은 원래 기계와 같다. 갱신을 늘리면 어느 지점에서 중첩 방식이 이긴다. ② 적중률을 90%로 낮추면 중첩 방식의 비용이 급격히 커진다. 호스트 페이지를 2 MiB, 1 GiB로 바꿔 보자. 메모리 접근 한 번은 100 ns로 두었고, 페이지 테이블 항목 캐시는 없다고 가정한 최악의 계산이다. 그림자 방식이 문맥 교환 때 치르는 추가 비용도 뺐다. 트랩 비용 단위는 100 ns다(20이면 2 µs).</div>
+    </div>
+  </section>
+
+  <section id="namespaces">
+    <h2>컨테이너의 칸막이: 네임스페이스</h2>
+    <p>이제 커널을 하나만 두는 쪽으로 넘어가자. 모아앨범 서버에서 웹 서버 컨테이너 안으로 들어가 <code>ps</code>를 치면 프로세스가 두세 개밖에 보이지 않고, 웹 서버의 PID는 1이다. 같은 순간 호스트에서 <code>ps</code>를 치면 같은 웹 서버가 PID 4212 같은 평범한 번호로 보인다. 프로세스는 하나인데 번호가 둘이다.</p>
+    <p>이것이 <span class="term">네임스페이스</span><span class="en">(namespace)</span>다. 커널의 전역 자원 하나를 골라, 그 자원을 프로세스 무리마다 따로 보이게 하는 장치다. 리눅스에는 지금 여덟 종류가 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>네임스페이스</th><th>따로 보이는 것</th><th>컨테이너 안에서 생기는 일</th></tr></thead>
+      <tbody>
+        <tr><td>PID</td><td>프로세스 번호</td><td>첫 프로세스가 PID 1이 되고, 바깥 프로세스는 보이지 않는다</td></tr>
+        <tr><td>mount</td><td>마운트 목록(파일 시스템 트리)</td><td>이미지의 파일 시스템이 <code>/</code>로 보인다</td></tr>
+        <tr><td>network</td><td>네트워크 장치, IP 주소, 라우팅 표, 포트</td><td>컨테이너마다 80번 포트를 따로 쓸 수 있다</td></tr>
+        <tr><td>UTS</td><td>호스트 이름과 도메인 이름</td><td><code>hostname</code>이 컨테이너 이름으로 나온다</td></tr>
+        <tr><td>IPC</td><td>System V IPC, POSIX 메시지 큐</td><td>다른 컨테이너의 공유 메모리 세그먼트가 보이지 않는다</td></tr>
+        <tr><td>user</td><td>사용자·그룹 번호의 대응</td><td>안에서는 root(0)여도 바깥에서는 권한 없는 사용자일 수 있다</td></tr>
+        <tr><td>cgroup</td><td>cgroup 계층의 뿌리</td><td>자기 cgroup이 맨 위로 보인다</td></tr>
+        <tr><td>time</td><td>부팅 후 경과 시간 등 일부 시계의 기준점</td><td>컨테이너를 옮겨도 단조 시계가 이어지게 할 수 있다</td></tr>
+      </tbody>
+    </table></div>
+    <p>네임스페이스는 시스템 콜 몇 개로 다룬다. <code>clone()</code>에 <code>CLONE_NEWPID</code>, <code>CLONE_NEWNS</code> 같은 플래그를 주면 새 네임스페이스 안에 자식 프로세스를 만들고, <code>unshare()</code>는 호출한 프로세스를 새 네임스페이스로 옮기며, <code>setns()</code>는 이미 있는 네임스페이스에 들어간다. 프로세스가 속한 네임스페이스는 <code>/proc/&lt;PID&gt;/ns/</code>에 파일로 보인다. 직접 해 볼 수도 있다.</p>
+    <pre class="codebox"><span class="c"># 새 PID·mount 네임스페이스에서 셸을 띄운다(root 권한 필요)</span>
+<span class="k">sudo</span> unshare --pid --fork --mount-proc bash
+ps -e        <span class="c"># bash가 PID 1로 보이고 프로세스는 둘뿐이다</span>
+<span class="k">lsns</span>         <span class="c"># 다른 터미널에서: 네임스페이스 목록</span></pre>
+    <p>PID 네임스페이스에는 중요한 규칙이 둘 있다. 첫째, 네임스페이스는 <b>겹겹이</b> 들어간다. 컨테이너 안의 프로세스는 컨테이너 안에서의 번호와 바깥 모든 조상 네임스페이스에서의 번호를 함께 가진다. 바깥에서는 안이 보이지만 안에서는 바깥이 보이지 않는다. 둘째, 네임스페이스의 PID 1은 <a href="process.html">3장</a>의 init 역할을 맡는다. 부모를 잃은 프로세스를 거두고, <b>PID 1이 끝나면 커널이 그 네임스페이스의 나머지 프로세스를 모두 SIGKILL로 끝낸다.</b> 컨테이너의 첫 프로세스가 죽으면 컨테이너 전체가 끝나는 이유다.</p>
+    <div class="sim" id="sim-pid">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>프로세스 하나, 번호 둘: PID 네임스페이스</h3></div>
+      <div class="sim-view"><canvas id="cv-pid"></canvas></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="pid-host">호스트에서 실행</button><button class="btn primary" id="pid-a">컨테이너 A에서 실행</button><button class="btn primary" id="pid-b">컨테이너 B에서 실행</button></div>
+        <div class="btn-row"><button class="btn" id="pid-kill">A의 PID 1 끝내기</button><button class="btn" id="pid-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">호스트의 ps에 보이는 수</span><span class="v" id="pid-o1">—</span></div>
+        <div class="stat"><span class="k">A 안의 ps</span><span class="v" id="pid-o2">—</span></div>
+        <div class="stat"><span class="k">B 안의 ps</span><span class="v" id="pid-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① A와 B에서 번갈아 실행해 보자. 두 컨테이너 안의 번호는 각자 1, 2, 3…으로 늘고, 호스트 번호는 하나의 순서로 이어진다. 같은 프로세스가 호스트 칸과 컨테이너 칸에 함께 보이는지 확인하자. ② ‘A의 PID 1 끝내기’를 누르면 A의 모든 프로세스가 사라진다. 그다음 A에서 실행하면 새 네임스페이스가 생겨 다시 PID 1부터 시작한다. 호스트 쪽 번호는 다음 빈 번호를 순서대로 준다고 단순화했다. 실제 커널은 번호를 재사용하고 시작 값도 다르다.</div>
+    </div>
+  </section>
+
+  <section id="cgroups">
+    <h2>자원의 양을 묶는 cgroups와 CPU 스로틀링</h2>
+    <p>네임스페이스는 <b>무엇이 보이는지</b>를 정할 뿐 <b>얼마나 쓰는지</b>는 막지 못한다. 칸막이 안의 프로그램이 무한 루프를 돌면 CPU 여덟 개를 다 먹는다. 양을 제한하는 것은 <span class="term">cgroups</span><span class="en">(control groups)</span>다. 프로세스를 계층으로 묶고, 묶음마다 CPU·메모리·I/O·프로세스 수의 한도와 사용량을 관리한다. cgroup v2에서는 <code>/sys/fs/cgroup</code> 아래의 디렉터리 하나가 묶음 하나이고, 설정은 그 안의 파일에 쓴다.</p>
+    <pre class="codebox"><span class="c"># 이 묶음은 100 ms마다 CPU 시간을 200 ms까지 쓴다 → CPU 2개만큼</span>
+<span class="k">echo</span> <span class="s">"200000 100000"</span> > /sys/fs/cgroup/moa-web/cpu.max
+<span class="k">echo</span> <span class="s">8G</span> > /sys/fs/cgroup/moa-web/memory.max   <span class="c"># 넘으면 이 묶음 안에서 OOM 킬러</span>
+<span class="k">cat</span> /sys/fs/cgroup/moa-web/cpu.stat           <span class="c"># nr_periods, nr_throttled, throttled_usec …</span></pre>
+    <p><code>cpu.max</code>의 두 숫자는 <b>할당량</b>과 <b>주기</b>(마이크로초)다. 기본 주기는 100 ms다. 컨테이너 도구의 <code>--cpus=2</code> 같은 설정도 결국 이 값이 된다. 여기에 함정이 있다. 할당량은 <b>모든 CPU에서 쓴 시간의 합</b>으로 센다. 스레드 여덟 개가 코어 여덟 개에서 동시에 달리면 200 ms의 할당량을 25 ms 만에 다 쓴다. 그러면 남은 75 ms 동안 이 묶음의 모든 스레드가 멈춘다. 이것이 <span class="term">CPU 스로틀링</span><span class="en">(CPU throttling)</span>이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="CPU 2개 제한에서 스레드 8개가 25 밀리초 만에 할당량을 다 쓰고 75 밀리초 동안 멈춘다">
+        <g class="t-dim" text-anchor="end"><text x="112" y="56">스레드 8개</text><text x="112" y="72">(CPU 시간 240 ms)</text><text x="112" y="176">제한 없음</text></g>
+        <rect x="120" y="36" width="125" height="48" class="f-acc-soft"/><rect x="245" y="36" width="375" height="48" class="f-bad-soft"/><rect x="620" y="36" width="25" height="48" class="f-acc-soft"/>
+        <text x="182.5" y="64" text-anchor="middle" class="t" style="font-weight:700">25 ms</text><text x="432.5" y="58" text-anchor="middle" class="t" style="font-weight:700">스로틀: 75 ms 동안 모두 정지</text><text x="432.5" y="76" text-anchor="middle" class="t-dim">이 사이에 온 요청은 기다린다</text>
+        <text x="650" y="64" class="t">5 ms → 105 ms에 끝</text>
+        <rect x="120" y="156" width="150" height="34" class="f-acc2-soft"/><text x="278" y="178" class="t">30 ms에 끝(240 ÷ 8)</text>
+        <path d="M120 106 H720" class="s-axis"/><path d="M620 30 V96" class="s-acc" stroke-dasharray="5 4"/>
+        <g class="t-mono" text-anchor="middle"><text x="120" y="122">0</text><text x="245" y="122">25</text><text x="370" y="122">50</text><text x="495" y="122">75</text><text x="620" y="122">100</text><text x="720" y="122">120 ms</text></g>
+        <text x="624" y="28" class="t-acc">새 주기: 할당량 200 ms 다시 채움</text>
+        <path d="M120 212 H720" class="s-axis"/><g class="t-mono" text-anchor="middle"><text x="120" y="228">0</text><text x="270" y="228">30</text><text x="720" y="228">120 ms</text></g>
+        <text x="400" y="258" text-anchor="middle" class="t-dim">할당량 200 ms ÷ 스레드 8개 = 25 ms 만에 소진, 남은 40 ms ÷ 8 = 5 ms는 다음 주기에</text>
+      </svg></div>
+      <figcaption><b>그림 19-3.</b> <code>cpu.max = "200000 100000"</code>(CPU 2개)인 묶음에서 스레드 8개가 CPU 시간 240 ms짜리 일을 나눠 한다. 제한이 없으면 30 ms에 끝날 일이 105 ms에 끝나고, 그 사이 75 ms 동안은 이 묶음의 어떤 스레드도 돌지 못한다.</figcaption>
+    </figure>
+    <p>평균 사용량만 보면 이 묶음은 CPU 2개 한도 안에 있다. 문제는 평균이 아니라 <b>100 ms 안의 몰림</b>이다. 요청 처리는 3 ms면 끝나는데, 할당량이 바닥난 순간 들어온 요청은 다음 주기까지 수십 ms를 기다린다. 대시보드의 CPU 사용률은 낮은데 꼬리 지연만 튀는, 진단하기 까다로운 증상이 된다. 단서는 <code>cpu.stat</code>의 <code>nr_throttled</code>가 늘어나는지다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">웹 요청(3 ms씩, 초당 300건)과 1초마다 도는 썸네일 일괄 작업(스레드 8개, CPU 400 ms)을 함께 처리하는 컨테이너에 CPU 2개 제한을 걸었다. 평균 사용량은 약 1.35코어다. 웹 요청의 p99 응답 시간은 대략 어느 정도일까?</p><p class="wi-hint">아래 시뮬레이터의 기본값이 이 상황이다.</p><div class="opts">
+      <button class="opt">약 3 ms. 평균이 한도보다 한참 낮으니 영향이 없다</button><button class="opt">약 10 ms</button><button class="opt" data-correct>80 ms가 넘는다</button>
+    </div><div class="quiz-exp">일괄 작업이 시작될 때마다 스레드 8개와 요청이 함께 달려 25 ms 남짓 만에 할당량을 소진하고, 그 주기의 나머지 동안 묶음 전체가 멈춘다. 그 사이에 온 요청은 최대 약 75 ms를 기다린다. 이런 요청이 전체의 1%를 넘으므로 p99가 80 ms를 넘는다. p50은 여전히 3 ms 남짓이다.</div></div>
+    <div class="sim" id="sim-throttle">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>평균은 한도 안인데 왜 느려질까: CPU 할당량과 스로틀링</h3></div>
+      <div class="sim-view"><canvas id="cv-th"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>웹 요청이 쓴 코어</span><span><i style="background:var(--c2)"></i>일괄 작업이 쓴 코어</span><span><i style="background:var(--text-faint)"></i>스로틀된 시간(회색 띠)</span><span><i class="dot" style="background:var(--c3)"></i>요청 한 건의 응답 시간</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>CPU 제한 <output id="th-q-out"></output></span><input type="range" id="th-q" min="1" max="8" step="0.5" value="2"></label>
+        <div class="ctrl"><span>주기</span><div class="seg" id="th-p"><button data-value="10">10 ms</button><button data-value="50">50 ms</button><button data-value="100" class="on">100 ms</button></div></div>
+        <div class="ctrl"><span>일괄 작업의 스레드 수</span><div class="seg" id="th-k"><button data-value="0">작업 없음</button><button data-value="2">2개</button><button data-value="4">4개</button><button data-value="8" class="on">8개</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="th-go">요청 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균 사용량</span><span class="v" id="th-o1">—</span></div>
+        <div class="stat"><span class="k">스로틀된 주기</span><span class="v" id="th-o2">—</span></div>
+        <div class="stat"><span class="k">요청 p50</span><span class="v" id="th-o3">—</span></div>
+        <div class="stat"><span class="k">요청 p99</span><span class="v" id="th-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값(CPU 2개, 주기 100 ms)에서 p99를 읽고, 제한을 4로 올려 보자. 그래도 스로틀이 남는다. ② 주기를 10 ms로 줄이면 한 번 멈추는 시간이 짧아져 p99가 크게 준다. ③ 일괄 작업의 스레드를 2개로 줄여 보자. 같은 일을 천천히 하지만 한꺼번에 몰리지 않는다. 4초 동안 0.1 ms 단위로 계산했다. 코어 8개, 요청은 포아송 과정(초당 300건, 3 ms씩), 일괄 작업은 0초·1초·2초·3초에 CPU 400 ms를 스레드 수로 나눠 받는다. 실행할 스레드는 지금까지 CPU를 적게 받은 것부터 고른다(CFS를 단순화).</div>
+    </div>
+    <p>기본값에서 평균 사용량은 1.35코어로 한도 2코어보다 한참 낮다. 그런데 4초 동안 100 ms 주기 39번 가운데 14번이 스로틀되었고, 요청의 p50은 3.1 ms인데 p99는 86 ms다. 주기를 10 ms로 줄이면 p99가 21 ms로, 제한을 CPU 4개로 늘리면 46 ms로 준다. 실무의 대처 순서는 이렇다.</p>
+    <ol class="steps-box">
+      <li><code>cpu.stat</code>의 <code>nr_throttled</code>와 <code>throttled_usec</code>가 늘고 있는지 본다. 평균 CPU 사용률 그래프만으로는 보이지 않는다.</li>
+      <li>프로세스 안의 스레드 수를 확인한다. 런타임이 <b>호스트의 코어 수</b>를 보고 스레드 풀이나 GC 스레드를 잡으면 제한보다 훨씬 많은 스레드가 한꺼번에 달린다. 런타임이 cgroup 제한을 읽는지, 스레드 수를 직접 정할 수 있는지 확인한다.</li>
+      <li>몰림이 있는 작업(일괄 처리, GC)과 지연에 민감한 요청을 다른 묶음으로 나누거나, 일괄 작업의 병렬도를 낮춘다.</li>
+      <li>그래도 필요하면 할당량을 올린다. 할당량 대신 가중치(<code>cpu.weight</code>)만 쓰면 CPU가 남을 때 막지 않고, 다툴 때만 비율대로 나눈다.</li>
+    </ol>
+    <p>메모리 한도(<code>memory.max</code>)는 성격이 다르다. CPU는 기다리면 되지만 메모리는 빌려줄 수 없다. 묶음이 한도를 넘으면 커널은 먼저 그 묶음의 페이지 캐시를 회수하고, 그래도 모자라면 그 묶음 안에서 OOM 킬러를 부른다(<a href="mmap.html">14장</a>). 컨테이너가 ‘이유 없이’ 재시작되었다면 종료 원인이 OOM인지부터 확인한다.</p>
+  </section>
+
+  <section id="image">
+    <h2>이미지 계층과 격리의 수준</h2>
+    <p>컨테이너 이미지는 파일 시스템 묶음 여러 장을 겹친 것이다. 맨 아래에 운영체제 기반 계층, 그 위에 라이브러리와 앱 계층이 쌓이고, 컨테이너를 띄울 때 맨 위에 비어 있는 <b>쓰기 계층</b>을 하나 더한다. 아래 계층들은 읽기 전용이라 같은 이미지로 뜬 컨테이너 수백 개가 디스크와 페이지 캐시를 함께 쓴다. 리눅스에서는 주로 <span class="term">overlayfs</span>가 이 겹치기를 맡는다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="overlayfs는 위 계층부터 파일을 찾고, 아래 계층의 파일을 고치면 위로 통째로 복사한다">
+        <g class="t-dim" text-anchor="end"><text x="150" y="44">합쳐진 보기</text><text x="150" y="110">쓰기 계층</text><text x="150" y="168">앱 계층</text><text x="150" y="226">기반 계층</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="250" y="20">/etc/passwd</text><text x="410" y="20">/bin/sh</text><text x="570" y="20">/app/model.bin</text><text x="720" y="20">/etc/motd</text></g>
+        <g class="f-elev s-line"><rect x="180" y="26" width="140" height="30" rx="6"/><rect x="340" y="26" width="140" height="30" rx="6"/><rect x="500" y="26" width="140" height="30" rx="6"/><rect x="660" y="26" width="120" height="30" rx="6"/></g>
+        <g class="t" text-anchor="middle"><text x="250" y="46">앱 계층 판</text><text x="410" y="46">기반 계층 판</text><text x="570" y="46">쓰기 계층 판</text><text x="720" y="46">(없음)</text></g>
+        <rect x="500" y="92" width="140" height="30" rx="6" class="f-acc-soft"/><text x="570" y="112" text-anchor="middle" class="t">고친 사본</text>
+        <rect x="660" y="92" width="120" height="30" rx="6" class="f-bad-soft"/><text x="720" y="112" text-anchor="middle" class="t">화이트아웃</text>
+        <rect x="180" y="150" width="140" height="30" rx="6" class="f-acc2-soft"/><text x="250" y="170" text-anchor="middle" class="t">사용자 추가판</text>
+        <rect x="500" y="150" width="140" height="30" rx="6" class="f-acc2-soft"/><text x="570" y="170" text-anchor="middle" class="t">1.9 GiB 원본</text>
+        <g class="f-surface s-line"><rect x="180" y="208" width="140" height="30" rx="6"/><rect x="340" y="208" width="140" height="30" rx="6"/><rect x="660" y="208" width="120" height="30" rx="6"/></g>
+        <g class="t" text-anchor="middle"><text x="250" y="228">원본</text><text x="410" y="228">원본</text><text x="720" y="228">원본</text></g>
+        <path d="M570 150 V128" class="s-acc"/><path d="M564 134 l6 -8 l6 8" class="s-acc"/><text x="580" y="140" class="t-acc">쓰기 시 통째로 복사</text>
+        <text x="400" y="268" text-anchor="middle" class="t-dim">찾기: 위에서 아래로, 처음 만난 판을 쓴다 · 지우기: 아래 계층은 건드리지 않고 위에 ‘지웠음’ 표시</text>
+      </svg></div>
+      <figcaption><b>그림 19-4.</b> overlayfs의 세 동작. 읽기는 위 계층부터 찾아 처음 나온 판을 쓴다. 아래 계층의 파일을 고치면 먼저 파일 전체를 쓰기 계층으로 복사(copy-up)한 뒤 고친다. 아래 계층의 파일을 지우면 쓰기 계층에 화이트아웃을 만들어 가린다.</figcaption>
+    </figure>
+    <p>쓰기 시 복사는 <a href="mmap.html">14장</a>의 페이지 단위 복사와 생각이 같지만 단위가 <b>파일 전체</b>다. 1.9 GiB짜리 모델 파일에 1바이트를 덧붙이면 1.9 GiB가 쓰기 계층으로 복사된다. 그래서 컨테이너 안에서 큰 파일을 고치는 작업(데이터베이스 파일, 로그)은 쓰기 계층이 아니라 <b>볼륨</b>(호스트 디렉터리를 그대로 마운트한 곳)에 둔다. 또 하나, 아래 계층의 파일을 지워도 이미지 크기는 줄지 않는다. 화이트아웃이 가릴 뿐 아래 계층에는 그대로 있다.</p>
+    <div class="sim" id="sim-overlay">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>계층을 겹친 파일 시스템에서 읽고 쓰고 지우기</h3></div>
+      <div class="sim-view"><canvas id="cv-ov"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>파일</span><div class="seg" id="ov-f"><button data-value="/etc/passwd">passwd</button><button data-value="/bin/sh">sh</button><button data-value="/app/model.bin" class="on">model.bin</button><button data-value="/tmp/up.jpg">새 사진</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ov-r">읽기</button><button class="btn primary" id="ov-w">쓰기</button><button class="btn primary" id="ov-d">지우기</button><button class="btn" id="ov-reset">처음부터</button></div>
+        <label class="ctrl"><span>같은 이미지로 띄운 컨테이너 <output id="ov-n-out"></output></span><input type="range" id="ov-n" min="1" max="50" value="20"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이번 동작</span><span class="v" id="ov-o1">—</span></div>
+        <div class="stat"><span class="k">쓰기 계층 크기</span><span class="v" id="ov-o2">—</span></div>
+        <div class="stat"><span class="k">컨테이너 전체의 디스크(계층 공유)</span><span class="v" id="ov-o3">—</span></div>
+        <div class="stat"><span class="k">계층 없이 따로 복사했다면</span><span class="v" id="ov-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① model.bin을 먼저 읽고(복사 없음) 그다음 써 보자. 쓰기 계층이 1.9 GiB로 커진다. 한 번 더 쓰면 이미 위에 있으므로 복사하지 않는다. ② sh를 지운 뒤 읽어 보자. 아래 계층에 파일이 있어도 보이지 않는다. ③ ‘새 사진’을 쓰면 아래 계층과 상관없이 3 MiB가 쓰기 계층에 생긴다. 모든 컨테이너가 이 컨테이너와 같은 동작을 했다고 보고 전체 디스크를 계산했다. 쓰기는 기존 파일에 1바이트를 덧붙이는 것으로, 크기 변화는 무시했다.</div>
+    </div>
+    <p>마지막으로 격리의 수준을 정리하자. 컨테이너의 약점은 <b>커널을 공유한다</b>는 데 있다. 컨테이너 안의 프로그램은 호스트 커널의 시스템 콜 수백 개를 모두 부를 수 있고, 그중 하나에 버그가 있으면 칸막이를 넘어설 수 있다. 그래서 seccomp로 시스템 콜을 줄이고(<a href="security.html">18장</a>), user 네임스페이스로 안의 root를 바깥의 일반 사용자로 바꾸는 것이 기본 방어다. 서로 믿을 수 없는 고객의 코드를 한 서버에서 돌리는 클라우드 업체는 한 단계 더 나아간다. 2018년 공개된 AWS의 Firecracker는 기능을 최소한으로 줄인 가상 머신(마이크로 VM)에 컨테이너 하나씩을 넣고, 같은 해 공개된 Google의 gVisor는 사용자 공간에서 리눅스 시스템 콜을 대신 처리하는 커널을 두어 호스트 커널에 닿는 호출을 줄인다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>상황</th><th>알맞은 선택</th><th>이유</th></tr></thead>
+      <tbody>
+        <tr><td>한 팀이 만든 서비스 여러 개를 한 서버에 올린다</td><td>컨테이너</td><td>서로 믿을 수 있고, 시작이 빠르고 밀도가 높다</td></tr>
+        <tr><td>다른 운영체제나 다른 커널 버전이 필요하다</td><td>가상 머신</td><td>컨테이너는 호스트 커널을 바꿀 수 없다</td></tr>
+        <tr><td>모르는 사람이 올린 코드를 실행한다</td><td>가상 머신 또는 마이크로 VM 안의 컨테이너</td><td>커널 버그 하나로 칸막이가 무너지면 안 된다</td></tr>
+        <tr><td>커널 모듈을 올리거나 커널 설정을 바꾸는 소프트웨어</td><td>가상 머신</td><td>컨테이너 안의 변경은 호스트 전체에 영향을 준다</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>가상 머신은 기계 전체를 흉내 내 게스트 커널을 따로 돌리고, 컨테이너는 호스트 커널 하나를 공유하는 평범한 프로세스에 칸막이와 한도를 씌운 것이다.</li>
+    <li>포펙·골드버그(1974): 모든 민감한 명령이 특권 명령이면 트랩 후 에뮬레이션으로 가상화할 수 있다. 고전 x86은 <code>popf</code>처럼 민감하지만 트랩이 나지 않는 명령 때문에 이 조건을 어겼다.</li>
+    <li>이진 변환은 문제 명령을 바꿔 쓴 사본을, 반가상화는 고친 게스트 커널의 하이퍼콜을, 하드웨어 지원(VT-x·AMD-V)은 비루트 모드와 VM exit를 쓴다. VM exit는 비싸므로 exit를 줄이는 것이 성능의 핵심이다.</li>
+    <li>I/O는 완전 에뮬레이션 → virtio 같은 반가상화 장치 → 장치 직접 할당 순으로 exit가 줄고, 그만큼 유연성을 잃는다.</li>
+    <li>중첩 페이지 테이블은 게스트 페이지 테이블 갱신 트랩을 없애지만, TLB 실패 한 번의 최악 비용이 \((n+1)(m+1)-1\)번(4단계끼리 24번)의 메모리 참조로 커진다. 큰 페이지와 높은 TLB 적중률이 VM에서 더 중요하다.</li>
+    <li>네임스페이스는 보이는 것(PID·mount·network·UTS·IPC·user·cgroup·time)을 나누고, cgroups는 쓰는 양을 나눈다. PID 네임스페이스의 PID 1이 끝나면 그 안의 모든 프로세스가 끝난다.</li>
+    <li>CPU 할당량은 주기 안에서 모든 코어가 쓴 시간의 합으로 센다. 스레드가 많으면 평균 사용량이 한도보다 낮아도 주기 초반에 할당량을 다 써서 스로틀되고, 꼬리 지연이 튄다. <code>nr_throttled</code>를 본다.</li>
+    <li>이미지 계층은 읽기 전용 계층을 공유하고 쓰기는 맨 위 계층에 파일 단위로 복사한다. 큰 파일을 고치는 일은 볼륨에 두고, 믿을 수 없는 코드는 VM이나 마이크로 VM으로 격리한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>x86 서버에서 리눅스 컨테이너로 돌리던 서비스를 같은 서버에서 윈도우 전용 프로그램과 함께 돌려야 한다. 가장 알맞은 판단은?</p><div class="opts">
+      <button class="opt" data-correct>윈도우 프로그램은 윈도우 게스트를 올린 가상 머신에서 돌린다</button><button class="opt">윈도우 기반 이미지를 받아 리눅스 컨테이너로 띄운다</button><button class="opt">user 네임스페이스를 켜면 다른 운영체제의 프로그램도 돌릴 수 있다</button><button class="opt">cgroups로 메모리를 충분히 주면 된다</button>
+    </div><div class="quiz-exp">컨테이너는 호스트 커널의 시스템 콜을 그대로 부르므로 리눅스 호스트에서는 리눅스 프로그램만 돈다. 다른 운영체제가 필요하면 커널을 따로 가진 가상 머신을 써야 한다. 네임스페이스와 cgroups는 보이는 것과 양만 바꿀 뿐 커널을 바꾸지 않는다.</div></div>
+    <div class="quiz-q"><p>포펙·골드버그 조건으로 볼 때, 어떤 CPU에서 트랩 후 에뮬레이션만으로 가상 머신 모니터를 만들 수 없는 이유로 가장 정확한 것은?</p><div class="opts">
+      <button class="opt">특권 명령의 수가 너무 많다</button><button class="opt">트랩 한 번의 비용이 너무 크다</button><button class="opt" data-correct>사용자 모드에서 트랩 없이 다르게 동작하는 민감한 명령이 있다</button><button class="opt">페이지 테이블이 4단계다</button>
+    </div><div class="quiz-exp">핵심은 민감한 명령이 모두 트랩을 일으키는지다. <code>popf</code>처럼 트랩 없이 조용히 다르게 동작하면 모니터가 개입할 기회가 없어 동등성이 깨진다. 특권 명령이 많거나 트랩이 비싸면 느릴 뿐 가능성 자체를 막지는 않는다.</div></div>
+    <div class="quiz-q"><p>TLB 적중률 98%, 메모리 접근 100 ns로 가정한다. 원래 기계(4단계)와 중첩 페이지 테이블(게스트·호스트 모두 4단계, 최악)의 실효 접근 시간은?</p><div class="opts">
+      <button class="opt">102 ns와 104 ns</button><button class="opt" data-correct>108 ns와 148 ns</button><button class="opt">108 ns와 196 ns</button><button class="opt">100 ns와 124 ns</button>
+    </div><div class="quiz-exp">원래 기계: \(0.98 \times 100 + 0.02 \times 5 \times 100 = 108\) ns. 중첩: 실패 한 번에 변환 24번 + 데이터 1번 = 25번이므로 \(0.98 \times 100 + 0.02 \times 2500 = 148\) ns. 적중률이 99%에서 98%로 떨어지는 것만으로 차이가 20 ns에서 40 ns로 커진다.</div></div>
+    <div class="quiz-q"><p>컨테이너의 CPU 사용량 그래프는 평균 1.2코어로 한도 4코어보다 훨씬 낮은데, 요청의 p99가 가끔 100 ms 가까이 튄다. 가장 먼저 확인할 것은?</p><div class="opts">
+      <button class="opt">메모리 한도를 늘린다</button><button class="opt">네트워크 네임스페이스를 끈다</button><button class="opt">p50이 정상이므로 무시한다</button><button class="opt" data-correct><code>cpu.stat</code>의 <code>nr_throttled</code>와 프로세스의 스레드 수</button>
+    </div><div class="quiz-exp">할당량은 주기마다 모든 코어의 사용 시간을 합쳐 센다. 스레드가 많으면 평균이 낮아도 주기 초반에 할당량을 다 써서 나머지 시간 동안 멈춘다. 평균 그래프에는 보이지 않으므로 스로틀 횟수와 스레드 수를 확인해야 한다.</div></div>
+    <div class="quiz-q"><p>컨테이너의 첫 프로세스로 셸 스크립트를 두고, 스크립트가 웹 서버를 백그라운드로 띄운 뒤 곧바로 끝나게 했다. 무슨 일이 생길까?</p><div class="opts">
+      <button class="opt">웹 서버가 새 PID 1이 되어 계속 돈다</button><button class="opt" data-correct>PID 1이 끝나면서 커널이 네임스페이스의 웹 서버도 SIGKILL로 끝낸다</button><button class="opt">웹 서버가 호스트의 PID 1(systemd) 밑으로 옮겨 가 계속 돈다</button><button class="opt">아무 일도 없다. PID 네임스페이스는 번호만 바꾼다</button>
+    </div><div class="quiz-exp">PID 네임스페이스의 init이 끝나면 커널은 그 네임스페이스의 나머지 프로세스를 모두 SIGKILL로 끝낸다. 그래서 컨테이너의 첫 프로세스는 주된 서비스여야 하고, 자식을 거두는 init 역할도 해야 한다.</div></div>
+    <div class="quiz-q"><p>같은 이미지로 띄운 컨테이너 30개가 각자 시작할 때 이미지 안의 1 GiB 데이터 파일 끝에 한 줄씩 기록한다. 디스크 사용에 대한 설명으로 옳은 것은?</p><div class="opts">
+      <button class="opt">한 줄씩만 기록하므로 늘어나는 공간은 거의 없다</button><button class="opt">이미지 계층이 1 GiB 커진다</button><button class="opt" data-correct>컨테이너마다 쓰기 계층에 1 GiB가 복사되어 약 30 GiB가 는다</button><button class="opt">쓰기 계층은 메모리에만 있어 디스크는 늘지 않는다</button>
+    </div><div class="quiz-exp">overlayfs는 아래 계층의 파일을 처음 고칠 때 파일 전체를 쓰기 계층으로 복사한다. 컨테이너 30개가 각각 복사하므로 약 30 GiB가 는다. 이런 파일은 볼륨에 두어야 한다. 아래 계층은 읽기 전용이라 바뀌지 않는다.</div></div>
+    <div class="quiz-q"><p>가상 머신의 네트워크 처리량이 낮아 확인해 보니 패킷마다 VM exit가 여러 번 난다. 게스트를 바꿀 수 있고 VM을 다른 서버로 옮기는 기능도 유지해야 한다면 가장 알맞은 방향은?</p><div class="opts">
+      <button class="opt">더 오래된 이더넷 카드를 흉내 내는 장치로 바꾼다</button><button class="opt">SR-IOV로 실제 장치를 직접 할당한다</button><button class="opt">VM exit 비용은 줄일 수 없으므로 vCPU를 늘린다</button><button class="opt" data-correct>virtio 같은 반가상화 장치와 게스트 드라이버를 쓴다</button>
+    </div><div class="quiz-exp">virtio는 공유 메모리 링에 요청을 쌓아 두고 가끔 알리므로 exit가 크게 준다. 장치 직접 할당은 더 빠르지만 VM을 옮기기 어렵다. 완전 에뮬레이션은 exit가 가장 많은 방식이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const cyc = (v) => ST.num(v) + "<small> 사이클</small>";
+
+  /* 가로 막대 그리기 도우미: rows = [{label, parts:[[값, 색]], note}] */
+  const hbars = (ctx, w, h, rows, o) => {
+    const P = ST.palette(), left = w < 480 ? 92 : 150, right = w < 480 ? 70 : 120, top = 18, gap = 10, bh = Math.min(34, (h - top - 36 - gap * (rows.length - 1)) / rows.length);
+    const max = o.max, X = (v) => left + (v / max) * (w - left - right);
+    rows.forEach((r, i) => {
+      const y = top + i * (bh + gap); let x0 = 0;
+      ST.text(ctx, r.label, left - 8, y + bh / 2, { align: "right", size: w < 480 ? 11 : 12.5, bold: !!r.bold });
+      r.parts.forEach(([v, c]) => { if (v <= 0) return; ctx.fillStyle = c; const a = X(x0), b = X(Math.min(max, x0 + v)); ST.rrect(ctx, a, y, Math.max(1, b - a - 1), bh, 3); ctx.fill(); x0 += v; });
+      ST.text(ctx, r.note, X(Math.min(max, x0)) + 6, y + bh / 2, { size: w < 480 ? 10.5 : 12, color: r.noteColor || P.text, bold: true });
+    });
+    ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(left, top - 4); ctx.lineTo(left, top + rows.length * (bh + gap) - gap + 4); ctx.stroke();
+    if (o.axis) ST.text(ctx, o.axis, left, top + rows.length * (bh + gap) + 12, { size: 11.5, color: P.dim });
+  };
+
+  /* 트랩 후 에뮬레이션 */
+  {
+    const COST = { translate: 50, inline: 20, call: 300 }, ITERS = 1000, NAME = { native: "원래 기계", trap: "트랩 후 에뮬레이션", bt: "이진 변환", hw: "하드웨어 지원" };
+    let view = null, res = {};
+    const draw = () => {
+      const c = Object.assign({ trap: trap(), exit: exit() }, COST), prog = guestProgram(plain());
+      ["native", "trap", "bt", "hw"].forEach((m) => { res[m] = runGuest(prog, m, ITERS, c); });
+      const base = res.native.cycles / ITERS, sel = res[mode()], per = sel.cycles / ITERS;
+      ST.stat("tr-o1", cyc(base)); ST.stat("tr-o2", cyc(Math.round(per)) + ` <small>(${(per / base).toFixed(1)}배)</small>`);
+      ST.stat("tr-o3", sel.wrong ? `<span style="color:var(--bad)">틀림 ✗</span> <small>${ST.num(sel.wrong)}번 어긋남</small>` : `<span style="color:var(--ok)">맞음 ✓</span>`);
+      const lines = [["pushf", "플래그를 스택에 저장"], ["cli", "인터럽트 끄기"], ["mov/add …", `일반 명령 ${plain()}개`], ["popf", "플래그 되돌리기"], ["mov cr3, rbx", "페이지 테이블 바꾸기"], ["out 0x3f8, al", "장치에 쓰기"]];
+      const how = sel.how, pick = [how[0], how[1], plain() ? how[2] : "없음", how[how.length - 3], how[how.length - 2], how[how.length - 1]];
+      $("tr-list").innerHTML = lines.map(([op, d], i) => { const hw = pick[i], cls = hw === "조용히 무시" || hw === "진짜 IF를 읽음" ? "bad" : /트랩|exit|호출/.test(hw) ? "cost" : ""; return `<span class="k">${op.padEnd(14)}</span><span class="c">; ${d}</span><span class="ann ${cls}">${hw}</span>`; }).join("\n");
+      if (view) view.redraw();
+    };
+    const plain = ST.range("tr-plain", (v) => v + "개", draw), trap = ST.range("tr-trap", (v) => ST.num(v) + " 사이클", draw), exit = ST.range("tr-exit", (v) => ST.num(v) + " 사이클", draw);
+    const mode = ST.seg("tr-mode", draw);
+    draw();
+    view = ST.canvas("#cv-tr", (ctx, w, h) => {
+      const P = ST.palette(), cols = [P.c1, P.c2, P.c3, P.c4], keys = ["native", "trap", "bt", "hw"], per = keys.map((k) => res[k].cycles / ITERS);
+      hbars(ctx, w, h, keys.map((k, i) => ({ label: NAME[k], bold: k === mode(), parts: [[per[i], cols[i]]], note: (w < 480 ? "" : ST.num(Math.round(per[i])) + " · ") + (per[i] / per[0]).toFixed(1) + "배" + (res[k].wrong ? " ✗" : ""), noteColor: res[k].wrong ? P.bad : P.text })), { max: Math.max(...per) * 1.02, axis: "한 번 돌 때의 사이클(1,000번 평균, 이진 변환은 첫 번역 비용 포함) · ✗ 결과가 틀림" });
+    }, { aspect: 0.27, minHeight: 200, maxHeight: 220 });
+  }
+
+  /* 2차원 페이지 걷기 */
+  {
+    let view = null;
+    const o = () => ({ hit: hit() / 1000, mem: 100, n: +n(), m: +m(), u: u(), trap: t() * 100 });
+    const draw = () => view && view.redraw();
+    const hit = ST.range("np-hit", (v) => (v / 10).toFixed(1) + "%", draw), u = ST.range("np-u", (v) => v + "번", draw), t = ST.range("np-t", (v) => (v / 10).toFixed(1) + " µs", draw);
+    const n = ST.seg("np-n", draw), m = ST.seg("np-m", draw);
+    view = ST.canvas("#cv-np", (ctx, w, h) => {
+      const P = ST.palette(), q = o(), rows = ["native", "shadow", "nested"].map((k) => memVirtParts(k, q)), NAME = ["원래 기계", "그림자", "중첩"];
+      const tot = rows.map((r) => r.hit + r.miss + r.trap), max = Math.max(...tot) * 1.05;
+      hbars(ctx, w, h, rows.map((r, i) => ({ label: NAME[i], parts: [[r.hit, P.c1], [r.miss, P.c2], [r.trap, P.c3]], note: tot[i].toFixed(1) + " ns" })), { max, axis: "메모리 접근 한 번의 평균 시간(ns)" });
+      ST.stat("np-o1", `${q.n + 1} → ${walkRefs(q.n, q.m) + 1}<small>번</small>`);
+      ST.stat("np-o2", tot[1].toFixed(1) + "<small> ns</small>"); ST.stat("np-o3", tot[2].toFixed(1) + "<small> ns</small>");
+    }, { aspect: 0.22, minHeight: 160, maxHeight: 180 });
+  }
+
+  /* PID 네임스페이스 */
+  {
+    let st = pidInit(), view = null;
+    const NAMES = { host: ["cron", "bash", "vim", "top"], A: ["worker", "worker", "sh", "curl"], B: ["backup", "psql", "sh"] };
+    const cnt = { host: 0, A: 0, B: 0 };
+    const draw = () => view && view.redraw();
+    const run = (ns) => { const list = NAMES[ns], first = !st.procs.some((p) => p.ns === ns); st = pidSpawn(st, ns, first && ns !== "host" ? (ns === "A" ? "nginx" : "postgres") : list[cnt[ns]++ % list.length]); draw(); };
+    $("pid-host").onclick = () => run("host"); $("pid-a").onclick = () => run("A"); $("pid-b").onclick = () => run("B");
+    $("pid-kill").onclick = () => { st = pidKillInit(st, "A"); draw(); };
+    $("pid-reset").onclick = () => { st = pidInit(); cnt.host = cnt.A = cnt.B = 0; draw(); };
+    view = ST.canvas("#cv-pid", (ctx, w, h) => {
+      const P = ST.palette(), cols = [["host", "호스트의 ps"], ["A", "컨테이너 A 안의 ps"], ["B", "컨테이너 B 안의 ps"]], cw = (w - 16) / 3, small = w < 480, fs = small ? 9.5 : 12.5, lh = small ? 17 : 20, pad = small ? 7 : 12, maxRows = Math.floor((h - 60) / lh);
+      cols.forEach(([ns, title], ci) => {
+        const x = 8 + ci * cw, list = st.procs.filter((p) => ns === "host" || p.ns === ns);
+        ST.box(ctx, x + 2, 8, cw - 4, h - 16, { fill: ns === "host" ? P.surface : P.bg, stroke: ns === "A" ? P.c1 : ns === "B" ? P.c2 : P.border, lw: ns === "host" ? 1 : 2 });
+        ST.text(ctx, small ? title.replace(" 안의 ps", "").replace("의 ps", "") : title, x + pad, 26, { size: fs, bold: true });
+        ST.text(ctx, "PID  CMD", x + pad, 46, { size: fs - 1, mono: true, color: P.dim });
+        const show = list.length > maxRows ? list.slice(list.length - maxRows + 1) : list;
+        if (list.length > maxRows) ST.text(ctx, `… 위로 ${list.length - show.length}개`, x + pad, 46 + lh, { size: fs - 1, color: P.dim });
+        show.forEach((p, i) => {
+          const y = 46 + (i + 1 + (list.length > maxRows ? 1 : 0)) * lh, pid = ns === "host" ? p.pid.host : p.pid[ns];
+          const c = p.ns === "A" ? P.c1 : p.ns === "B" ? P.c2 : P.text;
+          ST.text(ctx, (small ? String(pid) : String(pid).padStart(4, " ")) + " " + p.name, x + pad, y, { size: fs, mono: true, color: c, bold: pid === 1 && ns !== "host" });
+        });
+        if (!list.length) ST.text(ctx, "(컨테이너 없음)", x + pad, 46 + lh, { size: fs, color: P.dim });
+      });
+      ST.stat("pid-o1", st.procs.length + "<small>개</small>"); ST.stat("pid-o2", st.procs.filter((p) => p.ns === "A").length + "<small>개</small>"); ST.stat("pid-o3", st.procs.filter((p) => p.ns === "B").length + "<small>개</small>");
+    }, { aspect: 0.5, minHeight: 300, maxHeight: 360 });
+  }
+
+  /* CPU 스로틀링 */
+  {
+    let seed = 1, out = null, view = null;
+    const run = () => { out = throttleSim({ quota: q(), period: +p(), lambda: 300, reqMs: 3, batchEvery: 1000, batchMs: +k() ? 400 : 0, batchThreads: +k() || 1, dur: 4000, seed, trace: true }); if (view) view.redraw(); };
+    const q = ST.range("th-q", (v) => "CPU " + v + "개", run), p = ST.seg("th-p", run), k = ST.seg("th-k", run);
+    $("th-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-th", (ctx, w, h) => {
+      const P = ST.palette(), H1 = (h - 110) * 0.45, y2 = 18 + H1 + 52, H2 = h - y2 - 46, bin = 10;
+      const ch = ST.chart(ctx, { x: 58, y: 18, w: w - 76, h: H1 }, { x: [0, 4000], y: [0, 8], yTicks: [0, 2, 4, 6, 8], xFmt: () => "", yLabel: "코어", hlines: [{ y: q(), color: P.text, label: "제한 " + q() }] });
+      out.trace.forEach((b, i) => {
+        const x0 = ch.X(i * bin), x1 = ch.X((i + 1) * bin);
+        if (b.thr > 0) { ctx.globalAlpha = 0.25 + 0.45 * Math.min(1, b.thr / bin); ctx.fillStyle = P.faint; ctx.fillRect(x0, 18, Math.max(1, x1 - x0), H1); ctx.globalAlpha = 1; }
+        ctx.fillStyle = P.c1; ctx.fillRect(x0, ch.Y(b.req), Math.max(1, x1 - x0), ch.Y(0) - ch.Y(b.req));
+        ctx.fillStyle = P.c2; ctx.fillRect(x0, ch.Y(b.req + b.batch), Math.max(1, x1 - x0), ch.Y(b.req) - ch.Y(b.req + b.batch));
+      });
+      const top = Math.max(20, Math.ceil(out.max / 20) * 20 + 10);
+      const c2 = ST.chart(ctx, { x: 58, y: y2, w: w - 76, h: H2 }, { x: [0, 4000], y: [0, top], xLabel: "시간(ms)", yLabel: "응답(ms)", hlines: [{ y: out.p99, color: P.c3, label: "p99 " + out.p99.toFixed(0) + " ms" }] });
+      ctx.fillStyle = P.c3; ctx.globalAlpha = 0.6;
+      out.reqs.forEach(([a, l]) => { ctx.beginPath(); ctx.arc(c2.X(a), c2.Y(l), 2, 0, 7); ctx.fill(); });
+      ctx.globalAlpha = 1;
+      ST.text(ctx, "10 ms마다 평균 사용 코어", 58, 10, { size: 12, color: P.dim });
+      ST.stat("th-o1", out.cores.toFixed(2) + "<small> 코어</small>"); ST.stat("th-o2", `${out.thrPeriods}<small> / ${out.periods}번</small>`);
+      ST.stat("th-o3", out.p50.toFixed(1) + "<small> ms</small>"); ST.stat("th-o4", out.p99.toFixed(0) + "<small> ms</small>");
+    }, { aspect: 0.55, minHeight: 360, maxHeight: 440 });
+  }
+
+  /* 이미지 계층 */
+  {
+    let L = ovInit(), last = "—", view = null;
+    const FILES = ["/etc/passwd", "/bin/sh", "/app/model.bin", "/tmp/up.jpg"], NAMES = ["기반 계층", "앱 계층", "쓰기 계층"];
+    const draw = () => view && view.redraw();
+    const f = ST.seg("ov-f", draw), n = ST.range("ov-n", (v) => v + "개", draw);
+    const act = (op) => { const r = ovApply(L, op, f()); L = r.layers; last = r.msg; draw(); };
+    $("ov-r").onclick = () => act("read"); $("ov-w").onclick = () => act("write"); $("ov-d").onclick = () => act("delete");
+    $("ov-reset").onclick = () => { L = ovInit(); last = "—"; draw(); };
+    view = ST.canvas("#cv-ov", (ctx, w, h) => {
+      const P = ST.palette(), small = w < 480, left = small ? 64 : 110, cw = (w - left - 8) / FILES.length, rh = (h - 40) / 4 - 6, fs = small ? 10 : 12;
+      FILES.forEach((p, j) => ST.text(ctx, small ? p.split("/").pop() : p, left + j * cw + cw / 2, 12, { align: "center", size: fs, mono: true, color: p === f() ? P.accent : P.dim, bold: p === f() }));
+      ["합쳐진 보기"].concat([2, 1, 0].map((i) => NAMES[i])).forEach((name, r) => ST.text(ctx, name, left - 8, 24 + r * (rh + 6) + rh / 2, { align: "right", size: fs, bold: r === 0 }));
+      FILES.forEach((p, j) => {
+        const x = left + j * cw + 3, res = ovResolve(L, p);
+        [2, 1, 0].forEach((li, r) => {
+          const v = L[li][p], y = 24 + (r + 1) * (rh + 6), on = res.layer === li;
+          if (v === undefined) { ctx.strokeStyle = P.border; ctx.setLineDash([3, 3]); ST.rrect(ctx, x, y, cw - 6, rh, 5); ctx.stroke(); ctx.setLineDash([]); return; }
+          const wo = v === "WO";
+          ST.box(ctx, x, y, cw - 6, rh, { fill: wo ? P.bg : on ? (li === 2 ? P.c1 : li === 1 ? P.c2 : P.c3) : P.surface, stroke: wo ? P.bad : on ? false : P.border, text: wo ? "화이트아웃" : OS.bytes(v * 1024, 1), size: fs, color: on && !wo ? P.onAccent : wo ? P.bad : P.dim, bold: on, r: 5 });
+        });
+        ST.box(ctx, x, 24, cw - 6, rh, { fill: P.bg, stroke: res.layer >= 0 ? P.accent : P.border, text: res.layer >= 0 ? (small ? "" : "← ") + NAMES[res.layer].replace(" 계층", "") : "없음", size: fs, color: res.layer >= 0 ? P.text : P.dim, bold: true, r: 5 });
+      });
+      const up = ovUpperKiB(L), low = ovLowerKiB(L), N = n();
+      ST.stat("ov-o1", `<span style="font-size:15px">${last}</span>`); ST.stat("ov-o2", OS.bytes(up * 1024, 1));
+      ST.stat("ov-o3", OS.bytes((low + N * up) * 1024, 1)); ST.stat("ov-o4", OS.bytes(N * (low + up) * 1024, 1));
+    }, { aspect: 0.42, minHeight: 250, maxHeight: 300 });
+  }
+
+  /* ---------------- 계산(검사 스크립트가 꺼내 쓴다) ---------------- */
+  // 게스트 커널의 임계 구역: pushf, cli, 일반 명령 plain개, popf, mov cr3, out
+  function guestProgram(plain) {
+    const p = [["pushf", "sens"], ["cli", "priv"]];
+    for (let i = 0; i < plain; i++) p.push(["mov", "plain"]);
+    return p.concat([["popf", "sens"], ["mov cr3", "priv"], ["out", "io"]]);
+  }
+  // mode: native | trap(고전 x86, 게스트를 사용자 모드로) | bt(이진 변환) | hw(VT-x, 중첩 페이지 테이블)
+  // nIF: 원래 기계라면 가졌을 인터럽트 플래그, vIF: 가상 머신 안에서 게스트가 실제로 가진 가상 플래그
+  function runGuest(prog, mode, iters, c) {
+    let cycles = 0, traps = 0, exits = 0, wrong = 0, nIF = 1, vIF = 1;
+    const ns = [], vs = [], seen = new Set(), how = [];
+    for (let it = 0; it < iters; it++) {
+      prog.forEach(([op, kind], i) => {
+        let h = "그대로";
+        if (mode === "bt" && !seen.has(i)) { seen.add(i); cycles += c.translate; }
+        if (op === "pushf") ns.push(nIF); else if (op === "cli") nIF = 0; else if (op === "popf") nIF = ns.pop();
+        if (kind === "plain" || mode === "native") cycles += 1;
+        else if (mode === "trap" && kind === "sens") { cycles += 1; h = op === "popf" ? "조용히 무시" : "진짜 IF를 읽음"; }
+        else if (mode === "trap") { cycles += c.trap; traps++; h = "트랩 → 에뮬레이션"; }
+        else if (mode === "bt" && kind === "io") { cycles += c.call; traps++; h = "VMM 호출"; }
+        else if (mode === "bt") { cycles += c.inline; h = "바꿔 쓴 코드"; }
+        else if (kind === "io") { cycles += c.exit; exits++; h = "VM exit"; }
+        else cycles += 1;
+        if (mode === "native") vIF = nIF;
+        else if (op === "pushf") vs.push(mode === "trap" ? 1 : vIF);
+        else if (op === "cli") vIF = 0;
+        else if (op === "popf") { const v = vs.pop(); if (mode !== "trap") vIF = v; }
+        if (it === 0) how.push(h);
+      });
+      if (vIF !== nIF) wrong++;
+    }
+    return { cycles, traps, exits, wrong, how };
+  }
+  // 게스트 n단계, 호스트 m단계일 때 TLB 실패 한 번의 주소 변환 참조 수
+  function walkRefs(n, m) { return (n + 1) * (m + 1) - 1; }
+  // 메모리 접근 한 번의 평균 시간(ns)을 적중·실패·트랩으로 나눈다. q = {hit, mem, n, m, u(1만 번당 갱신), trap(ns)}
+  function memVirtParts(mode, q) {
+    const walk = mode === "nested" ? walkRefs(q.n, q.m) : q.n;
+    return { hit: q.hit * q.mem, miss: (1 - q.hit) * (walk + 1) * q.mem, trap: mode === "shadow" ? (q.u / 10000) * q.trap : 0 };
+  }
+  function pidInit() {
+    return { next: { host: 4211, A: 3, B: 2 }, procs: [
+      { name: "systemd", ns: "host", pid: { host: 1 } }, { name: "sshd", ns: "host", pid: { host: 812 } }, { name: "containerd", ns: "host", pid: { host: 1460 } },
+      { name: "nginx", ns: "A", pid: { host: 4205, A: 1 } }, { name: "worker", ns: "A", pid: { host: 4207, A: 2 } }, { name: "postgres", ns: "B", pid: { host: 4209, B: 1 } }] };
+  }
+  // ns 안에서 새 프로세스를 만든다. 호스트 번호와 그 네임스페이스 안의 번호를 함께 받는다
+  function pidSpawn(st, ns, name) {
+    const next = Object.assign({}, st.next), pid = { host: next.host++ };
+    if (ns !== "host") { if (!st.procs.some((p) => p.ns === ns)) next[ns] = 1; pid[ns] = next[ns]++; }
+    return { next, procs: st.procs.concat([{ name, ns, pid }]) };
+  }
+  // 네임스페이스의 PID 1이 끝나면 그 안의 모든 프로세스가 끝난다
+  function pidKillInit(st, ns) {
+    if (!st.procs.some((p) => p.ns === ns && p.pid[ns] === 1)) return st;
+    const next = Object.assign({}, st.next); next[ns] = 1;
+    return { next, procs: st.procs.filter((p) => p.ns !== ns) };
+  }
+  // 할당량 quota(CPU 개수)·주기 period(ms)인 cgroup. 0.1 ms 단위로 웹 요청과 일괄 작업을 코어에 배정한다
+  function throttleSim(o) {
+    const dt = 0.1, cores = o.cores || 8, quota = o.quota * o.period, steps = Math.round(o.dur / dt), r = OS.rng(o.seed || 1), per = Math.round(o.period / dt), bat = Math.round(o.batchEvery / dt);
+    const ents = [], lat = [], reqs = [], trace = [];
+    let nextArr = r.exp(1000 / o.lambda), used = 0, busy = 0, periods = 0, thrPeriods = 0, hit = false, cur = { req: 0, batch: 0, thr: 0 };
+    for (let s = 0; s < steps; s++) {
+      const t = s * dt;
+      if (s % per === 0) { if (s) { periods++; if (hit) thrPeriods++; } used = 0; hit = false; }
+      if (o.trace && s % 100 === 0) { if (s) trace.push({ req: cur.req / 100, batch: cur.batch / 100, thr: cur.thr * dt }); cur = { req: 0, batch: 0, thr: 0 }; }
+      while (nextArr <= t) { ents.push({ kind: "req", arr: nextArr, need: o.reqMs, got: 0 }); nextArr += r.exp(1000 / o.lambda); }
+      if (o.batchMs > 0 && s % bat === 0) for (let k = 0; k < o.batchThreads; k++) ents.push({ kind: "batch", arr: t, need: o.batchMs / o.batchThreads, got: 0 });
+      const live = ents.filter((e) => e.got < e.need - 1e-9);
+      if (!live.length) continue;
+      let k = Math.min(cores, live.length);
+      const want = k;
+      if (quota - used < dt * k - 1e-9) k = Math.max(0, Math.floor((quota - used) / dt + 1e-9));
+      if (k < want) { hit = true; if (k === 0) cur.thr++; }
+      live.sort((a, b) => a.got - b.got || a.arr - b.arr);
+      for (let i = 0; i < k; i++) { const e = live[i]; e.got += dt; cur[e.kind]++; if (e.got >= e.need - 1e-9 && e.kind === "req") { lat.push(t + dt - e.arr); reqs.push([e.arr, t + dt - e.arr]); } }
+      used += k * dt; busy += k * dt;
+      for (let i = ents.length - 1; i >= 0; i--) if (ents[i].got >= ents[i].need - 1e-9) ents.splice(i, 1);
+    }
+    if (o.trace) trace.push({ req: cur.req / 100, batch: cur.batch / 100, thr: cur.thr * dt });
+    return { cores: busy / o.dur, thrPeriods, periods, p50: OS.median(lat), p99: OS.quantile(lat, 0.99), max: OS.max(lat), n: lat.length, trace, reqs };
+  }
+  // 세 계층: 0 기반, 1 앱, 2 쓰기. 값은 KiB, "WO"는 화이트아웃
+  function ovInit() {
+    return [{ "/etc/passwd": 2, "/bin/sh": 1200, "/etc/motd": 1 }, { "/etc/passwd": 3, "/app/model.bin": 2000000 }, {}];
+  }
+  function ovResolve(L, path) {
+    for (let i = L.length - 1; i >= 0; i--) { const v = L[i][path]; if (v === "WO") return { layer: -1, size: 0 }; if (v !== undefined) return { layer: i, size: v }; }
+    return { layer: -1, size: 0 };
+  }
+  // op: read | write(기존 파일은 1바이트 덧붙임, 새 파일은 3 MiB 사진) | delete. 반환 {layers, copied(KiB), msg}
+  function ovApply(L, op, path) {
+    const top = L.length - 1, N = L.map((x) => Object.assign({}, x)), r = ovResolve(L, path), lower = L.slice(0, top).some((x) => x[path] !== undefined && x[path] !== "WO");
+    if (op === "read") return { layers: N, copied: 0, msg: r.layer < 0 ? "파일 없음" : "읽기: 복사 없음" };
+    if (op === "write") {
+      if (r.layer === top) return { layers: N, copied: 0, msg: "이미 위에 있음: 복사 없음" };
+      if (r.layer < 0) { N[top][path] = 3072; return { layers: N, copied: 0, msg: "새 파일 3 MiB 생성" }; }
+      N[top][path] = r.size; return { layers: N, copied: r.size, msg: "통째로 복사: " + OS.bytes(r.size * 1024, 1) };
+    }
+    if (r.layer < 0) return { layers: N, copied: 0, msg: "지울 파일 없음" };
+    if (lower) { N[top][path] = "WO"; return { layers: N, copied: 0, msg: "화이트아웃으로 가림" }; }
+    delete N[top][path]; return { layers: N, copied: 0, msg: "쓰기 계층에서 삭제" };
+  }
+  function ovUpperKiB(L) { return OS.sum(Object.values(L[L.length - 1]).map((v) => (v === "WO" ? 0 : v))); }
+  function ovLowerKiB(L) { return OS.sum(L.slice(0, L.length - 1).map((x) => OS.sum(Object.values(x)))); }
+})();
+</script>
+</body>
+</html>

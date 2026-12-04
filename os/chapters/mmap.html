@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>공유와 매핑 · OSBook</title>
+<meta name="description" content="쓰기 시 복사로 빨라진 fork, 0으로 채운 페이지와 지연 할당, mmap과 공유 메모리, RSS와 PSS, 페이지 캐시와 free·available 읽기, 과다 할당과 OOM 킬러를 직접 계산하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="mmap">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 14</div>
+    <h1>공유와 매핑</h1>
+    <p class="lead">모아앨범 서버에서 <code>free -h</code>를 쳤더니 남은 메모리(<code>free</code>)가 0.6 GiB뿐이다. 그런데 서버는 멀쩡하고, 같은 화면의 <code>available</code>은 10 GiB가 넘는다. 웹 서버 프로세스 20개의 RSS를 더하면 2,600 MiB인데 실제로는 그 절반쯤만 쓴다고 한다. 8 GiB짜리 데이터베이스가 <code>fork</code>로 자식을 만드는 데는 1초도 안 걸린다. 모두 페이지 테이블이 가리키는 프레임을 여러 곳이 <b>함께 쓰거나</b>, 실제로 쓸 때까지 <b>미루기</b> 때문에 생기는 일이다. 이 장에서는 그 방법들과, 그 덕분에 숫자를 읽을 때 조심해야 하는 점을 배운다.</p>
+    <ul class="objectives">
+      <li>쓰기 시 복사로 <code>fork</code>가 빨라지는 원리를 설명하고, 쓰기 패턴에 따라 복사되는 양을 계산한다.</li>
+      <li>0으로 채운 페이지와 지연 할당 때문에 할당한 크기와 실제 사용량이 다르다는 것을 안다.</li>
+      <li><code>mmap</code>의 네 가지 조합(파일·익명 × 사적·공유)이 각각 어디에 쓰이는지 안다.</li>
+      <li><code>read</code>와 <code>mmap</code>의 비용 구조를 비교하고, 언제 어느 쪽이 유리할지 따진다.</li>
+      <li>RSS와 PSS를 구분하고, 공유 페이지가 있을 때 실제 메모리 사용량을 구한다.</li>
+      <li><code>free</code>와 <code>available</code>, 커밋 한도와 OOM 킬러를 읽고 판단한다.</li>
+    </ul>
+  </header>
+
+  <section id="cow">
+    <h2>fork는 왜 빠른가: 쓰기 시 복사</h2>
+    <p><a href="process.html">3장</a>에서 <code>fork</code>는 부모의 주소 공간을 그대로 복제한 자식을 만든다고 했다. 부모가 메모리 8 GiB를 쓰는 데이터베이스라면 자식을 만들 때마다 8 GiB를 복사해야 할까? 메모리를 초당 10 GB로 복사한다고 가정해도 0.86초가 걸리고, 그동안 메모리 8 GiB가 더 필요하다. 그런데 자식은 대부분 곧바로 <code>exec</code>로 다른 프로그램이 되거나, 읽기만 한다. 복사한 내용을 거의 쓰지 않는다.</p>
+    <p>그래서 커널은 <span class="term">쓰기 시 복사</span><span class="en">(copy-on-write, COW)</span>를 쓴다. <code>fork</code>할 때 프레임은 복사하지 않고 <b>페이지 테이블만</b> 복사해, 부모와 자식이 같은 프레임을 가리키게 한다. 대신 두 쪽의 페이지 테이블 항목을 모두 <b>읽기 전용</b>으로 바꿔 둔다. 어느 한쪽이 그 페이지에 쓰려고 하면 보호 위반으로 페이지 폴트가 나고, 커널은 그제야 그 페이지 <b>하나만</b> 복사해 쓴 쪽에 주고 쓰기를 다시 허용한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:640px" role="img" aria-label="fork 직후 부모와 자식이 같은 프레임을 읽기 전용으로 공유하다가, 자식이 페이지 B에 쓰면 B만 복사되는 과정">
+        <text x="20" y="26" class="t" style="font-weight:700">① fork 직후</text><text x="420" y="26" class="t" style="font-weight:700">② 자식이 페이지 B에 쓴 뒤</text>
+        <g class="f-surface s-line" style="stroke-width:1.5"><rect x="20" y="50" width="110" height="96" rx="8"/><rect x="20" y="170" width="110" height="96" rx="8"/><rect x="420" y="50" width="110" height="96" rx="8"/><rect x="420" y="170" width="110" height="96" rx="8"/></g>
+        <g class="t-dim" text-anchor="middle"><text x="75" y="44">부모 페이지 테이블</text><text x="75" y="290">자식 페이지 테이블</text><text x="475" y="44">부모 페이지 테이블</text><text x="475" y="290">자식 페이지 테이블</text></g>
+        <g class="t-mono"><text x="34" y="78">0 → A  읽기</text><text x="34" y="104">1 → B  읽기</text><text x="34" y="130">2 → C  읽기</text><text x="34" y="198">0 → A  읽기</text><text x="34" y="224">1 → B  읽기</text><text x="34" y="250">2 → C  읽기</text>
+          <text x="434" y="78">0 → A  읽기</text><text x="434" y="104">1 → B  읽기</text><text x="434" y="130">2 → C  읽기</text><text x="434" y="198">0 → A  읽기</text><text x="434" y="224">1 → B′ 읽기·쓰기</text><text x="434" y="250">2 → C  읽기</text></g>
+        <g class="f-acc2-soft"><rect x="250" y="70" width="80" height="40" rx="6"/><rect x="250" y="130" width="80" height="40" rx="6"/><rect x="250" y="190" width="80" height="40" rx="6"/><rect x="650" y="50" width="80" height="40" rx="6"/><rect x="650" y="100" width="80" height="40" rx="6"/><rect x="650" y="150" width="80" height="40" rx="6"/></g>
+        <rect x="650" y="220" width="80" height="40" rx="6" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="290" y="95">프레임 A</text><text x="290" y="155">프레임 B</text><text x="290" y="215">프레임 C</text><text x="690" y="75">프레임 A</text><text x="690" y="125">프레임 B</text><text x="690" y="175">프레임 C</text><text x="690" y="245">프레임 B′</text></g>
+        <g class="s-line" fill="none"><path d="M130 74L250 90"/><path d="M130 100L250 150"/><path d="M130 126L250 210"/><path d="M130 194L250 90"/><path d="M130 220L250 150"/><path d="M130 246L250 210"/>
+          <path d="M530 74L650 70"/><path d="M530 100L650 120"/><path d="M530 126L650 170"/><path d="M530 194L650 70"/><path d="M530 246L650 170"/></g>
+        <path d="M530 220L650 240" class="s-acc" fill="none"/>
+        <text x="745" y="245" class="t-acc">새로 복사</text>
+      </svg></div>
+      <figcaption><b>그림 14-1.</b> 쓰기 시 복사. <code>fork</code> 직후에는 부모와 자식의 페이지 테이블이 같은 프레임을 가리키고 모두 읽기 전용이다. 자식이 페이지 1에 쓰려 하면 폴트가 나고, 커널은 프레임 B를 B′로 복사해 자식에게 준다. 이제 B를 가리키는 쪽은 부모 하나뿐이므로, 나중에 부모가 B에 쓰면 폴트는 나지만 커널은 복사하지 않고 쓰기만 다시 허용한다.</figcaption>
+    </figure>
+    <p><code>fork</code>가 복사하는 것은 페이지 테이블이다. 8 GiB를 4 KiB 페이지로 나누면 2,097,152개이고, 마지막 단계 페이지 테이블 항목이 8바이트씩이므로 약 <b>16 MiB</b>다. 같은 가정으로 1.7 ms면 복사한다. 8 GiB를 복사하는 것보다 500배쯤 적다. 다만 이 비용도 메모리에 비례하므로, 아주 큰 프로세스의 <code>fork</code>는 여전히 눈에 띄게 멈춘다. 곧바로 <code>exec</code>할 것이라면 <code>posix_spawn</code>처럼 페이지 테이블 복사 자체를 피하는 방법이 낫다.</p>
+    <p>쓰기 시 복사가 정말로 싼지는 <b>쓰기가 어디에 떨어지느냐</b>에 달렸다. 복사는 바이트가 아니라 페이지 단위다. 100바이트를 써도 그 페이지 4 KiB 전체가 복사된다. 데이터베이스 Redis는 메모리의 내용을 디스크에 스냅숏으로 저장할 때 <code>fork</code>한 자식에게 저장을 맡기고 부모는 계속 요청을 받는다. 그동안 부모가 받은 쓰기 요청이 메모리 곳곳에 흩어져 있으면, 쓴 양은 작아도 복사되는 페이지는 많아진다.</p>
+    <p>얼마나 많아지는지 계산해 보자. 페이지 \(H\)개짜리 영역 안에서 쓸 위치를 고르게 골라 \(w\)번 쓰면, 한 페이지가 한 번도 뽑히지 않을 확률은 \((1 - 1/H)^w\)이다. 그러므로 복사되는 페이지 수의 기댓값은 다음과 같다. \(w = H\)이면 괄호 안이 \(1 - e^{-1}\), 약 63%에 가깝다.</p>
+    <div class="formula">\[ E[\text{복사되는 페이지}] = H\left(1 - \left(1 - \frac{1}{H}\right)^{w}\right) \approx H\left(1 - e^{-w/H}\right) \]</div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">메모리 1 GiB(페이지 262,144개)를 쓰는 프로세스가 <code>fork</code>했다. 자식이 스냅숏을 쓰는 동안 부모는 무작위 위치에 100바이트씩 262,144번 쓴다. 쓴 바이트는 모두 25 MiB다. 쓰기 시 복사로 새로 생기는 메모리는 대략 얼마일까?</p><p class="wi-hint">답을 고른 뒤 아래 시뮬레이터의 기본값에서 확인하자.</p><div class="opts">
+      <button class="opt">약 25 MiB. 쓴 만큼만 복사된다</button><button class="opt" data-correct>약 650 MiB</button><button class="opt">1 GiB 전부</button>
+    </div><div class="quiz-exp">페이지 하나가 쓰기 262,144번 동안 한 번도 안 뽑힐 확률은 (1 − 1/262,144)<sup>262,144</sup> ≈ e<sup>−1</sup> ≈ 36.8%다. 나머지 63.2%의 페이지는 적어도 한 번 쓰여 복사되므로 약 647 MiB가 새로 필요하다. 같은 페이지에 여러 번 쓰는 경우가 있어 1 GiB 전부는 아니지만, 쓴 바이트 25 MiB의 25배가 넘는다.</div></div>
+
+    <div class="sim" id="sim-cow">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>쓰기가 흩어지면 얼마나 복사될까</h3></div>
+      <div class="sim-view"><canvas id="cv-cow"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>쓰기 시 복사로 생긴 메모리</span><span><i style="background:var(--c2)"></i>실제로 쓴 바이트</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>프로세스 메모리 <output id="cow-m-out"></output></span><input type="range" id="cow-m" min="1" max="16" value="1"></label>
+        <label class="ctrl"><span>부모가 쓴 횟수(페이지 수의 배수) <output id="cow-k-out"></output></span><input type="range" id="cow-k" min="0" max="30" value="10"></label>
+        <label class="ctrl"><span>쓰기가 몰리는 영역 <output id="cow-h-out"></output></span><input type="range" id="cow-h" min="0" max="5" value="5"></label>
+        <div class="ctrl"><span>페이지 크기</span><div class="seg" id="cow-pg"><button data-value="4" class="on">4 KiB</button><button data-value="2048">2 MiB(큰 페이지)</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">fork 때 복사한 페이지 테이블</span><span class="v" id="cow-o1">—</span></div>
+        <div class="stat"><span class="k">쓰기로 복사된 메모리</span><span class="v" id="cow-o2">—</span></div>
+        <div class="stat"><span class="k">실제로 쓴 바이트</span><span class="v" id="cow-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값(1 GiB, 페이지 수만큼 쓰기, 영역 100%)에서 복사량이 약 63%인 것을 확인한다. 쓰기 횟수를 세 배로 늘리면 95%가 복사된다. ② 쓰기가 몰리는 영역을 10%로 줄이면 같은 횟수를 써도 복사량이 그 영역 크기에서 멈춘다. 자주 바뀌는 데이터를 한곳에 모아 두면 스냅숏 비용이 준다. ③ 페이지를 2 MiB 큰 페이지로 바꾸면 쓰기 횟수를 ×0.1로 줄여도 거의 전부가 복사된다. Redis가 투명한 큰 페이지(THP)를 끄라고 경고하는 이유다. 쓰기 한 번은 100바이트이고, 쓸 위치는 영역 안에서 고르게 고른다고 가정했다. 곡선은 기댓값 영역 × (1 − (1 − 1/영역)<sup>쓰기 횟수</sup>)이다.</div>
+    </div>
+  </section>
+
+  <section id="lazy">
+    <h2>0으로 채운 페이지와 지연 할당</h2>
+    <p>C 프로그램에서 <code>malloc(1 &lt;&lt; 30)</code>으로 1 GiB를 할당하면 거의 즉시 돌아온다. 이 순간 커널은 “이 주소 구간을 이 프로세스가 쓸 수 있다”고 기록할 뿐, 프레임은 하나도 주지 않는다. 큰 할당은 <code>malloc</code>이 내부에서 <code>mmap</code>으로 익명 메모리를 받아 오는데(<a href="alloc.html">11장</a>), 익명 메모리는 처음 건드릴 때 폴트가 나고 그때 0으로 채운 프레임을 받는다. 그래서 프로세스의 <b>가상 크기</b>(<code>ps</code>의 VSZ)와 <b>실제로 쓰는 물리 메모리</b>(RSS)는 크게 다를 수 있다.</p>
+    <pre class="codebox"><span class="k">char</span> *p = malloc(<span class="n">1UL</span> &lt;&lt; <span class="n">30</span>);           <span class="c">/* VSZ +1 GiB, RSS 거의 그대로 */</span>
+<span class="k">for</span> (size_t i = <span class="n">0</span>; i &lt; (<span class="n">1UL</span> &lt;&lt; <span class="n">30</span>); i += <span class="n">4096</span>)
+    p[i] = <span class="n">1</span>;                            <span class="c">/* 페이지마다 1바이트: 마이너 폴트 262,144번, RSS +1 GiB */</span></pre>
+    <p>두 번째 줄은 1바이트씩 262,144번만 썼지만 페이지마다 하나씩 쓴 셈이므로 1 GiB를 모두 쓴다. 읽기만 하면 사정이 다르다. 리눅스는 익명 페이지를 쓰기 전에 읽으면 0으로 채운 <b>공유 페이지 하나</b>를 읽기 전용으로 매핑한다. 읽기는 모두 그 한 프레임을 보고, 쓰는 순간 쓰기 시 복사처럼 새 프레임을 받는다. 할당한 메모리를 읽기만 하는 프로그램은 물리 메모리를 거의 쓰지 않는다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>지표</th><th>뜻</th><th>어디서 보나</th></tr></thead>
+      <tbody>
+        <tr><td><b>VSZ</b><span class="en">(virtual size)</span></td><td>프로세스의 주소 공간에 잡혀 있는 구간의 합. 아직 쓰지 않은 구간도 들어간다</td><td><code>ps -o vsz</code>, <code>/proc/PID/status</code>의 <code>VmSize</code></td></tr>
+        <tr><td><span class="term">RSS</span><span class="en">(resident set size)</span></td><td>지금 RAM에 올라와 이 프로세스의 페이지 테이블에 매핑된 페이지의 합. 다른 프로세스와 공유하는 페이지도 통째로 센다</td><td><code>ps -o rss</code>, <code>VmRSS</code></td></tr>
+        <tr><td><span class="term">PSS</span><span class="en">(proportional set size)</span></td><td>RSS와 같지만 공유 페이지는 공유하는 프로세스 수로 나눠 센다</td><td><code>/proc/PID/smaps_rollup</code>의 <code>Pss</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>미리 프레임을 받아 두고 싶을 때도 있다. 지연 시간이 중요한 프로그램이 처리 도중 폴트를 겪지 않게 하려면 시작할 때 버퍼를 한 번씩 써 두거나, <code>mmap</code>에 <code>MAP_POPULATE</code> 플래그를 주어 매핑할 때 미리 채운다.</p>
+  </section>
+
+  <section id="mapping">
+    <h2>파일을 메모리처럼: mmap</h2>
+    <p>지금까지 본 익명 메모리 말고도, 주소 공간의 한 구간을 <b>파일</b>에 연결할 수 있다. <code>mmap</code>은 파일의 한 범위를 주소 공간에 붙여, 그 주소를 읽으면 파일을 읽고 쓰면 파일을 쓰는 것처럼 만든다. 실제로 읽는 일은 페이지 폴트가 맡는다. 처음 건드린 페이지에서 폴트가 나면 커널이 파일의 그 부분을 <span class="term">페이지 캐시</span><span class="en">(page cache)</span>로 읽어 오고, 그 프레임을 프로세스의 페이지 테이블에 매핑한다.</p>
+    <pre class="codebox"><span class="c">/* 파일 전체를 읽기 전용으로 매핑한다 */</span>
+<span class="k">int</span> fd = open(<span class="s">"photos.idx"</span>, O_RDONLY);
+<span class="k">struct</span> stat st;  fstat(fd, &amp;st);
+<span class="k">const char</span> *p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, <span class="n">0</span>);
+<span class="k">if</span> (p == MAP_FAILED) { perror(<span class="s">"mmap"</span>); <span class="k">return</span> <span class="n">1</span>; }
+close(fd);                     <span class="c">/* 매핑은 fd를 닫아도 남는다 */</span>
+<span class="c">/* … p[i]로 파일 내용을 읽는다 … */</span>
+munmap((<span class="k">void</span> *)p, st.st_size);</pre>
+    <p>매핑은 두 가지로 나뉜다. <b>무엇에 연결하느냐</b>(파일 또는 익명)와 <b>쓴 내용을 누가 보느냐</b>(<code>MAP_PRIVATE</code> 또는 <code>MAP_SHARED</code>)다. 사적 매핑에 쓰면 쓰기 시 복사로 그 프로세스만의 복사본이 생기고 파일은 바뀌지 않는다. 공유 매핑에 쓰면 페이지 캐시의 그 프레임이 직접 바뀌므로 같은 파일을 매핑한 다른 프로세스에도 보이고, 나중에 파일에도 기록된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="mmap의 네 가지 조합: 파일과 익명, 사적과 공유">
+        <g class="t" style="font-weight:700" text-anchor="middle"><text x="350" y="30">사적 (MAP_PRIVATE)</text><text x="630" y="30">공유 (MAP_SHARED)</text></g>
+        <g class="t" style="font-weight:700"><text x="20" y="100">파일</text><text x="20" y="210">익명</text></g>
+        <g class="t-dim"><text x="20" y="120">fd로 연결</text><text x="20" y="230">MAP_ANONYMOUS</text></g>
+        <g class="f-acc-soft"><rect x="215" y="50" width="270" height="96" rx="10"/><rect x="495" y="50" width="270" height="96" rx="10"/></g>
+        <g class="f-acc2-soft"><rect x="215" y="158" width="270" height="96" rx="10"/><rect x="495" y="158" width="270" height="96" rx="10"/></g>
+        <g class="t" style="font-weight:700"><text x="231" y="80">실행 파일·라이브러리 적재</text><text x="511" y="80">파일을 메모리로 고치기</text><text x="231" y="188">malloc의 큰 할당</text><text x="511" y="188">fork한 프로세스끼리 공유</text></g>
+        <g class="t-dim"><text x="231" y="104">처음엔 페이지 캐시를 공유하고,</text><text x="231" y="124">쓰면 내 복사본이 생긴다</text><text x="511" y="104">쓴 내용이 다른 프로세스에 보이고</text><text x="511" y="124">나중에 파일에 기록된다</text>
+          <text x="231" y="212">0으로 채운 페이지에서 시작하는</text><text x="231" y="232">이 프로세스만의 메모리</text><text x="511" y="212">부모가 만들어 두면 fork한</text><text x="511" y="232">자식과 같은 프레임을 쓴다</text></g>
+      </svg></div>
+      <figcaption><b>그림 14-2.</b> <code>mmap</code>의 네 가지 조합과 대표적인 쓰임새. 프로그램을 실행할 때 커널은 실행 파일의 코드 구간을 파일 기반 사적 매핑으로 붙인다. 그래서 같은 프로그램을 여러 번 실행해도 코드 페이지는 페이지 캐시의 한 벌을 함께 쓴다.</figcaption>
+    </figure>
+    <p>파일을 읽는 방법이 둘이 되었다. <code>read</code>로 버퍼에 복사해 오는 방법과 <code>mmap</code>으로 매핑해서 직접 읽는 방법이다. 둘은 비용의 구조가 다르다.</p>
+    <ul>
+      <li><code>read</code>: 시스템 콜을 버퍼 크기마다 한 번 부르고(<a href="kernel.html">2장</a>), 페이지 캐시에서 사용자 버퍼로 <b>복사</b>한다. 버퍼를 키우면 시스템 콜 수는 줄지만 복사량은 그대로다.</li>
+      <li><code>mmap</code>: 복사가 없다. 대신 처음 건드리는 페이지마다 <b>폴트</b>가 난다. 리눅스는 파일 매핑에서 읽기 폴트가 나면 페이지 캐시에 이미 있는 이웃 페이지도 함께 매핑해(fault-around) 폴트 수를 줄인다. 다 쓰고 나면 매핑을 지우는 비용도 든다.</li>
+    </ul>
+    <p>1 GiB 파일이 이미 페이지 캐시에 있다고 하고, 시스템 콜 한 번 0.2 µs, 복사 초당 10 GB(바이트당 0.1 ns), 마이너 폴트 한 번 0.5 µs, 폴트 한 번에 함께 매핑하는 이웃 페이지 하나당 0.05 µs라고 가정해 보자. <code>read</code>를 4 KiB 버퍼로 하면 시스템 콜 52.4 ms에 복사 107.4 ms로 <b>159.8 ms</b>, 1 MiB 버퍼로 하면 <b>107.6 ms</b>다. <code>mmap</code>은 이웃 페이지 없이 페이지마다 폴트가 나면 <b>131.1 ms</b>, 16페이지씩 매핑하면 <b>20.5 ms</b>다. 파일이 캐시에 없어 디스크에서 초당 2 GB로 읽어야 한다면 두 방법 모두 디스크 시간 536.9 ms가 더해져 차이가 작아진다.</p>
+
+    <div class="sim" id="sim-readmmap">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>read와 mmap, 시간은 어디에 쓰이나</h3></div>
+      <div class="sim-view"><canvas id="cv-rm"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>시스템 콜</span><span><i style="background:var(--c2)"></i>복사</span><span><i style="background:var(--c3)"></i>페이지 폴트</span><span><i style="background:var(--c5)"></i>디스크 읽기</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>파일 크기 <output id="rm-f-out"></output></span><input type="range" id="rm-f" min="0" max="6" value="4"></label>
+        <label class="ctrl"><span>read 버퍼 크기 <output id="rm-b-out"></output></span><input type="range" id="rm-b" min="0" max="8" value="0"></label>
+        <div class="ctrl"><span>mmap 폴트 한 번에 매핑하는 페이지</span><div class="seg" id="rm-fa"><button data-value="1">1페이지</button><button data-value="16" class="on">16페이지</button></div></div>
+        <div class="ctrl"><span>파일이</span><div class="seg" id="rm-c"><button data-value="1" class="on">페이지 캐시에 있다</button><button data-value="0">디스크에만 있다</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">read로 읽는 시간</span><span class="v" id="rm-o1">—</span></div>
+        <div class="stat"><span class="k">mmap으로 읽는 시간</span><span class="v" id="rm-o2">—</span></div>
+        <div class="stat"><span class="k">read ÷ mmap</span><span class="v" id="rm-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 버퍼를 4 KiB에서 1 MiB로 키우면 <code>read</code>의 시스템 콜 막대는 거의 사라지지만 복사 막대는 그대로다. ② ‘디스크에만 있다’를 고르면 디스크 막대가 두 방법을 모두 덮어 차이가 의미 없어진다. ③ 이 모형에서는 캐시에 있는 큰 파일을 <code>mmap</code>으로 읽는 쪽이 유리하지만, 실제로는 매핑을 만들고 지우는 비용, TLB 실패, 여러 스레드가 매핑을 바꿀 때 다른 코어의 TLB를 비우는 비용 때문에 결과가 뒤집히기도 한다. 비용 값은 자릿수를 보여 주려고 가정한 것이다(시스템 콜 0.2 µs, 복사 10 GB/s, 폴트 0.5 µs + 이웃 페이지당 0.05 µs, 디스크 2 GB/s). 읽은 데이터를 처리하는 시간은 두 방법에 똑같이 들므로 뺐다. 판단은 실제 측정으로 한다.</div>
+    </div>
+  </section>
+
+  <section id="share">
+    <h2>프로세스끼리 메모리 나누기</h2>
+    <p>공유 매핑을 쓰면 서로 다른 프로세스가 같은 프레임을 볼 수 있다. 파이프나 소켓으로 데이터를 보내면 커널이 보내는 쪽 버퍼에서 커널로, 커널에서 받는 쪽 버퍼로 두 번 복사한다. <span class="term">공유 메모리</span><span class="en">(shared memory)</span>는 한쪽이 쓴 바이트를 다른 쪽이 그 자리에서 읽으므로 복사가 없다. 큰 영상 프레임이나 텐서를 프로세스 사이에 넘길 때 쓴다.</p>
+    <pre class="codebox"><span class="c">/* 이름 있는 공유 메모리 4 MiB를 만들고 매핑한다(리눅스에서는 /dev/shm 아래에 생긴다) */</span>
+<span class="k">int</span> fd = shm_open(<span class="s">"/moa-frames"</span>, O_CREAT | O_RDWR, <span class="n">0600</span>);
+ftruncate(fd, <span class="n">4</span> &lt;&lt; <span class="n">20</span>);
+<span class="k">void</span> *buf = mmap(NULL, <span class="n">4</span> &lt;&lt; <span class="n">20</span>, PROT_READ | PROT_WRITE, MAP_SHARED, fd, <span class="n">0</span>);
+<span class="c">/* 다른 프로세스도 같은 이름으로 shm_open + mmap 하면 같은 프레임을 본다 */</span></pre>
+    <p>복사가 없는 대신 <b>동기화는 스스로 해야 한다</b>. 한쪽이 쓰는 도중에 다른 쪽이 읽으면 반쯤 바뀐 데이터를 본다. 공유 메모리 안에 둔 락이나 세마포어로 순서를 맞춘다(<a href="condvar.html">9장</a>).</p>
+    <p>공유는 일부러 만들지 않아도 곳곳에 있다. 같은 프로그램을 여러 번 실행하면 코드와 공유 라이브러리 페이지를 함께 쓰고, <code>fork</code>한 자식은 쓰기 전까지 부모의 페이지를 함께 쓴다. 그래서 프로세스별 RSS를 더하면 공유 페이지가 여러 번 세어져 실제보다 커진다. 공유 페이지를 나눠 세는 PSS를 더해야 실제 사용량에 가깝다. 프로세스 \(i\)가 자기만 쓰는 메모리를 \(P_i\), 공유 페이지 \(j\)의 크기를 \(S_j\), 그 페이지를 함께 쓰는 프로세스 수를 \(n_j\)라고 하면 다음과 같다.</p>
+    <div class="formula">\[ \text{RSS}_i = P_i + \sum_{j} S_j, \qquad \text{PSS}_i = P_i + \sum_{j} \frac{S_j}{n_j} \]</div>
+    <p>공유 페이지 \(j\)는 PSS의 합에 \(n_j \times S_j / n_j = S_j\)만큼, 즉 정확히 한 번 들어간다. 그래서 PSS의 합은 실제 사용량과 같다(합은 그 페이지를 쓰는 프로세스에 대해서만 한다).</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="공유 라이브러리 30 MiB를 함께 쓰는 세 프로세스의 RSS와 PSS">
+        <g class="t" style="font-weight:700"><text x="20" y="66">프로세스 A</text><text x="20" y="126">프로세스 B</text><text x="20" y="186">프로세스 C</text></g>
+        <g style="fill:var(--c1)" opacity=".85"><rect x="150" y="48" width="60" height="28" rx="4"/><rect x="150" y="108" width="120" height="28" rx="4"/><rect x="150" y="168" width="180" height="28" rx="4"/></g>
+        <g style="fill:var(--c2)" opacity=".55"><rect x="212" y="48" width="180" height="28" rx="4"/><rect x="272" y="108" width="180" height="28" rx="4"/><rect x="332" y="168" width="180" height="28" rx="4"/></g>
+        <g class="t-mono"><text x="530" y="67">RSS 40 MiB · PSS 20 MiB</text><text x="530" y="127">RSS 50 MiB · PSS 30 MiB</text><text x="530" y="187">RSS 60 MiB · PSS 40 MiB</text></g>
+        <path d="M20 218H780" class="s-line"/>
+        <text x="20" y="246" class="t">RSS를 더하면 150 MiB, PSS를 더하면 90 MiB. 실제로 쓰는 메모리는 10 + 20 + 30 + 30 = 90 MiB다.</text>
+        <g class="t-dim"><text x="150" y="36">자기만 쓰는 페이지</text><text x="400" y="36">세 프로세스가 함께 쓰는 라이브러리 30 MiB</text></g>
+      </svg></div>
+      <figcaption><b>그림 14-3.</b> 자기만 쓰는 메모리가 10·20·30 MiB이고 공유 라이브러리 30 MiB를 함께 쓰는 세 프로세스. RSS는 공유 부분을 셋 모두에 통째로 넣고, PSS는 30 ÷ 3 = 10 MiB씩만 넣는다. 그래서 PSS의 합은 실제 사용량과 같다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">모아앨범 서버에 같은 웹 서버 프로세스가 20개 떠 있고, <code>ps</code>로 본 RSS가 모두 130 MiB다. 그중 70 MiB는 모든 프로세스가 함께 쓰는 코드와 라이브러리다. 20개가 실제로 쓰는 물리 메모리는?</p><p class="wi-hint">아래 시뮬레이터의 기본값이 이 상황이다.</p><div class="opts">
+      <button class="opt">2,600 MiB</button><button class="opt">130 MiB</button><button class="opt" data-correct>1,270 MiB</button>
+    </div><div class="quiz-exp">공유 70 MiB는 한 벌만 있고, 프로세스마다 자기만 쓰는 메모리가 130 − 70 = 60 MiB씩이다. 70 + 20 × 60 = 1,270 MiB다. RSS를 더한 2,600 MiB는 공유 부분을 20번 센 값이다. 프로세스 하나의 PSS는 60 + 70 ÷ 20 = 63.5 MiB이고, 20개의 PSS를 더하면 1,270 MiB가 된다.</div></div>
+
+    <div class="sim" id="sim-share">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>RSS를 더하면 왜 실제보다 클까</h3></div>
+      <div class="sim-view"><canvas id="cv-sh"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>자기만 쓰는 메모리</span><span><i style="background:var(--c2)"></i>함께 쓰는 메모리</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>같은 프로그램의 프로세스 수 <output id="sh-n-out"></output></span><input type="range" id="sh-n" min="1" max="32" value="20"></label>
+        <label class="ctrl"><span>함께 쓰는 코드·라이브러리 <output id="sh-s-out"></output></span><input type="range" id="sh-s" min="10" max="200" step="10" value="70"></label>
+        <label class="ctrl"><span>프로세스마다 자기만 쓰는 메모리 <output id="sh-p-out"></output></span><input type="range" id="sh-p" min="10" max="200" step="10" value="60"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">RSS의 합</span><span class="v" id="sh-o1">—</span></div>
+        <div class="stat"><span class="k">PSS의 합 = 실제 사용량</span><span class="v" id="sh-o2">—</span></div>
+        <div class="stat"><span class="k">프로세스 하나의 PSS</span><span class="v" id="sh-o3">—</span></div>
+        <div class="stat"><span class="k">RSS 합 ÷ 실제</span><span class="v" id="sh-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 프로세스 수를 1에서 32까지 늘려 보자. RSS의 합은 프로세스 수에 비례해 늘지만, 실제 사용량은 자기만 쓰는 부분만큼씩 늘어난다. ② 함께 쓰는 부분을 키우고 자기만 쓰는 부분을 줄이면 RSS 합이 실제의 몇 배까지 부풀려진다. 프로세스를 하나 더 띄울 때 필요한 메모리는 RSS가 아니라 자기만 쓰는 부분(대략 <code>smaps_rollup</code>의 <code>Private_Clean</code> + <code>Private_Dirty</code>)이다. 공유 페이지는 모든 프로세스가 똑같이 함께 쓴다고 가정했다.</div>
+    </div>
+  </section>
+
+  <section id="pagecache">
+    <h2>페이지 캐시와 ‘남은 메모리’</h2>
+    <p>운영체제는 디스크에서 읽은 파일 내용을 페이지 캐시에 남겨 둔다. 같은 파일을 다시 읽으면 디스크 대신 메모리에서 가져오므로 수십~수백 배 빠르다. 리눅스는 아무도 쓰지 않는 메모리를 거의 모두 페이지 캐시로 쓴다. 쉬는 메모리는 아무 일도 하지 않기 때문이다. 프로그램이 메모리를 더 달라고 하면 그때 캐시의 깨끗한 페이지를 버리고 내준다. 그래서 <code>free</code> 열의 숫자는 오래 켜 둔 서버일수록 작아지는 것이 정상이다.</p>
+    <pre class="codebox">$ free -h
+               total        used        free      shared  buff/cache   available
+Mem:            16Gi       5.2Gi       0.6Gi       0.2Gi        10Gi        10Gi
+Swap:             0B          0B          0B</pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 200" style="min-width:600px" role="img" aria-label="16 GiB 메모리를 used 5.2, buff/cache 10.2, free 0.6 GiB로 나눈 막대와 available 10.1 GiB의 범위">
+        <rect x="40" y="60" width="234" height="44" rx="4" style="fill:var(--c1)" opacity=".85"/>
+        <rect x="276" y="60" width="457" height="44" rx="4" style="fill:var(--c2)" opacity=".6"/>
+        <rect x="735" y="60" width="25" height="44" rx="4" class="f-ok-soft"/>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="157" y="88">used 5.2 GiB</text><text x="504.5" y="88">buff/cache 10.2 GiB</text></g>
+        <text x="760" y="48" class="t-dim" text-anchor="end">free 0.6 GiB</text>
+        <path d="M305.5 124V134H760V124" class="s-acc" fill="none"/>
+        <text x="532.8" y="156" class="t-acc" text-anchor="middle">available 10.1 GiB: 새 프로그램에 바로 내줄 수 있는 양의 추정</text>
+        <text x="40" y="186" class="t-dim">0</text><text x="760" y="186" class="t-dim" text-anchor="end">16 GiB</text>
+        <text x="40" y="36" class="t-dim">막대 길이는 GiB에 비례한다(1 GiB = 45 px)</text>
+      </svg></div>
+      <figcaption><b>그림 14-4.</b> 위 <code>free -h</code> 출력을 막대로 그린 것(가상의 숫자). 쉬는 메모리는 0.6 GiB뿐이지만 캐시 대부분을 버리고 내줄 수 있으므로 <code>available</code>은 10.1 GiB다. 더러운 페이지, 프로세스가 매핑해 쓰는 페이지, 공유 메모리(<code>shared</code>)처럼 바로 버릴 수 없는 캐시가 있어 <code>available</code>은 free + buff/cache(10.8 GiB)보다 조금 작다.</figcaption>
+    </figure>
+    <p>메모리가 충분한지는 <code>available</code>로 판단한다. 이 값은 리눅스 3.14부터 <code>/proc/meminfo</code>의 <code>MemAvailable</code>로 커널이 직접 추정해 준다. <code>free</code>가 작다고 <code>echo 3 &gt; /proc/sys/vm/drop_caches</code>로 캐시를 비우는 것은 대개 손해다. 숫자는 좋아 보이지만, 방금 버린 파일을 다시 읽느라 디스크가 바빠진다.</p>
+    <p>페이지 캐시에도 <a href="replace.html">13장</a>의 교체 문제가 그대로 있다. 캐시보다 큰 파일을 처음부터 끝까지 반복해서 읽으면, LRU는 매번 바로 다음에 읽을 부분을 내보낸다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">16 GiB 서버에서 프로그램이 4 GiB를 쓰고, 페이지 캐시로 쓸 수 있는 메모리는 11.5 GiB다. 12 GiB 파일을 처음부터 끝까지 반복해서 읽는다. 캐시가 순수한 LRU라면 두 번째 바퀴부터 캐시 적중률은?</p><p class="wi-hint">아래 시뮬레이터에서 파일 12 GiB, ‘처음부터 끝까지 반복’을 골라 확인하자.</p><div class="opts">
+      <button class="opt">약 96%. 파일의 96%가 캐시에 들어간다</button><button class="opt">약 50%</button><button class="opt" data-correct>0%</button>
+    </div><div class="quiz-exp">캐시가 가득 찬 뒤 새 부분을 읽을 때마다 LRU는 가장 오래전에 읽은 부분, 즉 다음 바퀴에서 가장 먼저 읽을 부분을 내보낸다. 그래서 다음 바퀴의 읽기가 모두 실패한다(<a href="replace.html">13장</a>의 반복 참조열과 같다). 같은 파일을 무작위로 읽는다면 적중률은 캐시 크기 ÷ 파일 크기, 약 96%에 가깝다. 실제 리눅스는 LRU를 그대로 쓰지 않으므로 결과가 다를 수 있지만, 캐시보다 조금 큰 파일을 반복해 읽을 때 기대만큼 빨라지지 않는 이유가 이것이다.</div></div>
+
+    <div class="sim" id="sim-cache">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>프로그램 메모리, 페이지 캐시, 적중률</h3></div>
+      <div class="sim-view"><canvas id="cv-ca"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>프로그램이 쓰는 메모리</span><span><i style="background:var(--c2)"></i>페이지 캐시</span><span><i style="background:var(--c3)"></i>무작위로 읽을 때 적중률</span><span><i style="background:var(--c4)"></i>처음부터 끝까지 반복할 때 적중률</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>프로그램이 쓰는 메모리 <output id="ca-a-out"></output></span><input type="range" id="ca-a" min="1" max="15" value="4"></label>
+        <label class="ctrl"><span>되풀이해 읽는 파일 크기 <output id="ca-f-out"></output></span><input type="range" id="ca-f" min="1" max="24" value="12"></label>
+        <div class="ctrl"><span>읽는 방식</span><div class="seg" id="ca-pat"><button data-value="seq" class="on">처음부터 끝까지 반복</button><button data-value="rand">무작위</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">free</span><span class="v" id="ca-o1">—</span></div>
+        <div class="stat"><span class="k">available(근사)</span><span class="v" id="ca-o2">—</span></div>
+        <div class="stat"><span class="k">캐시 적중률</span><span class="v" id="ca-o3">—</span></div>
+        <div class="stat"><span class="k">4 KiB 읽기 평균 시간</span><span class="v" id="ca-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 파일 크기를 1 GiB부터 늘려 보자. ‘반복’에서는 파일이 캐시에 들어가는 동안 적중률이 100%이다가, 캐시보다 커지는 순간 0%로 떨어진다. ‘무작위’에서는 캐시 ÷ 파일 크기를 따라 천천히 내려간다. ② 프로그램 메모리를 늘리면 <code>free</code>는 거의 그대로이고 캐시가 줄어든다. 프로그램이 메모리를 가져가도 <code>free</code>는 바닥 근처를 지키고, 줄어드는 것은 캐시다. 모형: 16 GiB 가운데 0.5 GiB는 커널이 비워 두고, 나머지에서 프로그램이 쓰고 남은 만큼을 캐시로 쓴다. 캐시는 64 MiB 단위의 LRU로 흉내 냈고, 파일을 열두 번 분량 읽어, 캐시를 데우는 앞의 여섯 번 분량을 뺀 적중률이다. 4 KiB 읽기는 캐시 적중 1 µs, 실패하면 NVMe SSD에서 80 µs라고 가정했다.</div>
+    </div>
+  </section>
+
+  <section id="overcommit">
+    <h2>약속한 메모리와 OOM 킬러</h2>
+    <p>지연 할당 덕분에 커널은 실제로 가진 것보다 많은 메모리를 <b>약속</b>할 수 있다. 프로세스들이 할당만 하고 다 쓰지는 않는다는 데 거는 것이다. 이것을 <span class="term">메모리 과다 할당</span><span class="en">(memory overcommit)</span>이라고 한다. 리눅스는 <code>vm.overcommit_memory</code>로 이 내기를 얼마나 할지 정한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>값</th><th>동작</th><th>장단점</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0(기본값)</td><td>추정에 따라 허용한다. 한 번의 요청이 명백히 지나치게 클 때(대략 RAM과 스왑을 합친 것보다 클 때)만 거절한다</td><td>대부분의 할당이 성공한다. 모두가 정말 쓰면 나중에 OOM 킬러가 나선다</td></tr>
+        <tr><td class="num">1</td><td>무엇이든 허용한다</td><td>희소한 큰 배열을 쓰는 과학 계산 등에 쓴다. 위험은 0보다 크다</td></tr>
+        <tr><td class="num">2</td><td>약속의 합(<code>Committed_AS</code>)이 커밋 한도(<code>CommitLimit</code>)를 넘는 할당은 거절한다. 한도는 스왑 + RAM × <code>vm.overcommit_ratio</code>% (기본 50)이다(큰 페이지로 예약한 메모리는 RAM에서 뺀다)</td><td>OOM 킬러를 거의 만나지 않는 대신 <code>malloc</code>이 NULL을 돌려줄 수 있어 프로그램이 그 경우를 처리해야 한다</td></tr>
+      </tbody>
+    </table></div>
+    <p>약속을 지킬 수 없는 순간이 오면, 즉 프로세스가 약속받은 메모리를 실제로 건드렸는데 줄 프레임이 없고 캐시도 스왑도 더 내줄 것이 없으면, 커널은 프로세스 하나를 골라 끝낸다. 이것이 <span class="term">OOM 킬러</span><span class="en">(out-of-memory killer)</span>다. 대체로 메모리를 가장 많이 쓰는 프로세스를 고르며, 각 프로세스의 점수는 <code>/proc/PID/oom_score</code>에서 볼 수 있다. <code>/proc/PID/oom_score_adj</code>에 −1000부터 1000까지의 값을 써서 점수를 조정하고, −1000이면 그 프로세스는 고르지 않는다.</p>
+
+    <div class="sim" id="sim-oom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>배치 작업 하나가 13 GiB를 달라고 하면</h3></div>
+      <div class="sim-view"><canvas id="cv-oom"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>DB</span><span><i style="background:var(--c2)"></i>웹 서버</span><span><i style="background:var(--c3)"></i>배치 작업</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>배치 작업의 malloc 크기 <output id="oom-m-out"></output></span><input type="range" id="oom-m" min="0" max="24" value="13"></label>
+        <label class="ctrl"><span>그중 실제로 쓰는 비율 <output id="oom-t-out"></output></span><input type="range" id="oom-t" min="0" max="100" step="5" value="100"></label>
+        <div class="ctrl"><span>vm.overcommit_memory</span><div class="seg" id="oom-mode"><button data-value="0" class="on">0</button><button data-value="1">1</button><button data-value="2">2</button></div></div>
+        <label class="check"><input type="checkbox" id="oom-prot"> 배치 작업의 oom_score_adj = −1000</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">malloc</span><span class="v" id="oom-o1">—</span></div>
+        <div class="stat"><span class="k">약속한 메모리 / 커밋 한도</span><span class="v" id="oom-o2">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="oom-o3" style="font-size:15px">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값(0, 13 GiB를 모두 씀)에서는 할당은 성공하지만 실제로 쓰다가 메모리가 바닥나고, 가장 큰 배치 작업이 OOM 킬러에 끝난다. 쓰는 비율을 50%로 낮추면 아무 일도 없다. ② 모드 2를 고르면 16 GiB 서버인데도 커밋 한도가 8 GiB라 2 GiB보다 큰 할당이 거절된다. 이 모드를 쓰려면 <code>vm.overcommit_ratio</code>나 스왑을 함께 조정해야 한다. ③ 배치 작업을 −1000으로 보호하면 OOM 킬러가 DB를 대신 끝낸다. 보호는 꼭 살려야 하는 프로세스에만 쓴다. 모형: RAM 16 GiB 가운데 프로세스가 쓸 수 있는 것은 15 GiB이고 스왑은 없다. DB는 약속 4 GiB 중 3 GiB, 웹 서버는 약속 2 GiB 중 1 GiB를 쓴다. 점수는 메모리가 바닥나는 순간의 RSS로 단순화했다(실제 커널은 스왑과 페이지 테이블도 더하고 oom_score_adj로 조정한다). 모드 0의 추정은 ‘한 번의 요청이 RAM + 스왑보다 크면 거절’로 단순화했다.</div>
+    </div>
+    <p>OOM 킬러는 마지막 안전장치이지 메모리 관리 방법이 아니다. 끝난 프로세스는 처리하던 요청을 잃는다. 서버가 메모리 때문에 갑자기 프로세스를 잃었다면 다음 순서로 확인한다.</p>
+    <ol class="steps-box">
+      <li><code>dmesg</code>나 <code>journalctl -k</code>에서 <code>out of memory</code>가 들어간 줄을 찾는다(<code>dmesg | grep -i 'out of memory'</code>). 어떤 프로세스가 얼마의 메모리를 쓰다가 끝났는지 적혀 있다.</li>
+      <li>그때 메모리를 가장 많이 쓰던 프로세스가 원인인지, 단지 가장 커서 뽑힌 희생자인지 가린다. 메모리가 계속 늘어나는 프로세스(누수)가 따로 있을 수 있다.</li>
+      <li>컨테이너라면 호스트 전체가 아니라 cgroup의 메모리 한도에 걸렸을 수 있다(<a href="virt.html">19장</a>). 이때는 줄이 <code>Memory cgroup out of memory</code>로 시작한다.</li>
+      <li>꼭 살아야 하는 프로세스(예: 데이터베이스)는 <code>oom_score_adj</code>를 낮추고, 메모리를 많이 쓰는 작업은 한도를 걸어 다른 프로세스를 끌어들이지 않게 한다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li><code>fork</code>는 프레임이 아니라 페이지 테이블을 복사하고, 쓰기 시 복사로 실제로 쓰는 페이지만 나중에 복사한다. 페이지 테이블도 메모리에 비례하므로 아주 큰 프로세스의 fork는 여전히 비싸다.</li>
+    <li>복사는 페이지 단위다. 쓰기가 흩어지면 쓴 바이트보다 훨씬 많은 메모리가 복사되고, 큰 페이지에서는 더 심하다.</li>
+    <li>익명 메모리는 처음 쓸 때 0으로 채운 프레임을 받는다. 그래서 VSZ와 RSS가 다르고, 할당한 크기가 곧 사용량은 아니다.</li>
+    <li><code>mmap</code>은 파일·익명 × 사적·공유의 네 조합이 있다. 사적 매핑에 쓰면 쓰기 시 복사로 복사본이 생기고, 공유 매핑에 쓰면 다른 프로세스와 파일에 보인다.</li>
+    <li><code>read</code>는 시스템 콜과 복사, <code>mmap</code>은 폴트와 매핑 비용을 낸다. 어느 쪽이 빠른지는 상황에 따라 다르므로 측정해서 고른다.</li>
+    <li>RSS는 공유 페이지를 통째로 세므로 더하면 실제보다 커진다. 공유를 나눠 세는 PSS의 합이 실제 사용량에 가깝다.</li>
+    <li>리눅스는 남는 메모리를 페이지 캐시로 쓰므로 <code>free</code>가 작은 것은 정상이다. 여유는 <code>available</code>로 판단한다.</li>
+    <li>과다 할당 때문에 할당은 성공하고 쓰는 도중에 메모리가 바닥날 수 있다. 그때 OOM 킬러가 프로세스를 끝내며, <code>oom_score_adj</code>로 희생자 선택을 조정한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>메모리 8 GiB를 쓰는 프로세스가 <code>fork</code>한 직후 곧바로 <code>exec</code>한다. 이 과정에서 시간이 가장 많이 드는 일은?</p><div class="opts">
+      <button class="opt">8 GiB의 프레임을 모두 복사하는 일</button><button class="opt" data-correct>8 GiB를 가리키는 페이지 테이블(약 16 MiB)을 복사하는 일</button><button class="opt">자식이 쓰는 페이지를 쓰기 시 복사하는 일</button><button class="opt">부모의 페이지를 디스크로 내보내는 일</button>
+    </div><div class="quiz-exp">쓰기 시 복사 덕분에 fork는 프레임을 복사하지 않는다. 대신 페이지 2,097,152개를 가리키는 항목(8바이트씩, 약 16 MiB)을 복사하고 읽기 전용으로 바꾼다. 곧바로 exec하면 자식은 거의 아무 페이지에도 쓰지 않으므로 쓰기 시 복사는 거의 없다. 이런 경우에는 posix_spawn이 낫다.</div></div>
+    <div class="quiz-q"><p>프로그램이 <code>malloc</code>으로 2 GiB를 받은 뒤 그 메모리를 <b>읽기만</b> 했다. 리눅스에서 이 프로그램의 RSS는 어떻게 될까?</p><div class="opts">
+      <button class="opt">2 GiB 늘어난다. 할당한 만큼 RSS가 는다</button><button class="opt">2 GiB 늘었다가 읽기가 끝나면 줄어든다</button><button class="opt">malloc이 실패한다</button><button class="opt" data-correct>거의 늘지 않는다. 읽기는 0으로 채운 공유 페이지 하나를 본다</button>
+    </div><div class="quiz-exp">익명 메모리를 쓰기 전에 읽으면 커널은 0으로 채운 공유 페이지를 읽기 전용으로 매핑한다. 프로세스마다 새 프레임을 주는 것은 처음 쓸 때다. 그래서 할당한 크기와 RSS는 크게 다를 수 있다. 모드 0의 과다 할당에서는 2 GiB 요청은 보통 성공한다.</div></div>
+    <div class="quiz-q"><p>두 프로세스가 같은 파일을 <code>MAP_PRIVATE</code>로 매핑했다. 프로세스 A가 한 페이지에 쓰면?</p><div class="opts">
+      <button class="opt" data-correct>A에게만 그 페이지의 복사본이 생기고, B와 파일은 바뀌지 않는다</button><button class="opt">B에게도 바뀐 내용이 보이고 파일도 바뀐다</button><button class="opt">파일만 바뀌고 B는 다시 매핑해야 본다</button><button class="opt">사적 매핑에는 쓸 수 없으므로 세그멘테이션 오류가 난다</button>
+    </div><div class="quiz-exp">사적 매핑은 쓰기 시 복사다. 쓰는 순간 폴트가 나고 A만의 복사본이 생긴다. B는 여전히 페이지 캐시의 원본을 보고, 파일도 그대로다. 쓴 내용을 다른 프로세스와 파일에 반영하려면 MAP_SHARED를 쓴다. PROT_WRITE 없이 매핑했다면 쓰기가 오류가 되지만, 그것은 MAP_PRIVATE 때문이 아니다.</div></div>
+    <div class="quiz-q"><p>같은 프로세스 10개가 각각 RSS 200 MiB이고, 그중 150 MiB는 10개가 함께 쓰는 메모리다. 프로세스를 하나 더 띄우면 메모리는 대략 얼마나 더 필요할까?</p><div class="opts">
+      <button class="opt">200 MiB</button><button class="opt">65 MiB</button><button class="opt" data-correct>50 MiB</button><button class="opt">20 MiB</button>
+    </div><div class="quiz-exp">새 프로세스도 공유 150 MiB는 이미 있는 것을 함께 쓰므로, 더 필요한 것은 자기만 쓰는 200 − 150 = 50 MiB다. 65 MiB는 지금 프로세스 하나의 PSS(50 + 150 ÷ 10)이고, 200 MiB는 공유를 통째로 센 RSS다.</div></div>
+    <div class="quiz-q"><p>모니터링에서 16 GiB 서버의 <code>free</code>가 몇 주째 0.3~0.8 GiB, <code>available</code>이 9~11 GiB로 안정적이다. 스왑 입출력도 없다. 알맞은 판단은?</p><div class="opts">
+      <button class="opt">메모리 부족이다. 메모리를 늘려야 한다</button><button class="opt" data-correct>정상이다. 남는 메모리를 페이지 캐시로 쓰고 있다</button><button class="opt">drop_caches로 주기적으로 캐시를 비워야 한다</button><button class="opt">메모리 누수가 있다</button>
+    </div><div class="quiz-exp">리눅스는 쉬는 메모리를 페이지 캐시로 쓰므로 free가 작은 것은 정상이다. available이 크고 안정적이며 스왑을 오가지 않으면 여유가 있다. 캐시를 비우면 다시 디스크에서 읽느라 느려진다. 누수라면 available이 시간에 따라 꾸준히 줄어든다.</div></div>
+    <div class="quiz-q"><p><code>vm.overcommit_memory = 2</code>, <code>vm.overcommit_ratio = 50</code>, RAM 32 GiB, 스왑 4 GiB인 서버의 커밋 한도는?</p><div class="opts">
+      <button class="opt">36 GiB</button><button class="opt">16 GiB</button><button class="opt">34 GiB</button><button class="opt" data-correct>20 GiB</button>
+    </div><div class="quiz-exp">커밋 한도 = 스왑 + RAM × 50% = 4 + 16 = 20 GiB다. 약속한 메모리의 합이 이 값을 넘는 할당은 실패한다. 스왑이 작으면 RAM의 절반 남짓밖에 약속할 수 없으므로, 이 모드를 쓸 때는 비율을 함께 조정하는 경우가 많다.</div></div>
+    <div class="quiz-q"><p>데이터베이스가 OOM 킬러에 끝났다. 로그를 보니 실제로 메모리를 계속 늘린 것은 옆의 분석 작업이었고, 그 작업은 <code>oom_score_adj</code>가 −1000이었다. 무엇이 문제였을까?</p><div class="opts">
+      <button class="opt">데이터베이스의 메모리 누수</button><button class="opt">페이지 캐시가 너무 컸다</button><button class="opt" data-correct>메모리를 늘린 작업을 보호해 OOM 킬러가 다른 희생자를 골랐다</button><button class="opt">vm.overcommit_memory가 2였다</button>
+    </div><div class="quiz-exp">−1000이면 그 프로세스는 OOM 킬러의 후보에서 빠진다. 메모리가 바닥났을 때 남은 후보 중 가장 큰 데이터베이스가 끝났다. 보호는 꼭 살려야 하는 프로세스에만 쓰고, 메모리를 많이 쓰는 작업에는 오히려 한도를 걸어야 한다. 페이지 캐시는 OOM 전에 먼저 비워지고, 모드 2였다면 할당 단계에서 거절되었을 것이다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const GI = 2 ** 30, MI = 2 ** 20;
+
+  // 영역 hot × pages 안에서 고르게 writes번 쓸 때 복사되는 페이지 수의 기댓값
+  function cowCopied(pages, writes, hot) {
+    const H = Math.max(1, Math.round(pages * hot));
+    return H * (1 - Math.pow(1 - 1 / H, writes));
+  }
+  // 파일 F바이트를 read(버퍼 buf)로 읽는 시간(초)과 그 구성
+  function readCost(F, buf, cached) {
+    const sys = Math.ceil(F / buf) * 0.2e-6, copy = F * 0.1e-9, disk = cached ? 0 : F * 0.5e-9;
+    return { sys, copy, fault: 0, disk, total: sys + copy + disk };
+  }
+  // 파일 F바이트를 mmap으로 읽는 시간(초). 폴트 한 번에 이웃 페이지까지 around개를 매핑한다
+  function mmapCost(F, around, cached) {
+    const faults = Math.ceil(F / 4096 / around), fault = faults * (0.5e-6 + (around - 1) * 0.05e-6), disk = cached ? 0 : F * 0.5e-9;
+    return { sys: 0, copy: 0, fault, disk, total: fault + disk };
+  }
+  // RSS와 PSS: n개 프로세스가 shared를 함께 쓰고 priv씩 따로 쓴다
+  function rssPss(n, shared, priv) {
+    return { rssSum: n * (shared + priv), pssSum: shared + n * priv, pss: priv + shared / n };
+  }
+  // 캐시 Cc칸(LRU), 파일 Fc칸을 12번 분량 읽고 앞의 6번 분량(캐시를 데우는 구간)을 뺀 적중률
+  function cacheHit(Fc, Cc, pattern, seed) {
+    const r = OS.rng(seed), mem = new Map(), n = Fc * 12;
+    let hit = 0, cnt = 0;
+    for (let t = 0; t < n; t++) {
+      const p = pattern === "seq" ? t % Fc : r.int(Fc), h = mem.has(p);
+      if (h) mem.delete(p); else if (mem.size >= Cc) mem.delete(mem.keys().next().value);
+      if (Cc > 0) mem.set(p, 1);
+      if (t >= Fc * 6) { cnt++; if (h) hit++; }
+    }
+    return cnt ? hit / cnt : 0;
+  }
+  // 과다 할당과 OOM 킬러의 단순 모형(GiB). 반환 {ok, committed, limit, rss, killed[], panic}
+  function oomModel(M, touch, mode, protect) {
+    const RAM = 16, USABLE = 15, others = [{ name: "DB", rss: 3, commit: 4 }, { name: "웹 서버", rss: 1, commit: 2 }];
+    const base = others.reduce((s, p) => s + p.commit, 0), limit = RAM * 0.5, rest = others.reduce((s, p) => s + p.rss, 0);
+    const ok = mode === 2 ? base + M <= limit : mode === 0 ? M <= RAM : true;
+    const out = { ok, committed: ok ? base + M : base, limit, rss: ok ? M * touch : 0, killed: [], panic: false };
+    if (!ok || rest + out.rss <= USABLE) return out;
+    const cand = others.map((p) => ({ name: p.name, rss: p.rss })).concat(protect ? [] : [{ name: "배치 작업", rss: USABLE - rest, batch: true }]).sort((a, b) => b.rss - a.rss);
+    let need = rest + out.rss - USABLE;
+    for (const p of cand) {
+      if (need <= 0) break;
+      out.killed.push(p.name);
+      need = p.batch ? 0 : need - p.rss;
+    }
+    out.panic = need > 0;
+    return out;
+  }
+
+  /* 쓰기 시 복사 */
+  {
+    const HOT = [0.01, 0.05, 0.1, 0.25, 0.5, 1];
+    let view = null;
+    const draw = () => view && view.redraw();
+    const mv = ST.range("cow-m", (v) => v + " GiB", draw), kv = ST.range("cow-k", (v) => "× " + (v / 10).toFixed(1), draw), hv = ST.range("cow-h", (i) => ST.pct(HOT[i], 0), draw), pg = ST.seg("cow-pg", draw);
+    view = ST.canvas("#cv-cow", (ctx, w, h) => {
+      const P = ST.palette(), M = mv() * GI, psz = +pg() * 1024, pages = M / psz, hot = HOT[hv()], k = (kv() / 10) * (M / 4096);
+      const xs = OS.linspace(0, 3, 121), mib = (b) => b / MI, top = mib(M) * 1.05;
+      const ch = ST.chart(ctx, null, { x: [0, 3], y: [0, top], xLabel: "부모가 쓴 횟수(4 KiB 페이지 수의 배수)", yLabel: "MiB", yFmt: (v) => ST.num(v), xFmt: (v) => "×" + v,
+        series: [{ data: xs.map((x) => [x, mib(cowCopied(pages, x * (M / 4096), hot) * psz)]), color: P.c1, width: 2.6 }, { data: xs.map((x) => [x, mib(x * (M / 4096) * 100)]), color: P.c2, width: 2, dash: [6, 4] }],
+        hlines: [{ y: mib(M), color: P.dim, label: "전부 복사" }] });
+      const cp = cowCopied(pages, k, hot) * psz;
+      ctx.fillStyle = P.c1; ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ch.X(kv() / 10), ch.Y(mib(cp)), 6, 0, 7); ctx.fill(); ctx.stroke();
+      const fmt = (b) => (b >= GI ? ST.fmt(b / GI, 3) + "<small> GiB</small>" : ST.num(b / MI, 1) + "<small> MiB</small>");
+      ST.stat("cow-o1", fmt(pages * 8)); ST.stat("cow-o2", fmt(cp) + "<small> (" + ST.pct(cp / M, 1) + ")</small>"); ST.stat("cow-o3", fmt(k * 100));
+    }, { aspect: 0.48, minHeight: 300, maxHeight: 380 });
+  }
+
+  /* read와 mmap */
+  {
+    const FS = [64 * MI, 256 * MI, 512 * MI, GI / 2 * 1.5, GI, 2 * GI, 4 * GI], BS = OS.range(9, (i) => 4096 * 2 ** i);
+    let view = null;
+    const draw = () => view && view.redraw();
+    const fv = ST.range("rm-f", (i) => OS.bytes(FS[i]), draw), bv = ST.range("rm-b", (i) => OS.bytes(BS[i]), draw), fa = ST.seg("rm-fa", draw), cc = ST.seg("rm-c", draw);
+    view = ST.canvas("#cv-rm", (ctx, w, h) => {
+      const P = ST.palette(), F = FS[fv()], cached = cc() === "1", rd = readCost(F, BS[bv()], cached), mm = mmapCost(F, +fa(), cached), small = w < 480;
+      const max = Math.max(rd.total, mm.total) * 1.08, x0 = small ? 64 : 90, bw = w - x0 - 20, X = (s) => x0 + (s / max) * bw;
+      const rows = [["read", rd], ["mmap", mm]], parts = [["sys", P.c1], ["copy", P.c2], ["fault", P.c3], ["disk", P.c5]];
+      rows.forEach(([name, c], i) => {
+        const y = 34 + i * ((h - 90) / 2 + 10), bh = Math.min(54, (h - 110) / 2);
+        ST.text(ctx, name, 12, y + bh / 2, { bold: true, mono: true });
+        let acc = 0;
+        parts.forEach(([key, col]) => { const v = c[key]; if (v <= 0) return; ctx.fillStyle = col; ctx.globalAlpha = 0.85; ctx.fillRect(X(acc), y, Math.max(1, X(acc + v) - X(acc)), bh); ctx.globalAlpha = 1; acc += v; });
+        ST.text(ctx, OS.dur(c.total), Math.min(X(acc) + 6, w - 70), y + bh + 14, { size: 12.5, bold: true });
+      });
+      ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, h - 40); ctx.lineTo(x0 + bw, h - 40); ctx.stroke();
+      ST.text(ctx, "0", x0, h - 28, { align: "center", size: 11, color: P.dim }); ST.text(ctx, OS.dur(max), x0 + bw, h - 28, { align: "right", size: 11, color: P.dim });
+      ST.text(ctx, "시간(가정한 비용으로 계산)", x0 + bw / 2, h - 12, { align: "center", size: 12, color: P.dim });
+      ST.stat("rm-o1", OS.dur(rd.total)); ST.stat("rm-o2", OS.dur(mm.total)); ST.stat("rm-o3", ST.fmt(rd.total / mm.total, 3) + "<small>배</small>");
+    }, { aspect: 0.4, minHeight: 260, maxHeight: 320 });
+  }
+
+  /* RSS와 PSS */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const nv = ST.range("sh-n", (v) => v + "개", draw), sv = ST.range("sh-s", (v) => v + " MiB", draw), pv = ST.range("sh-p", (v) => v + " MiB", draw);
+    view = ST.canvas("#cv-sh", (ctx, w, h) => {
+      const P = ST.palette(), n = nv(), S = sv(), Pr = pv(), o = rssPss(n, S, Pr), small = w < 480, x0 = small ? 70 : 120, bw = w - x0 - 24, max = o.rssSum * 1.04, X = (v) => x0 + (v / max) * bw;
+      const bars = [["RSS의 합", [[Pr * n, P.c1], [S * n, P.c2]]], ["실제 사용량", [[Pr * n, P.c1], [S, P.c2]]]];
+      bars.forEach(([name, segs], i) => {
+        const y = 40 + i * 84, bh = 46; let acc = 0;
+        ST.text(ctx, name, 12, y + bh / 2, { bold: true, size: small ? 12 : 13 });
+        segs.forEach(([v, col]) => { ctx.fillStyle = col; ctx.globalAlpha = 0.8; ctx.fillRect(X(acc), y, Math.max(1, X(acc + v) - X(acc) - 1), bh); ctx.globalAlpha = 1; acc += v; });
+        ST.text(ctx, ST.num(acc) + " MiB", Math.min(X(acc) + 6, w - 80), y + bh + 14, { size: 12.5, bold: true });
+      });
+      // 공유 부분을 몇 번 세었는지 칸으로 보여 준다
+      const cells = Math.min(n, 32), cw = (bw - 4) / cells;
+      for (let i = 0; i < cells; i++) { ctx.strokeStyle = P.bg; ctx.lineWidth = 1; const xa = X(Pr * n + (S * n * i) / n); ctx.beginPath(); ctx.moveTo(xa, 40); ctx.lineTo(xa, 86); ctx.stroke(); }
+      ST.text(ctx, `공유 ${S} MiB를 ${n}번 셈`, X(Pr * n), 28, { size: 12, color: P.dim });
+      ST.text(ctx, "가로축: MiB(0부터)", w - 12, h - 10, { align: "right", size: 11, color: P.dim });
+      ST.stat("sh-o1", ST.num(o.rssSum) + "<small> MiB</small>"); ST.stat("sh-o2", ST.num(o.pssSum) + "<small> MiB</small>"); ST.stat("sh-o3", ST.num(o.pss, 1) + "<small> MiB</small>"); ST.stat("sh-o4", ST.fmt(o.rssSum / o.pssSum, 3) + "<small>배</small>");
+    }, { aspect: 0.32, minHeight: 230, maxHeight: 260 });
+  }
+
+  /* 페이지 캐시 */
+  {
+    const CH = 16, RAM = 16, KEEP = 0.5;
+    let view = null;
+    const draw = () => view && view.redraw();
+    const av = ST.range("ca-a", (v) => v + " GiB", draw), fv = ST.range("ca-f", (v) => v + " GiB", draw), pat = ST.seg("ca-pat", draw);
+    view = ST.canvas("#cv-ca", (ctx, w, h) => {
+      const P = ST.palette(), A = av(), F = fv(), C = Math.max(0, RAM - A - KEEP), cache = Math.min(F, C), free = RAM - A - cache, Cc = Math.floor(C * CH), small = w < 480;
+      const x0 = 58, bw = w - x0 - 18, X = (g) => x0 + (g / RAM) * bw;
+      ctx.fillStyle = P.c1; ctx.globalAlpha = 0.85; ctx.fillRect(X(0), 18, X(A) - X(0) - 1, 30);
+      ctx.fillStyle = P.c2; ctx.globalAlpha = 0.6; ctx.fillRect(X(A), 18, Math.max(0, X(A + cache) - X(A) - 1), 30); ctx.globalAlpha = 1;
+      ST.text(ctx, "16 GiB", 12, 33, { size: 12, color: P.dim });
+      ST.text(ctx, `free ${ST.fmt(free, 3)} GiB`, X(RAM), 60, { align: "right", size: 12, color: P.dim });
+      const ys = OS.range(24, (i) => i + 1), line = (p) => ys.map((f) => [f, cacheHit(f * CH, Cc, p, 1)]);
+      const ch = ST.chart(ctx, { x: x0, y: 80, w: bw, h: h - 80 - 46 }, { x: [0.5, 24.5], y: [0, 1.05], yTicks: [0, 0.5, 1], yFmt: (v) => ST.pct(v, 0), xTicks: small ? [1, 8, 16, 24] : [1, 4, 8, 12, 16, 20, 24], xLabel: "되풀이해 읽는 파일 크기(GiB)", yLabel: "적중률",
+        series: [{ data: line("rand"), color: P.c3, width: 2.2 }, { data: line("seq"), color: P.c4, width: 2.6 }], vlines: [{ x: C, color: P.dim, label: small ? "" : "캐시 크기" }] });
+      const hit = cacheHit(F * CH, Cc, pat(), 1);
+      ctx.fillStyle = pat() === "seq" ? P.c4 : P.c3; ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ch.X(F), ch.Y(hit), 6, 0, 7); ctx.fill(); ctx.stroke();
+      ST.stat("ca-o1", ST.fmt(free, 3) + "<small> GiB</small>"); ST.stat("ca-o2", ST.fmt(free + cache, 3) + "<small> GiB</small>"); ST.stat("ca-o3", ST.pct(hit, 1)); ST.stat("ca-o4", ST.fmt(hit * 1 + (1 - hit) * 80, 3) + "<small> µs</small>");
+    }, { aspect: 0.5, minHeight: 320, maxHeight: 400 });
+  }
+
+  /* 과다 할당과 OOM 킬러 */
+  {
+    let view = null;
+    const draw = () => view && view.redraw();
+    const mv = ST.range("oom-m", (v) => v + " GiB", draw), tv = ST.range("oom-t", (v) => v + "%", draw), mode = ST.seg("oom-mode", draw), prot = $("oom-prot");
+    prot.addEventListener("change", draw);
+    view = ST.canvas("#cv-oom", (ctx, w, h) => {
+      const P = ST.palette(), M = mv(), t = tv() / 100, o = oomModel(M, t, +mode(), prot.checked), x0 = 58, bw = w - x0 - 18, X = (g) => x0 + (g / 24) * bw;
+      const procs = [["DB", 3, P.c1], ["웹 서버", 1, P.c2], ["배치 작업", o.rss, P.c3]];
+      let acc = 0; const y = 40, bh = 40;
+      procs.forEach(([name, v, col]) => {
+        if (v <= 0) return; const dead = o.killed.includes(name);
+        ctx.fillStyle = col; ctx.globalAlpha = dead ? 0.25 : 0.85; ctx.fillRect(X(acc), y, Math.max(1, X(acc + v) - X(acc) - 1), bh); ctx.globalAlpha = 1;
+        if (X(acc + v) - X(acc) > 54) ST.text(ctx, (dead ? "✗ " : "") + name, X(acc) + 6, y + bh / 2, { size: 12, bold: true, color: P.text });
+        acc += v;
+      });
+      const line = (g, label, col, yy) => { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(X(g), y - 12); ctx.lineTo(X(g), y + bh + 12); ctx.stroke(); ctx.setLineDash([]); ST.text(ctx, label, X(g), yy, { align: g > 20 ? "right" : "center", size: 11.5, color: col, bold: true }); };
+      line(15, "프로세스가 쓸 수 있는 15 GiB", P.bad, y + bh + 26);
+      ST.text(ctx, "실제로 쓰는 메모리(RSS)", x0, 22, { size: 12.5, bold: true });
+      const y2 = 150, cb = 30;
+      ST.text(ctx, "약속한 메모리(Committed_AS)", x0, y2 - 18, { size: 12.5, bold: true });
+      ctx.fillStyle = P.dim; ctx.globalAlpha = 0.35; ctx.fillRect(X(0), y2, X(6) - X(0) - 1, cb); ctx.globalAlpha = 1;
+      if (o.ok && M > 0) { ctx.fillStyle = P.c3; ctx.globalAlpha = 0.5; ctx.fillRect(X(6), y2, Math.max(1, X(Math.min(24, 6 + M)) - X(6)), cb); ctx.globalAlpha = 1; }
+      if (!o.ok) { ctx.strokeStyle = P.bad; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.strokeRect(X(6), y2, Math.max(1, X(Math.min(24, 6 + M)) - X(6)), cb); ctx.setLineDash([]); ST.text(ctx, "거절", X(Math.min(24, 6 + M / 2)), y2 + cb / 2, { align: "center", size: 12, bold: true, color: P.bad }); }
+      if (+mode() === 2) line(o.limit, "커밋 한도 " + o.limit + " GiB", P.warn, y2 + cb + 26);
+      ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, h - 30); ctx.lineTo(x0 + bw, h - 30); ctx.stroke();
+      [0, 8, 16, 24].forEach((g) => ST.text(ctx, g + " GiB", X(g), h - 16, { align: g ? (g === 24 ? "right" : "center") : "left", size: 11, color: P.dim }));
+      ST.stat("oom-o1", o.ok ? "성공" : "실패(NULL)");
+      ST.stat("oom-o2", +mode() === 2 ? o.committed + " / " + o.limit + "<small> GiB</small>" : o.committed + "<small> GiB / 한도 없음</small>");
+      ST.stat("oom-o3", !o.ok ? "할당 단계에서 거절: 프로그램이 처리해야 한다" : o.panic ? "죽일 프로세스가 없음: 커널 패닉" : o.killed.length ? "OOM 킬러가 " + o.killed.join(", ") + " 종료" : "문제없음");
+    }, { aspect: 0.4, minHeight: 260, maxHeight: 300 });
+  }
+})();
+</script>
+</body>
+</html>

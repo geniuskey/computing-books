@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>스레드 · OSBook</title>
+<meta name="description" content="주소 공간을 함께 쓰는 실행 흐름인 스레드. 공유하는 것과 따로 가진 것, 커널·사용자 스레드 모델, 암달의 법칙, 스레드 풀의 크기, 이벤트 루프를 시뮬레이터로 계산하며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<style>
+  .sh-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+  .sh-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+  .sh-box > b { display: block; font-size: 13.5px; margin-bottom: 6px; }
+  .sh-row { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 13px; padding: 3px 8px; border-radius: 6px; border: 1px solid transparent; }
+  .sh-row small { color: var(--text-faint); font-family: var(--font); }
+  .sh-row.hot { border-color: var(--accent); background: var(--accent-soft); }
+  .sh-note { margin-top: 10px; font-size: 14px; color: var(--text-dim); min-height: 2.6em; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="thread">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 04</div>
+    <h1>스레드</h1>
+    <p class="lead">모아앨범 서버는 사진이 올라올 때마다 썸네일을 만든다. 한 장에 CPU 시간이 40 ms 걸리므로 실행 흐름이 하나뿐인 프로세스는 1초에 25장밖에 만들지 못한다. 서버에는 코어가 8개 있는데 일곱은 놀고 있다. 프로세스를 여덟 개 띄울 수도 있지만, 그러면 사진 목록과 캐시를 프로세스마다 따로 들고 서로 주고받아야 한다. 같은 메모리를 보면서 동시에 달리는 실행 흐름 여러 개를 한 프로세스 안에 두는 방법이 스레드다. 스레드를 늘리면 정말 그만큼 빨라질까? 이 장에서는 스레드가 무엇을 나눠 쓰고 무엇을 따로 갖는지, 그리고 몇 개가 알맞은지를 계산해 본다.</p>
+    <ul class="objectives">
+      <li>같은 프로세스의 스레드가 공유하는 것과 따로 가진 것을 구분한다.</li>
+      <li>스레드가 프로세스보다 만들고 바꾸기 싼 이유와 그 대가(격리가 없다는 것)를 설명한다.</li>
+      <li>1:1·N:1·M:N 스레드 모델의 차이를 알고, 고루틴이나 가상 스레드가 어디에 속하는지 안다.</li>
+      <li>암달의 법칙으로 코어를 늘렸을 때의 속도 향상과 그 한계를 계산한다.</li>
+      <li>CPU 시간과 대기 시간으로 스레드 풀의 크기를 정하고, 너무 작은 풀이 만드는 병목을 알아본다.</li>
+      <li>이벤트 루프가 많은 연결을 처리하는 방식과, 루프를 막는 작업이 왜 위험한지 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="why">
+    <h2>실행 흐름을 하나 더</h2>
+    <p><a href="process.html">3장</a>의 프로세스는 주소 공간 하나에 실행 흐름이 하나였다. PC와 SP와 레지스터 한 벌, 스택 하나가 그 실행 흐름이다. <span class="term">스레드</span><span class="en">(thread)</span>는 이 실행 흐름만 따로 떼어 낸 것이다. 한 프로세스 안에 스레드가 여럿이면 주소 공간과 열린 파일은 하나를 함께 쓰고, 레지스터와 스택만 스레드마다 따로 가진다. 운영체제는 스레드를 스케줄링의 단위로 다루므로, 코어가 여덟 개면 한 프로세스의 스레드 여덟 개가 정말로 동시에 달릴 수 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:620px" role="img" aria-label="스레드가 하나인 프로세스와 셋인 프로세스의 비교: 코드, 데이터, 힙, 파일은 공유하고 레지스터와 스택은 스레드마다 따로 있다">
+        <rect x="20" y="20" width="250" height="262" rx="10" class="f-surface s-line"/>
+        <rect x="300" y="20" width="480" height="262" rx="10" class="f-surface s-line"/>
+        <g class="t" style="font-weight:700"><text x="36" y="46">스레드가 하나인 프로세스</text><text x="316" y="46">스레드가 셋인 프로세스</text></g>
+        <g class="f-acc-soft"><rect x="36" y="60" width="218" height="74" rx="6"/><rect x="316" y="60" width="448" height="74" rx="6"/></g>
+        <g class="t" text-anchor="middle"><text x="145" y="88">코드 · 데이터 · 힙</text><text x="145" y="110">열린 파일 · PID</text><text x="540" y="88">코드 · 데이터 · 힙</text><text x="540" y="110">열린 파일 · PID — 모든 스레드가 함께 쓴다</text></g>
+        <g class="f-elev s-line"><rect x="36" y="148" width="218" height="40" rx="6"/><rect x="36" y="196" width="218" height="70" rx="6"/></g>
+        <g class="t" text-anchor="middle"><text x="145" y="173">레지스터 (PC, SP …)</text><text x="145" y="236">스택</text></g>
+        <g><rect x="316" y="148" width="140" height="40" rx="6" style="fill:var(--c1);fill-opacity:.14;stroke:var(--c1)"/><rect x="470" y="148" width="140" height="40" rx="6" style="fill:var(--c2);fill-opacity:.14;stroke:var(--c2)"/><rect x="624" y="148" width="140" height="40" rx="6" style="fill:var(--c3);fill-opacity:.14;stroke:var(--c3)"/>
+          <rect x="316" y="196" width="140" height="70" rx="6" style="fill:var(--c1);fill-opacity:.14;stroke:var(--c1)"/><rect x="470" y="196" width="140" height="70" rx="6" style="fill:var(--c2);fill-opacity:.14;stroke:var(--c2)"/><rect x="624" y="196" width="140" height="70" rx="6" style="fill:var(--c3);fill-opacity:.14;stroke:var(--c3)"/></g>
+        <g class="t" text-anchor="middle"><text x="386" y="173">스레드 1 레지스터</text><text x="540" y="173">스레드 2 레지스터</text><text x="694" y="173">스레드 3 레지스터</text><text x="386" y="236">스레드 1 스택</text><text x="540" y="236">스레드 2 스택</text><text x="694" y="236">스레드 3 스택</text></g>
+      </svg></div>
+      <figcaption><b>그림 4-1.</b> 스레드는 주소 공간 안의 실행 흐름이다. 위쪽(코드·데이터·힙·열린 파일)은 하나뿐이라 모든 스레드가 함께 보고, 아래쪽(레지스터·스택)은 스레드마다 하나씩 있다. 스택도 같은 주소 공간 안에 있으므로, 주소만 알면 다른 스레드의 스택도 읽고 쓸 수 있다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>스레드끼리 함께 쓰는 것</th><th>스레드마다 따로 가진 것</th></tr></thead>
+      <tbody>
+        <tr><td>코드, 전역·정적 변수, 힙</td><td>레지스터(PC, SP 포함)와 스택</td></tr>
+        <tr><td>열린 파일 디스크립터, 현재 디렉터리</td><td>스레드 지역 저장소(TLS). C의 <code>errno</code>도 스레드마다 따로다</td></tr>
+        <tr><td>시그널을 처리하는 방법(처리기)</td><td>시그널 마스크(어떤 시그널을 잠시 막을지)</td></tr>
+        <tr><td>프로세스 ID(<code>getpid()</code>가 모두 같다)</td><td>스레드 ID(리눅스의 <code>gettid()</code>)</td></tr>
+      </tbody>
+    </table></div>
+    <p>POSIX 스레드(pthreads)로 썸네일 작업자를 여덟 개 띄우면 이렇게 된다. <code>pthread_create</code>는 새 프로세스를 만들지 않고, 지금 주소 공간 안에 실행 흐름을 하나 더한다. <code>pthread_join</code>은 프로세스의 <code>waitpid</code>처럼 스레드가 끝나기를 기다린다.</p>
+    <pre class="codebox"><span class="k">#include</span> &lt;pthread.h&gt;
+
+<span class="k">static void</span> *make_thumbs(<span class="k">void</span> *arg) {       <span class="c">// 스레드가 실행할 함수</span>
+    <span class="k">int</span> id = *(<span class="k">int</span> *)arg;
+    <span class="c">/* … 사진 목록에서 id번째 몫을 처리한다 … */</span>
+    <span class="k">return</span> NULL;
+}
+
+<span class="k">int</span> main(<span class="k">void</span>) {
+    pthread_t th[<span class="n">8</span>];
+    <span class="k">int</span> ids[<span class="n">8</span>];
+    <span class="k">for</span> (<span class="k">int</span> i = <span class="n">0</span>; i &lt; <span class="n">8</span>; i++) {
+        ids[i] = i;
+        pthread_create(&amp;th[i], NULL, make_thumbs, &amp;ids[i]);   <span class="c">// 같은 주소 공간에 실행 흐름을 더한다</span>
+    }
+    <span class="k">for</span> (<span class="k">int</span> i = <span class="n">0</span>; i &lt; <span class="n">8</span>; i++) pthread_join(th[i], NULL);  <span class="c">// 모두 끝날 때까지 기다린다</span>
+    <span class="k">return</span> <span class="n">0</span>;
+}                                              <span class="c">// 컴파일: cc -pthread thumbs.c</span></pre>
+    <p>각 스레드에 <code>&amp;ids[i]</code>를 넘길 수 있는 것은 스레드들이 주소 공간을 함께 쓰기 때문이다. 같은 일을 fork로 하면 어떻게 달라질까? 아래 시뮬레이터에서 같은 코드를 프로세스와 스레드로 각각 실행해 보자. worker는 전역 변수 <code>g</code>, 힙의 <code>*h</code>, 그리고 포인터로 받은 main의 지역 변수 <code>s</code>를 바꾼다.</p>
+
+    <div class="sim" id="sim-share">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>fork로 만든 worker와 스레드로 만든 worker</h3></div>
+      <div class="sim-view pad">
+        <pre class="codebox" style="margin:0 0 10px">int g = 0;                                 <span class="c">// 전역</span>
+int *h = malloc(sizeof *h); *h = 0;        <span class="c">// 힙</span>
+int s = 0;                                 <span class="c">// main의 지역 변수(main의 스택)</span>
+<span class="c">// worker(&amp;s)를 fork 또는 pthread_create로 실행한 뒤 기다린다</span>
+<span class="k">void</span> worker(<span class="k">int</span> *arg) { <span class="k">int</span> t = <span class="n">1000</span>; g += <span class="n">1</span>; *h += <span class="n">10</span>; *arg += <span class="n">100</span>; }</pre>
+        <div class="sh-grid" id="sh-view"></div>
+        <div class="sh-note" id="sh-note"></div>
+      </div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>worker를 만드는 방법</span><div class="seg" id="sh-mode"><button data-value="fork">fork (프로세스)</button><button data-value="thread" class="on">pthread_create (스레드)</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="sh-step">한 단계</button><button class="btn" id="sh-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">main이 본 g</span><span class="v" id="sh-o1">—</span></div>
+        <div class="stat"><span class="k">main이 본 *h</span><span class="v" id="sh-o2">—</span></div>
+        <div class="stat"><span class="k">main이 본 s</span><span class="v" id="sh-o3">—</span></div>
+        <div class="stat"><span class="k">주소 공간의 수</span><span class="v" id="sh-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 두 방법으로 끝까지 실행해 마지막 단계의 ‘main이 본 값’을 비교하자. 스레드면 1, 10, 100이고 fork면 0, 0, 0이다. fork한 자식도 <code>h</code>와 <code>&amp;s</code>에 같은 주소 값을 갖고 있지만, 그 주소는 자식의 주소 공간 안을 가리킨다. 스레드 worker의 지역 변수 <code>t</code>는 worker의 스택에 있다. worker가 끝나면 사라지므로 그 주소를 밖으로 넘기면 안 된다. 두 실행 흐름이 같은 변수를 <b>동시에</b> 바꾸는 경우는 여기서는 피했다(그때 생기는 일은 <a href="race.html">7장</a>).</div>
+    </div>
+  </section>
+
+  <section id="cost">
+    <h2>스레드는 왜 가볍고, 무엇을 잃는가</h2>
+    <p>리눅스 커널 안에서는 프로세스와 스레드가 같은 자료구조(<code>task_struct</code>)로 표현되는 <b>태스크</b>다. 차이는 태스크를 만드는 <code>clone()</code> 시스템 콜에 무엇을 함께 쓰라고 하느냐뿐이다. <code>CLONE_VM</code>(주소 공간), <code>CLONE_FILES</code>(파일 디스크립터 표), <code>CLONE_FS</code>(현재 디렉터리 등), <code>CLONE_SIGHAND</code>(시그널 처리기), <code>CLONE_THREAD</code>(같은 스레드 그룹, 곧 같은 PID)를 모두 주면 스레드가 되고, 하나도 주지 않으면 fork와 비슷한 새 프로세스가 된다. glibc의 <code>pthread_create</code>는 이 플래그들을 모두 주고 <code>clone</code>을 부른다.</p>
+    <p>무엇을 함께 쓰느냐가 비용을 정한다.</p>
+    <ul>
+      <li><b>만들기</b>: 새 프로세스는 페이지 테이블과 파일 디스크립터 표 같은 구조를 복제해야 한다(쓰기 시 복사 덕분에 페이지 자체는 복사하지 않아도). 스레드는 스택 하나와 태스크 하나만 만들면 된다.</li>
+      <li><b>바꾸기</b>: 같은 프로세스의 스레드 사이를 오갈 때는 주소 공간을 바꾸지 않는다. 페이지 테이블 위치가 그대로이므로 TLB에 든 주소 변환도 계속 쓸 수 있다(<a href="paging.html">12장</a>). 다른 프로세스로 바꿀 때보다 간접 비용이 작다.</li>
+      <li><b>주고받기</b>: 스레드는 포인터 하나로 자료를 넘긴다. 프로세스끼리는 파이프, 소켓, 공유 메모리(<a href="mmap.html">14장</a>)를 거쳐야 한다.</li>
+    </ul>
+    <p>대가도 분명하다. <b>격리가 없다.</b> 한 스레드가 널 포인터를 역참조해 <code>SIGSEGV</code>를 받으면 기본 동작은 스레드가 아니라 <b>프로세스 전체</b>를 끝내는 것이다. 한 스레드가 배열 밖에 써서 다른 스레드의 자료를 망가뜨려도 운영체제는 막지 못한다. 2008년에 나온 구글 크롬이 탭마다 렌더러를 별도 프로세스로 띄운 것은, 페이지 하나가 무너져도 브라우저 전체가 죽지 않게 하고 웹 페이지를 권한이 적은 프로세스에 가두기 위해서였다. 빠르게 주고받을지, 서로를 막아 줄지가 스레드와 프로세스를 고르는 기준이다.</p>
+    <p>스레드마다 스택이 하나씩 필요하다는 점도 기억해 두자. glibc는 보통 스택 크기 제한(<code>ulimit -s</code>, 흔히 8 MiB)을 새 스레드의 기본 스택 크기로 쓴다. 스레드 10,000개면 10,000 × 8 MiB ≈ 78.1 GiB를 예약하는 셈이다. 무서운 숫자 같지만 이것은 <b>가상 주소</b>의 예약일 뿐이고, 실제 메모리는 스레드가 스택을 쓴 만큼만 든다. 사용자 주소 공간이 128 TiB이므로 예약 자체는 문제가 되지 않는다. 진짜 문제는 그다음이다. 스레드가 수만 개면 커널의 스케줄링 비용과 캐시 경합이 커지고, 스레드 하나하나의 커널 자료구조도 쌓인다. 이것이 다음 절의 사용자 수준 스레드와 마지막 절의 이벤트 루프가 나온 배경이다.</p>
+    <div class="callout tip"><strong>프로세스 안의 스레드 보기</strong><p><code>ps -eLf</code>는 스레드마다 한 줄씩 보여 주고(<code>LWP</code> 열이 스레드 ID, <code>NLWP</code>가 스레드 수), <code>top -H</code>는 스레드 단위로 CPU 사용량을 보여 준다. <code>/proc/&lt;PID&gt;/task/</code> 아래에는 스레드마다 디렉터리가 하나씩 있다.</p></div>
+  </section>
+
+  <section id="models">
+    <h2>커널 스레드와 사용자 수준 스레드</h2>
+    <p>지금까지의 스레드는 커널이 직접 알고 스케줄링하는 <span class="term">커널 스레드</span><span class="en">(kernel thread)</span>였다. 스레드를 프로그램 안의 라이브러리나 언어 런타임이 관리할 수도 있다. 커널은 스레드가 하나뿐인 프로세스로 알고, 런타임이 그 안에서 여러 실행 흐름의 스택과 레지스터를 직접 바꿔 가며 돌린다. 이것이 <span class="term">사용자 수준 스레드</span><span class="en">(user-level thread)</span>다. 전환에 시스템 콜이 필요 없어서 아주 빠르고, 스택을 작게 시작할 수 있어서 수십만 개도 만들 수 있다. 사용자 수준 스레드를 커널 스레드에 어떻게 얹느냐에 따라 세 가지 모델이 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:620px" role="img" aria-label="N:1, 1:1, M:N 스레드 모델에서 사용자 수준 스레드가 커널 스레드와 코어에 대응하는 방식">
+        <g class="t" style="font-weight:700" text-anchor="middle"><text x="135" y="26">N:1</text><text x="400" y="26">1:1</text><text x="665" y="26">M:N</text></g>
+        <g class="t-dim" style="font-size:11.5px"><text x="8" y="46">사용자 스레드</text><text x="8" y="126">커널 스레드</text><text x="8" y="206">코어</text></g>
+        <g class="s-line" style="stroke-width:1.2">
+          <path d="M80 72 L135 132 M115 72 L135 132 M155 72 L135 132 M190 72 L135 132 M135 156 L110 212"/>
+          <path d="M330 72 L330 132 M377 72 L377 132 M423 72 L423 132 M470 72 L470 132 M330 156 L353 212 M377 156 L353 212 M423 156 L447 212 M470 156 L447 212"/>
+          <path d="M590 72 L630 132 M615 72 L630 132 M640 72 L630 132 M665 72 L700 132 M690 72 L700 132 M715 72 L700 132 M740 72 L700 132 M630 156 L630 212 M700 156 L700 212"/>
+        </g>
+        <g class="f-acc2-soft"><circle cx="80" cy="64" r="9"/><circle cx="115" cy="64" r="9"/><circle cx="155" cy="64" r="9"/><circle cx="190" cy="64" r="9"/><circle cx="330" cy="64" r="9"/><circle cx="377" cy="64" r="9"/><circle cx="423" cy="64" r="9"/><circle cx="470" cy="64" r="9"/><circle cx="590" cy="64" r="9"/><circle cx="615" cy="64" r="9"/><circle cx="640" cy="64" r="9"/><circle cx="665" cy="64" r="9"/><circle cx="690" cy="64" r="9"/><circle cx="715" cy="64" r="9"/><circle cx="740" cy="64" r="9"/></g>
+        <g class="f-acc-soft"><rect x="121" y="132" width="28" height="24" rx="4"/><rect x="316" y="132" width="28" height="24" rx="4"/><rect x="363" y="132" width="28" height="24" rx="4"/><rect x="409" y="132" width="28" height="24" rx="4"/><rect x="456" y="132" width="28" height="24" rx="4"/><rect x="616" y="132" width="28" height="24" rx="4"/><rect x="686" y="132" width="28" height="24" rx="4"/></g>
+        <g class="f-surface s-line"><rect x="80" y="212" width="60" height="28" rx="4"/><rect x="170" y="212" width="60" height="28" rx="4"/><rect x="323" y="212" width="60" height="28" rx="4"/><rect x="417" y="212" width="60" height="28" rx="4"/><rect x="600" y="212" width="60" height="28" rx="4"/><rect x="670" y="212" width="60" height="28" rx="4"/></g>
+        <g class="t-dim" text-anchor="middle" style="font-size:11.5px"><text x="200" y="231">쉼</text><text x="135" y="262">한 코어만 쓴다. 하나가 막히면 모두 멈춘다</text><text x="400" y="262">커널이 모두 안다. 스레드마다 커널 비용</text><text x="665" y="262">많은 사용자 스레드를 코어 수만큼의 커널 스레드에</text></g>
+      </svg></div>
+      <figcaption><b>그림 4-2.</b> 세 가지 스레드 모델. 동그라미는 런타임이 관리하는 사용자 수준 스레드, 네모는 커널 스레드다. 리눅스의 pthreads(NPTL)와 윈도의 스레드는 1:1이다. 고(Go)의 고루틴과 자바 21(2023)의 가상 스레드는 M:N이다.</figcaption>
+    </figure>
+    <ul>
+      <li><b>N:1</b>: 사용자 스레드 여럿을 커널 스레드 하나에 얹는다. 1990년대 일부 자바 가상 머신의 ‘그린 스레드’가 이런 방식이었다. 전환은 가장 싸지만 두 가지 약점이 있다. 커널 스레드가 하나라 <b>코어를 하나만</b> 쓴다. 그리고 한 사용자 스레드가 <code>read()</code> 같은 블로킹 시스템 콜을 부르면 커널은 그 커널 스레드 전체를 재우므로 <b>나머지 사용자 스레드도 모두 멈춘다</b>. 그래서 이런 런타임은 블로킹 호출을 논블로킹 I/O로 바꿔 부르고, 기다리는 동안 다른 사용자 스레드로 넘어간다.</li>
+      <li><b>1:1</b>: 사용자 스레드 하나에 커널 스레드 하나. 블로킹 호출도 그 스레드만 재우고, 커널이 모든 코어에 고르게 나눠 준다. 대신 스레드를 만들고 바꿀 때마다 커널을 거친다.</li>
+      <li><b>M:N</b>: 사용자 스레드 M개를 커널 스레드 N개(대개 코어 수)에 나눠 얹는다. 고는 1.5(2015)부터 <code>GOMAXPROCS</code>의 기본값을 CPU 수로 두고, 고루틴의 첫 스택은 1.4(2014)부터 2 KiB로 작게 시작한다. 네트워크 I/O를 기다리는 고루틴은 런타임이 따로 모아 두었다가 준비되면 다시 돌린다. 런타임이 복잡해지는 것이 대가다.</li>
+    </ul>
+    <div class="callout warn"><strong>파이썬의 스레드는 왜 CPU 계산을 빠르게 하지 못할까</strong><p>CPython은 전역 인터프리터 락(GIL) 때문에 한 순간에 한 스레드만 파이썬 바이트코드를 실행한다. 스레드는 1:1 커널 스레드지만, CPU를 쓰는 순수 파이썬 계산은 코어가 여덟 개여도 거의 빨라지지 않는다. I/O를 기다리는 동안에는 GIL을 놓으므로 네트워크 요청을 기다리는 일에는 스레드가 효과가 있다. CPU 계산을 나누려면 <code>multiprocessing</code>으로 프로세스를 여럿 쓰거나 GIL을 놓는 확장 모듈(NumPy 등)을 쓴다. 파이썬 3.13(2024)부터 GIL 없이 빌드한 실험적인 판(PEP 703)이 따로 있다.</p></div>
+    <p>모델의 차이를 시간으로 보자. 아래 시뮬레이터의 사용자 스레드 다섯 개는 각각 3단위 계산하고, I/O를 기다리고, 다시 3단위 계산한다.</p>
+
+    <div class="sim" id="sim-models">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>블로킹 I/O를 만난 다섯 스레드</h3></div>
+      <div class="sim-view"><canvas id="cv-md"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1);height:10px"></i>스레드 1~5 실행(진한 칸, 스레드마다 색이 다르다)</span><span>옅은 칸: 준비</span><span>빗금: I/O 대기</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>스레드 모델</span><div class="seg" id="md-model"><button data-value="n1">N:1 블로킹</button><button data-value="n1nb">N:1 논블로킹</button><button data-value="11" class="on">1:1</button><button data-value="mn">M:N</button></div></div>
+        <label class="ctrl"><span>코어 수 <output id="md-cores-out"></output></span><input type="range" id="md-cores" min="1" max="4" value="2"></label>
+        <label class="ctrl"><span>I/O 대기 길이 <output id="md-io-out"></output></span><input type="range" id="md-io" min="0" max="12" value="6"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">모두 끝난 시각</span><span class="v" id="md-o1">—</span></div>
+        <div class="stat"><span class="k">코어 이용률</span><span class="v" id="md-o2">—</span></div>
+        <div class="stat"><span class="k">커널 스레드 수</span><span class="v" id="md-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘N:1 블로킹’은 한 스레드가 I/O를 기다리는 동안 다른 스레드가 준비 상태로 서 있기만 한다. 코어를 4개로 늘려도 끝나는 시각이 그대로다. ② ‘N:1 논블로킹’은 I/O를 기다리는 동안 다른 스레드를 돌리므로 훨씬 빨라지지만 여전히 코어 하나만 쓴다. ③ ‘1:1’과 ‘M:N’은 코어를 모두 쓴다. 이 모형에서 둘의 시간은 같고 커널 스레드 수만 다르다. 사용자 스레드가 수만 개라면 이 차이가 커진다. ④ I/O를 0으로 줄이면 N:1의 두 방식이 같아진다. 스레드는 계산 도중에 빼앗기지 않고(비선점), 준비 줄은 선착순이며, M:N의 런타임은 I/O를 기다리는 스레드를 커널 스레드에서 내려놓는다고 가정했다.</div>
+    </div>
+  </section>
+
+  <section id="amdahl">
+    <h2>코어를 늘리면 얼마나 빨라질까: 암달의 법칙</h2>
+    <p>썸네일 작업을 스레드 여덟 개로 나눴다. 이상적으로는 초당 25장이 200장이 되어야 한다. 그런데 작업의 일부는 나눌 수 없다. 올라온 사진의 목록을 데이터베이스에서 읽어 오고, 결과를 한 파일에 기록하는 부분은 한 번에 한 스레드만 할 수 있다고 하자. 전체 실행 시간 중 나눌 수 있는 부분의 비율을 p라고 하면, 코어 n개를 쓸 때 걸리는 시간은 나눌 수 없는 부분 (1 − p)에 나눌 수 있는 부분 p/n을 더한 것이다. 1967년 진 암달<span class="en">(Gene Amdahl)</span>이 지적한 이 관계를 <span class="term">암달의 법칙</span><span class="en">(Amdahl's law)</span>이라고 한다.</p>
+    <div class="formula">\[ S(n) = \frac{1}{(1 - p) + \dfrac{p}{n}}, \qquad \lim_{n \to \infty} S(n) = \frac{1}{1 - p} \]<div class="where">S(n): 코어 n개일 때 코어 하나에 비한 속도 향상, p: 병렬로 나눌 수 있는 부분의 비율(코어 하나로 실행할 때의 시간 기준)</div></div>
+    <p>작업의 95%를 나눌 수 있다면(p = 0.95) 코어 8개의 속도 향상은 1 ÷ (0.05 + 0.95 ÷ 8) ≈ 5.93배다. 초당 25장이 약 148장이 된다. 코어를 아무리 늘려도 20배(= 1 ÷ 0.05)를 넘지 못한다. 5%에 불과한 직렬 부분이 코어가 많아질수록 전체 시간을 지배하기 때문이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 880 340" style="min-width:660px" role="img" aria-label="병렬 비율 50, 90, 95, 99퍼센트일 때 코어 수에 따른 속도 향상 곡선. 모두 일정한 값에서 평평해진다">
+        <g class="s-axis" style="stroke-width:1"><path d="M80 300 H740 M80 300 V30"/></g>
+        <g style="stroke:var(--grid)"><path d="M80 260.9 H740 M80 209.1 H740 M80 170 H740 M80 130.9 H740 M80 79.1 H740 M80 40 H740"/><path d="M212 30 V300 M344 30 V300 M476 30 V300 M608 30 V300 M740 30 V300"/></g>
+        <g class="t-mono" text-anchor="end"><text x="72" y="304">1</text><text x="72" y="265">2</text><text x="72" y="213">5</text><text x="72" y="174">10</text><text x="72" y="135">20</text><text x="72" y="83">50</text><text x="72" y="44">100</text></g>
+        <g class="t-mono" text-anchor="middle"><text x="80" y="318">1</text><text x="212" y="318">4</text><text x="344" y="318">16</text><text x="476" y="318">64</text><text x="608" y="318">256</text><text x="740" y="318">1024</text></g>
+        <text x="410" y="336" text-anchor="middle" class="t-dim">코어 수 n (로그 눈금)</text>
+        <text x="22" y="170" text-anchor="middle" class="t-dim" transform="rotate(-90 22 170)">속도 향상 (배, 로그 눈금)</text>
+        <path d="M80,300 518.5,40" class="s-line" stroke-dasharray="5 5"/><text x="446" y="70" text-anchor="end" class="t-dim">이상적: n배</text>
+        <polyline fill="none" style="stroke:var(--c1);stroke-width:2.5" points="80,300 96.5,295.3 113,291.1 129.5,287.2 146,283.8 162.5,280.7 179,278 195.5,275.6 212,273.5 228.5,271.6 245,270.1 261.5,268.7 278,267.5 294.5,266.5 311,265.6 327.5,264.9 344,264.3 360.5,263.8 377,263.3 393.5,262.9 410,262.6 426.5,262.3 443,262.1 459.5,261.9 476,261.7 492.5,261.6 509,261.5 525.5,261.4 542,261.3 558.5,261.2 575,261.2 591.5,261.1 608,261.1 624.5,261.1 641,261 657.5,261 674,261 690.5,261 707,260.9 723.5,260.9 740,260.9"/>
+        <polyline fill="none" style="stroke:var(--c2);stroke-width:2.5" points="80,300 96.5,291.3 113,282.7 129.5,274.4 146,266.2 162.5,258.4 179,250.8 195.5,243.5 212,236.5 228.5,230 245,223.8 261.5,217.9 278,212.6 294.5,207.6 311,203 327.5,198.9 344,195.2 360.5,191.9 377,188.9 393.5,186.3 410,184 426.5,182 443,180.2 459.5,178.7 476,177.4 492.5,176.3 509,175.4 525.5,174.5 542,173.8 558.5,173.2 575,172.7 591.5,172.3 608,172 624.5,171.6 641,171.4 657.5,171.2 674,171 690.5,170.8 707,170.7 723.5,170.6 740,170.5"/>
+        <polyline fill="none" style="stroke:var(--c3);stroke-width:2.5" points="80,300 96.5,290.7 113,281.6 129.5,272.5 146,263.6 162.5,254.8 179,246.2 195.5,237.8 212,229.6 228.5,221.7 245,214 261.5,206.6 278,199.5 294.5,192.8 311,186.5 327.5,180.6 344,175.1 360.5,170 377,165.3 393.5,161 410,157.2 426.5,153.7 443,150.7 459.5,147.9 476,145.5 492.5,143.4 509,141.6 525.5,140 542,138.7 558.5,137.5 575,136.5 591.5,135.6 608,134.9 624.5,134.3 641,133.8 657.5,133.3 674,132.9 690.5,132.6 707,132.3 723.5,132.1 740,131.9"/>
+        <polyline fill="none" style="stroke:var(--c4);stroke-width:2.5" points="80,300 96.5,290.3 113,280.7 129.5,271 146,261.4 162.5,251.9 179,242.3 195.5,232.8 212,223.4 228.5,214 245,204.7 261.5,195.5 278,186.4 294.5,177.4 311,168.6 327.5,159.9 344,151.4 360.5,143 377,135 393.5,127.1 410,119.6 426.5,112.3 443,105.5 459.5,98.9 476,92.8 492.5,87 509,81.7 525.5,76.8 542,72.3 558.5,68.3 575,64.6 591.5,61.4 608,58.5 624.5,55.9 641,53.6 657.5,51.7 674,50 690.5,48.5 707,47.2 723.5,46.1 740,45.2"/>
+        <g class="t" style="font-size:12px"><text x="748" y="264">p = 50%: 2.0배</text><text x="748" y="174">p = 90%: 9.9배</text><text x="748" y="136">p = 95%: 19.6배</text><text x="748" y="49">p = 99%: 91.2배</text></g>
+      </svg></div>
+      <figcaption><b>그림 4-3.</b> 병렬 비율 p에 따른 암달의 법칙. 오른쪽 숫자는 코어 1,024개일 때의 속도 향상이다. 직렬 부분이 1%만 있어도 1,024개 코어로 91배에 그친다. 곡선이 평평해지는 지점은 대략 n ≈ 1/(1 − p)에서 시작된다.</figcaption>
+    </figure>
+    <p>암달의 법칙은 <b>문제의 크기가 고정됐을 때</b>의 이야기다. 1988년 존 구스타프슨<span class="en">(John Gustafson)</span>은 반대로 물었다. 코어가 늘면 사람들은 같은 일을 더 빨리 하기보다 같은 시간에 더 큰 일을 한다. 코어 n개로 n배 많은 사진을 처리한다면, 늘어난 일은 모두 병렬 부분에 들어가므로 속도 향상은 \( (1 - p) + p\,n \)으로 거의 n에 비례한다. 이를 <span class="term">구스타프슨의 법칙</span><span class="en">(Gustafson's law)</span>이라고 한다. 둘은 서로 모순되지 않는다. 응답 시간을 줄이려는가(암달), 처리량을 늘리려는가(구스타프슨)에 따라 맞는 질문이 다르다.</p>
+    <p>현실은 암달보다도 나쁠 때가 많다. 스레드가 늘수록 락을 기다리는 시간, 캐시 줄을 코어 사이에 주고받는 시간 같은 <b>조정 비용</b>이 붙기 때문이다. 닐 건서<span class="en">(Neil Gunther)</span>의 <span class="term">범용 확장성 법칙</span><span class="en">(universal scalability law, USL)</span>은 이 비용을 코어 쌍의 수에 비례하는 항으로 더한다.</p>
+    <div class="formula">\[ S(n) = \frac{n}{1 + \alpha\,(n - 1) + \beta\, n\,(n - 1)} \]<div class="where">α = 1 − p: 경합(직렬 부분), β: 코어끼리 자료를 맞추는 비용. β = 0이면 암달의 법칙과 같다. β > 0이면 n ≈ √((1 − α)/β)에서 정점을 찍고 그 뒤로는 코어를 늘릴수록 <b>느려진다</b>.</div></div>
+    <p>α = 0.05, β = 0.001이라면 정점은 √(0.95 ÷ 0.001) ≈ 30.8, 곧 코어 31개 근처다. 코어 64개짜리 서버에 스레드를 64개 띄우면 31개일 때보다 오히려 느리다. 스레드 수를 늘려 보고 처리량을 재는 부하 시험이 필요한 이유다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">작업의 90%를 나눌 수 있다. 코어 8개짜리 서버를 16개짜리로 바꾸면 처리 속도는 얼마나 빨라질까?</p><p class="wi-hint">아래 시뮬레이터에서 p를 90%로 맞추고 코어 8개와 16개의 값을 비교하자.</p><div class="opts">
+      <button class="opt">2배. 코어가 두 배이므로</button><button class="opt">약 1.8배</button><button class="opt" data-correct>약 1.36배</button><button class="opt">거의 그대로(1.05배 이하)</button>
+    </div><div class="quiz-exp">코어 8개의 속도 향상은 1 ÷ (0.1 + 0.9 ÷ 8) ≈ 4.71배, 16개는 1 ÷ (0.1 + 0.9 ÷ 16) = 6.40배다. 6.40 ÷ 4.71 ≈ 1.36이므로 36% 빨라질 뿐이다. 코어 16개 중 직렬 부분이 차지하는 시간의 비율이 커져서, 늘린 코어의 상당 부분이 기다리며 논다.</div></div>
+
+    <div class="sim" id="sim-amdahl">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>병렬 비율과 조정 비용으로 보는 속도 향상</h3></div>
+      <div class="sim-view"><canvas id="cv-am"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>선택한 법칙의 속도 향상</span><span><i style="background:var(--text-dim)"></i>이상적인 n배(점선)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>법칙</span><div class="seg" id="am-law"><button data-value="amdahl" class="on">암달</button><button data-value="gustafson">구스타프슨</button><button data-value="usl">조정 비용 포함(USL)</button></div></div>
+        <label class="ctrl"><span>병렬 비율 p <output id="am-p-out"></output></span><input type="range" id="am-p" min="50" max="99" value="95"></label>
+        <label class="ctrl"><span>조정 비용 β(USL만) <output id="am-b-out"></output></span><input type="range" id="am-b" min="0" max="6" value="3"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">코어 8개</span><span class="v" id="am-o1">—</span></div>
+        <div class="stat"><span class="k">코어 64개</span><span class="v" id="am-o2">—</span></div>
+        <div class="stat"><span class="k">가장 빠를 때(1~1,024개)</span><span class="v" id="am-o3">—</span></div>
+        <div class="stat"><span class="k">코어 8개의 효율</span><span class="v" id="am-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 암달에서 p를 95%에서 99%로 바꾸면 코어 64개의 값이 약 15배에서 약 39배로 뛴다. 직렬 부분을 4%p 줄이는 것이 코어를 몇 배 늘리는 것보다 효과가 크다. ② 구스타프슨으로 바꾸면 곡선이 이상선 바로 아래로 붙는다. 일을 키우면 코어가 대부분 쓸모 있다. ③ USL에서 β를 키우면 곡선이 꺾여 내려온다. ‘가장 빠를 때’의 코어 수가 정점이다. 효율은 속도 향상 ÷ 코어 수다. 세 식은 모두 이상화한 모형이고, 실제 값은 부하 시험으로 재야 한다.</div>
+    </div>
+  </section>
+
+  <section id="pool">
+    <h2>스레드 풀: 몇 개가 알맞은가</h2>
+    <p>웹 서버가 요청마다 스레드를 새로 만들고 끝나면 없애면 어떨까? 요청이 몰리면 스레드가 끝없이 늘어나 메모리와 스케줄러를 짓누르고, 만들고 없애는 비용도 매번 든다. 그래서 대부분의 서버는 미리 정한 수의 스레드를 만들어 두고, 요청을 대기열에 넣어 놀고 있는 스레드가 꺼내 가게 한다. 이것이 <span class="term">스레드 풀</span><span class="en">(thread pool)</span>이다. 풀은 동시에 일하는 스레드 수의 상한이기도 하다. 문제는 그 수를 정하는 일이다.</p>
+    <p>모아앨범의 요청 하나는 CPU에서 3 ms 계산하고, 데이터베이스의 응답을 27 ms 기다린다. 기다리는 동안에도 스레드는 그 요청에 묶여 있다. 그러면 스레드 하나는 요청 하나에 30 ms씩 걸리므로 초당 1 ÷ 0.030 ≈ 33건을 처리한다. 스레드가 16개인 풀은 아무리 바빠도 초당 16 ÷ 0.030 ≈ 533건이 한계다. 이때 코어 8개의 CPU 이용률은 533 × 3 ms ÷ 8 = 20%에 불과하다. CPU는 80%가 놀고 있는데 요청은 대기열에서 하염없이 기다린다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:620px" role="img" aria-label="요청이 대기열을 거쳐 스레드 풀로 들어가고, 스레드는 CPU에서 계산한 뒤 데이터베이스 응답을 기다린다">
+        <defs><marker id="th-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-dim)"/></marker></defs>
+        <text x="20" y="114" class="t" style="font-weight:700">요청</text><text x="20" y="134" class="t-dim">λ = 초당 2,000건</text>
+        <path d="M130 120 H170" class="s-line" style="stroke-width:1.5" marker-end="url(#th-a)"/>
+        <rect x="176" y="96" width="120" height="48" rx="6" class="f-warn-soft"/><g class="f-elev s-line"><rect x="184" y="104" width="16" height="32" rx="2"/><rect x="204" y="104" width="16" height="32" rx="2"/><rect x="224" y="104" width="16" height="32" rx="2"/></g><text x="236" y="166" text-anchor="middle" class="t-dim">대기열</text>
+        <path d="M300 120 H340" class="s-line" style="stroke-width:1.5" marker-end="url(#th-a)"/>
+        <rect x="346" y="40" width="190" height="160" rx="10" class="f-acc-soft"/><text x="441" y="64" text-anchor="middle" class="t" style="font-weight:700">스레드 풀 N개</text>
+        <g class="f-elev s-line"><rect x="362" y="80" width="158" height="22" rx="4"/><rect x="362" y="108" width="158" height="22" rx="4"/><rect x="362" y="136" width="158" height="22" rx="4"/></g>
+        <g class="t-mono" style="font-size:11.5px"><text x="370" y="95">CPU 3 ms → DB 27 ms</text><text x="370" y="123">CPU 3 ms → DB 27 ms</text><text x="370" y="151">… 한 요청에 30 ms</text></g>
+        <text x="441" y="186" text-anchor="middle" class="t-dim">바쁜 스레드 수 L = λ × (C + W)</text>
+        <path d="M540 92 H590" class="s-line" style="stroke-width:1.5" marker-end="url(#th-a)"/><path d="M540 150 H590" class="s-line" style="stroke-width:1.5" marker-end="url(#th-a)"/>
+        <rect x="596" y="70" width="180" height="44" rx="6" class="f-surface s-line"/><text x="686" y="90" text-anchor="middle" class="t">코어 8개</text><text x="686" y="106" text-anchor="middle" class="t-dim">최대 8 ÷ 3 ms ≈ 2,667건/초</text>
+        <rect x="596" y="128" width="180" height="44" rx="6" class="f-surface s-line"/><text x="686" y="148" text-anchor="middle" class="t">데이터베이스</text><text x="686" y="164" text-anchor="middle" class="t-dim">기다리는 동안 CPU를 안 씀</text>
+        <text x="400" y="232" text-anchor="middle" class="t" style="font-weight:700">처리량 상한 = min(N ÷ 30 ms, 8 ÷ 3 ms)</text>
+      </svg></div>
+      <figcaption><b>그림 4-4.</b> 스레드 풀의 두 가지 한계. 스레드 수 N은 동시에 진행할 수 있는 요청 수를, 코어 수는 CPU 계산의 속도를 제한한다. 초당 2,000건을 한 건에 C + W = 30 ms씩 처리하려면 평균적으로 L = 2,000 × 0.030 = 60개의 스레드가 동시에 바빠야 한다(리틀의 법칙, <a href="perf.html">20장</a>).</figcaption>
+    </figure>
+    <p>스레드가 대기 시간을 메우게 하려면 코어 하나마다 (계산 + 대기) ÷ 계산 개의 스레드가 필요하다. 브라이언 괴츠<span class="en">(Brian Goetz)</span> 등이 쓴 《Java Concurrency in Practice》(2006)가 제시한 어림식이 이것이다.</p>
+    <div class="formula">\[ N_{\text{스레드}} = N_{\text{코어}} \times U \times \left(1 + \frac{W}{C}\right) \]<div class="where">U: 목표 CPU 이용률(0~1), W: 요청 하나가 기다리는 시간, C: 요청 하나가 CPU를 쓰는 시간</div></div>
+    <p>모아앨범이라면 8 × 1 × (1 + 27/3) = 80개다. 스레드가 80개면 처리량 상한이 80 ÷ 0.030 ≈ 2,667건으로, 코어가 낼 수 있는 상한(8 ÷ 0.003 ≈ 2,667건)과 정확히 만난다. 이보다 적으면 CPU가 놀고, 이보다 훨씬 많으면 CPU는 더 빨라지지 않은 채 스레드끼리 코어를 다투며 지연 시간만 길어진다. 물론 이 식은 출발점이다. 대기 시간 W는 부하가 늘면 같이 늘고(데이터베이스도 붐빈다), 데이터베이스 연결 수 같은 다른 상한이 먼저 걸릴 수도 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">요청이 초당 2,000건 들어오는데 스레드 풀을 16개로 두었다. 처리량과 응답 시간은 어떻게 될까? (요청 하나: CPU 3 ms + 대기 27 ms, 코어 8개)</p><p class="wi-hint">아래 시뮬레이터에서 풀 크기를 16으로 맞춰 보자.</p><div class="opts">
+      <button class="opt">CPU가 100%가 되면서 초당 2,000건을 겨우 처리한다</button><button class="opt">처리량은 2,000건이고 응답 시간만 조금 늘어난다</button><button class="opt" data-correct>초당 약 533건에서 막히고, CPU는 약 20%만 쓰며, 응답 시간은 시간이 갈수록 늘어난다</button>
+    </div><div class="quiz-exp">스레드 16개가 각자 30 ms씩 요청에 묶이므로 처리량은 초당 16 ÷ 0.030 ≈ 533건을 넘지 못한다. 그동안 CPU는 533 × 3 ms ÷ 8 ≈ 20%만 쓴다. 들어오는 요청(2,000건)이 처리량보다 많으므로 대기열이 계속 길어지고 응답 시간도 끝없이 늘어난다. CPU 사용률만 보고 ‘여유가 있다’고 판단하면 놓치는 병목이다.</div></div>
+
+    <div class="sim" id="sim-pool">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>풀 크기에 따른 처리량과 꼬리 지연</h3></div>
+      <div class="sim-view"><canvas id="cv-pl"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>측정한 처리량</span><span><i style="background:var(--text-dim)"></i>상한 min(N ÷ (C+W), 코어 ÷ C)(점선)</span><span><i style="background:var(--c2)"></i>p99 응답 시간</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>스레드 풀 크기 N <output id="pl-n-out"></output></span><input type="range" id="pl-n" min="0" max="11" value="2"></label>
+        <label class="ctrl"><span>초당 요청 수 λ <output id="pl-l-out"></output></span><input type="range" id="pl-l" min="500" max="3000" step="100" value="2000"></label>
+        <label class="ctrl"><span>요청 하나의 대기 시간 W <output id="pl-w-out"></output></span><input type="range" id="pl-w" min="0" max="90" step="3" value="27"></label>
+        <div class="btn-row"><button class="btn primary" id="pl-go">다시 시뮬레이션</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">처리량</span><span class="v" id="pl-o1">—</span></div>
+        <div class="stat"><span class="k">응답 시간 중앙값</span><span class="v" id="pl-o2">—</span></div>
+        <div class="stat"><span class="k">p99 응답 시간</span><span class="v" id="pl-o3">—</span></div>
+        <div class="stat"><span class="k">CPU 이용률</span><span class="v" id="pl-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① N을 4에서 256까지 옮기며 위 그래프를 보자. 처리량은 N에 비례해 오르다가 요청률(가로선)에 닿으면 멈춘다. ② 아래 그래프의 p99는 처리량이 요청률보다 낮은 동안(풀이 너무 작을 때) 수 초까지 치솟는다. 대기열이 쌓이기 때문이다. ③ W를 0으로 줄이면 스레드 8개면 충분하다. 대기가 없으면 코어 수만큼이면 된다. ④ λ를 2,700 이상으로 올리면 N을 아무리 키워도 코어가 상한이 된다. 요청은 포아송 과정으로 도착하고, CPU 시간(평균 3 ms)과 대기 시간은 지수분포를 따르며, CPU는 8개 코어가 선착순으로 처리한다고 가정했다. 요청 2초 분량을 흘려보내고 앞쪽 3분의 1은 측정에서 뺐다.</div>
+    </div>
+    <ol class="steps-box">
+      <li>요청 하나의 CPU 시간 C와 대기 시간 W를 잰다(프로파일러, 요청별 로그). W에는 데이터베이스·외부 API·디스크 대기가 모두 들어간다.</li>
+      <li>어림식 N = 코어 × U × (1 + W/C)로 출발점을 정한다. CPU를 거의 쓰지 않는 작업(W/C가 큼)일수록 스레드가 많이 필요하다.</li>
+      <li>리틀의 법칙으로 확인한다. 목표 처리량 λ에서 동시에 바쁜 요청은 λ × (C + W)개다. 풀이 이보다 작으면 대기열이 쌓인다.</li>
+      <li>스레드 수를 바꿔 가며 부하 시험을 하고 처리량과 p99를 함께 본다. 처리량이 더 오르지 않는데 p99만 늘기 시작하는 지점의 앞쪽이 적당하다.</li>
+      <li>풀 뒤의 자원(데이터베이스 연결 풀, 파일 디스크립터 한도)도 같은 수만큼 받쳐 주는지 확인한다.</li>
+    </ol>
+  </section>
+
+  <section id="eventloop">
+    <h2>스레드 대신 이벤트 루프</h2>
+    <p>1999년 댄 케겔<span class="en">(Dan Kegel)</span>은 서버 한 대가 동시 연결 1만 개를 다루려면 무엇이 필요한지 정리한 글에 ‘C10K 문제’라는 이름을 붙였다. 연결마다 스레드를 하나씩 두는 방식은 연결이 대부분 쉬고 있을 때 낭비가 크다. 스레드 대부분이 소켓에서 잠들어 있을 뿐인데, 스택과 커널 자료구조와 스케줄링 비용은 스레드 수만큼 든다.</p>
+    <p>대안은 <b>스레드 하나가 많은 연결을 돌보는</b> 것이다. 커널에 “이 소켓들 가운데 읽을 수 있게 된 것을 알려 달라”고 한꺼번에 묻고(리눅스의 <code>epoll</code>, 자세한 것은 <a href="io.html">15장</a>), 준비된 연결의 일만 처리하고, 다시 묻기를 되풀이한다. 처리할 일은 콜백 함수로 등록해 둔다. 이 반복을 <span class="term">이벤트 루프</span><span class="en">(event loop)</span>라고 한다. nginx의 작업자 프로세스, Node.js, 파이썬의 asyncio가 이런 구조다. 연결 1만 개를 스레드 하나로 다룰 수 있고, 같은 스레드 안에서는 콜백이 하나씩 실행되므로 콜백끼리 경쟁 상태도 생기지 않는다.</p>
+    <p>약점도 하나다. <b>루프를 막으면 모두가 멈춘다.</b> 콜백 하나가 40 ms짜리 썸네일 계산을 루프 안에서 직접 하면, 그 40 ms 동안 다른 연결의 콜백은 하나도 실행되지 않는다. 요청이 초당 200건이라면 그사이 평균 200 × 0.04 = 8건이 도착해 줄을 선다. N:1 사용자 스레드에서 블로킹 호출이 모두를 멈추게 한 것과 같은 구조다. 그래서 이벤트 루프 서버는 무거운 계산이나 블로킹 호출을 작업자 스레드 풀에 넘긴다. Node.js가 쓰는 libuv는 파일 입출력과 DNS 조회 같은 일을 위해 기본으로 스레드 4개짜리 풀을 따로 둔다(<code>UV_THREADPOOL_SIZE</code>로 바꿀 수 있다).</p>
+
+    <div class="sim" id="sim-loop">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>썸네일 계산이 이벤트 루프를 막을 때</h3></div>
+      <div class="sim-view"><canvas id="cv-lp"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>루프에서 직접 계산</span><span><i style="background:var(--c2)"></i>작업자 스레드에 넘김</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>썸네일 요청의 비율 <output id="lp-f-out"></output></span><input type="range" id="lp-f" min="0" max="20" value="4"></label>
+        <label class="ctrl"><span>초당 요청 수 <output id="lp-l-out"></output></span><input type="range" id="lp-l" min="50" max="400" step="10" value="200"></label>
+        <div class="ctrl"><span>작업자 스레드 수</span><div class="seg" id="lp-w"><button data-value="1">1</button><button data-value="2">2</button><button data-value="4" class="on">4</button><button data-value="8">8</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">일반 요청 p99(직접 계산)</span><span class="v" id="lp-o1">—</span></div>
+        <div class="stat"><span class="k">일반 요청 p99(넘김)</span><span class="v" id="lp-o2">—</span></div>
+        <div class="stat"><span class="k">루프가 바쁜 비율(직접 계산)</span><span class="v" id="lp-o3">—</span></div>
+        <div class="stat"><span class="k">썸네일 요청 중앙값(넘김)</span><span class="v" id="lp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 그래프는 일반 요청의 응답 시간을 짧은 것부터 늘어놓은 누적 비율이다(가로축은 로그 눈금). ① 썸네일 비율을 0%로 두면 두 곡선이 겹친다. ② 2%만 섞어도 ‘직접 계산’ 곡선의 위쪽 꼬리가 오른쪽으로 길게 늘어진다. 루프는 대부분의 시간 동안 놀고 있는데도 그렇다. ③ 썸네일 비율을 10%로 올린 채 작업자 스레드를 1개로 줄이면 일반 요청은 여전히 빠르지만, 썸네일 요청이 작업자 앞에서 줄을 서서 중앙값이 두 배 넘게 늘어난다. 일반 요청은 콜백 두 번(각 0.5 ms)과 데이터베이스 대기 20 ms로, 썸네일 요청은 콜백과 40 ms 계산으로 이뤄진다고 가정했다. 작업자 스레드는 루프와 다른 코어에서 돈다. 요청 20초 분량을 흘려보내고 앞쪽 4초는 측정에서 뺐다.</div>
+    </div>
+    <div class="callout analogy"><strong>식당의 종업원</strong><p>연결마다 스레드를 두는 서버는 손님마다 종업원을 한 명씩 붙여 주문부터 계산까지 곁에 서 있게 하는 식당이다. 이벤트 루프는 종업원 한 명이 홀 전체를 돌며 손을 든 손님의 일만 처리하는 식당이다. 손님이 메뉴를 고르는 동안(I/O 대기) 종업원은 다른 테이블로 간다. 이 비유는 종업원이 주방에 들어가 요리를 직접 하는 순간(무거운 계산) 깨진다. 그동안 홀 전체가 기다린다. 요리는 주방(작업자 스레드)에 맡겨야 한다.</p></div>
+    <p>이벤트 루프는 <b>동시성</b><span class="en">(concurrency)</span>을 주지만 그 자체로 <b>병렬성</b><span class="en">(parallelism)</span>을 주지는 않는다. 동시성은 여러 일이 진행 중인 상태를 다루는 구조이고, 병렬성은 여러 일이 같은 순간에 실제로 실행되는 것이다. 스레드 하나의 루프는 코어 하나만 쓴다. 그래서 실제 서버는 코어 수만큼 루프(프로세스나 스레드)를 띄우고, 무거운 일은 풀에 넘기는 식으로 둘을 섞는다. 몇 개를 띄울지는 다시 이 장의 앞 절들로 돌아가는 문제다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>스레드는 주소 공간 안의 실행 흐름이다. 코드·데이터·힙·열린 파일·PID는 함께 쓰고, 레지스터·스택·TLS(<code>errno</code> 포함)·시그널 마스크는 스레드마다 따로 가진다.</li>
+    <li>리눅스에서 스레드와 프로세스는 모두 <code>clone()</code>으로 만든 태스크이고, 무엇을 공유하느냐만 다르다. 스레드는 만들고 바꾸기 싸지만(주소 공간 전환이 없다) 격리가 없어 한 스레드의 SIGSEGV가 프로세스 전체를 끝낸다.</li>
+    <li>N:1은 코어를 하나만 쓰고 블로킹 호출 하나가 모두를 멈춘다. 1:1은 커널이 모든 스레드를 안다. M:N(고루틴, 자바 가상 스레드)은 많은 사용자 스레드를 코어 수만큼의 커널 스레드에 얹는다.</li>
+    <li>암달의 법칙: 병렬 비율 p, 코어 n개의 속도 향상은 1 / ((1 − p) + p/n)이고 1/(1 − p)를 넘지 못한다. p = 0.95면 코어 8개로 약 5.93배, 한계는 20배다.</li>
+    <li>구스타프슨의 법칙은 일을 키울 때의 처리량을, USL은 코어 사이 조정 비용 때문에 정점 뒤로 느려지는 현상을 설명한다. 스레드 수는 부하 시험으로 확인한다.</li>
+    <li>스레드 풀의 크기는 코어 × U × (1 + W/C)에서 출발한다. 풀이 λ × (C + W)보다 작으면 CPU가 놀아도 대기열이 쌓이고 응답 시간이 치솟는다.</li>
+    <li>이벤트 루프는 스레드 하나로 많은 연결을 다루지만, 루프 안의 무거운 계산이나 블로킹 호출은 모든 연결을 멈춘다. 그런 일은 작업자 스레드에 넘긴다. 동시성과 병렬성은 다르다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>같은 프로세스의 두 스레드가 <b>함께</b> 쓰는 것은?</p><div class="opts">
+      <button class="opt">스택 포인터 레지스터</button><button class="opt">각 함수의 지역 변수가 놓인 스택</button><button class="opt" data-correct><code>malloc</code>으로 받은 힙 메모리</button><button class="opt">C의 <code>errno</code></button>
+    </div><div class="quiz-exp">힙은 주소 공간에 하나뿐이라 모든 스레드가 같은 메모리를 본다. 레지스터와 스택은 스레드마다 따로 있고, <code>errno</code>는 스레드 지역 저장소에 있어 스레드마다 따로다(그래야 다른 스레드의 시스템 콜이 내 오류 코드를 덮어쓰지 않는다).</div></div>
+    <div class="quiz-q"><p>스레드 64개로 요청을 처리하는 서버에서 한 스레드가 널 포인터를 역참조했다. 기본 설정이라면 어떻게 될까?</p><div class="opts">
+      <button class="opt">그 스레드만 끝나고 나머지 63개는 계속 일한다</button><button class="opt" data-correct>SIGSEGV의 기본 동작으로 프로세스 전체가 끝난다</button><button class="opt">커널이 그 스레드를 다시 시작한다</button><button class="opt">그 스레드의 스택만 지워지고 다음 요청을 받는다</button>
+    </div><div class="quiz-exp">시그널의 기본 동작(종료)은 프로세스 단위로 적용되므로 모든 스레드가 함께 끝난다. 스레드는 주소 공간을 공유해 격리가 없기 때문에, 한 요청의 실수가 서버 전체를 무너뜨릴 수 있다. 그래서 위험한 작업은 별도 프로세스에서 돌리기도 한다.</div></div>
+    <div class="quiz-q"><p>작업의 80%를 병렬로 나눌 수 있다. 코어를 무한히 늘리면 속도 향상의 상한은?</p><div class="opts">
+      <button class="opt">80배</button><button class="opt">무한대</button><button class="opt">1.25배</button><button class="opt" data-correct>5배</button>
+    </div><div class="quiz-exp">암달의 법칙에서 n이 무한대로 가면 p/n이 0이 되어 S = 1 / (1 − p) = 1 / 0.2 = 5배다. 직렬로 남는 20%가 아무리 코어를 늘려도 줄지 않기 때문이다. 1.25배는 1/0.8로, 반대로 계산한 값이다.</div></div>
+    <div class="quiz-q"><p>요청 하나가 CPU를 2 ms 쓰고 외부 API를 18 ms 기다린다. 코어 4개를 모두 쓰려면 스레드 풀의 크기는 대략 얼마가 출발점일까?</p><div class="opts">
+      <button class="opt">4개</button><button class="opt" data-correct>40개</button><button class="opt">10개</button><button class="opt">400개</button>
+    </div><div class="quiz-exp">N = 코어 × U × (1 + W/C) = 4 × 1 × (1 + 18/2) = 40이다. 스레드 하나가 요청 하나에 20 ms 묶이는 동안 CPU는 2 ms만 쓰므로, 코어 하나를 채우려면 스레드 10개가 필요하다. 4개면 CPU가 90% 놀고, 400개면 지연만 늘어난다.</div></div>
+    <div class="quiz-q"><p>N:1 모델의 사용자 수준 스레드 라이브러리에서 한 스레드가 블로킹 <code>read()</code>를 불렀다. 데이터가 오기 전까지 다른 사용자 스레드는?</p><div class="opts">
+      <button class="opt">다른 코어에서 계속 실행된다</button><button class="opt">커널이 다른 스레드로 바꿔 실행해 준다</button><button class="opt" data-correct>모두 멈춘다. 커널은 커널 스레드 하나를 재울 뿐이다</button><button class="opt">read()가 자동으로 논블로킹으로 바뀐다</button>
+    </div><div class="quiz-exp">커널은 사용자 스레드의 존재를 모르고, 프로세스의 유일한 커널 스레드를 재운다. 그 위의 사용자 스레드는 모두 함께 멈춘다. 그래서 이런 런타임은 블로킹 호출을 논블로킹 I/O로 바꿔 부르고 기다리는 동안 다른 스레드로 넘어간다. 자동으로 바뀌지는 않는다.</div></div>
+    <div class="quiz-q"><p>Node.js 서버의 요청 처리 콜백에 200 ms 걸리는 암호 계산을 넣었더니 모든 요청이 느려졌다. 가장 알맞은 해결은?</p><div class="opts">
+      <button class="opt" data-correct>계산을 작업자 스레드(또는 별도 프로세스)로 넘기고 결과가 오면 콜백으로 응답한다</button><button class="opt">콜백 안에서 계산을 두 번에 나눠 하면 된다</button><button class="opt">이벤트 루프의 타임 슬라이스를 늘린다</button><button class="opt">연결 수 제한을 늘린다</button>
+    </div><div class="quiz-exp">이벤트 루프는 스레드 하나라 콜백이 실행되는 동안 다른 연결의 일은 멈춘다. 계산을 다른 스레드에 넘겨야 루프가 다른 콜백을 계속 돌린다. 이벤트 루프에는 타임 슬라이스가 없고, 연결 수를 늘리면 기다리는 요청만 많아진다.</div></div>
+    <div class="quiz-q"><p>CPython으로 순수 파이썬 숫자 계산을 스레드 8개로 나눠 코어 8개에서 돌렸다. 결과로 가장 그럴듯한 것은?</p><div class="opts">
+      <button class="opt">약 8배 빨라진다</button><button class="opt">약 5.9배 빨라진다(암달의 법칙)</button><button class="opt">스레드끼리 메모리가 섞여 결과가 틀린다</button><button class="opt" data-correct>GIL 때문에 거의 빨라지지 않는다</button>
+    </div><div class="quiz-exp">CPython의 GIL은 한 순간에 한 스레드만 바이트코드를 실행하게 하므로, CPU를 쓰는 순수 파이썬 코드는 스레드를 늘려도 거의 빨라지지 않는다. 이런 계산은 <code>multiprocessing</code>으로 프로세스를 나누거나 GIL을 놓는 확장 모듈을 쓴다. I/O를 기다리는 일에는 스레드가 효과가 있다.</div></div>
+  </div></section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  /* fork와 스레드 */
+  {
+    let steps = null, idx = 0;
+    const mode = ST.seg("sh-mode", () => reset());
+    const NAME = { g: "g (전역)", h: "*h (힙)", s: "s (main의 스택)", t: "t (worker의 스택)" };
+    const render = () => {
+      const e = steps[idx];
+      $("sh-view").innerHTML = e.spaces.map((sp, k) => `<div class="sh-box"><b>${sp.name}</b>` + ["g", "h", "s", "t"].filter((v) => v in sp).map((v) => `<div class="sh-row ${e.hot.includes(k + "." + v) ? "hot" : ""}"><span>${NAME[v]}</span><span>${sp[v]}</span></div>`).join("") + "</div>").join("");
+      $("sh-note").textContent = `${idx + 1} / ${steps.length} · ${e.note}`;
+      const fin = idx === steps.length - 1, m = e.spaces[0];
+      ST.stat("sh-o1", fin ? String(m.g) : "…"); ST.stat("sh-o2", fin ? String(m.h) : "…"); ST.stat("sh-o3", fin ? String(m.s) : "…"); ST.stat("sh-o4", e.spaces.length + "<small>개</small>");
+    };
+    const reset = () => { steps = shareRun(mode()); idx = 0; render(); };
+    reset();
+    $("sh-step").onclick = () => { if (idx < steps.length - 1) idx++; else idx = 0; render(); };
+    $("sh-reset").onclick = reset;
+  }
+
+  /* 스레드 모델 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const model = ST.seg("md-model", draw), cores = ST.range("md-cores", (v) => v + "개", draw), io = ST.range("md-io", (v) => v + "단위", draw);
+    view = ST.canvas("#cv-md", (ctx, w, h) => {
+      const P = ST.palette(), cols = [P.c1, P.c2, P.c3, P.c4, P.c5], r = modelSim(model(), cores(), io(), 3), end = Math.max(1, r.end);
+      const ch = ST.chart(ctx, { x: 58, y: 12, w: w - 76, h: h - 58 }, { x: [0, Math.max(end, 10)], y: [0, 5], yTicks: [], xLabel: "시간(단위)" });
+      const laneH = ch.box.h / 5, bh = laneH * 0.62;
+      const hatch = (x, yy, ww) => { ctx.save(); ctx.beginPath(); ctx.rect(x, yy, ww, bh); ctx.clip(); ctx.strokeStyle = P.dim; ctx.globalAlpha = 0.55; for (let s = -bh; s < ww + bh; s += 6) { ctx.beginPath(); ctx.moveTo(x + s, yy + bh); ctx.lineTo(x + s + bh, yy); ctx.stroke(); } ctx.restore(); ctx.strokeStyle = P.border; ctx.strokeRect(x, yy, ww, bh); };
+      r.seg.forEach((segs, i) => {
+        const yy = ch.box.y + i * laneH + (laneH - bh) / 2;
+        ST.text(ctx, "스레드 " + (i + 1), 6, yy + bh / 2, { size: 11.5, bold: true });
+        segs.forEach((g) => { const x = ch.X(g.a), ww = ch.X(g.b) - x; if (g.s === "run") { ctx.fillStyle = cols[i]; ctx.fillRect(x, yy, ww, bh); } else if (g.s === "ready") { ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = cols[i]; ctx.fillRect(x, yy, ww, bh); ctx.restore(); } else hatch(x, yy, ww); });
+      });
+      ST.stat("md-o1", r.end + "<small>단위</small>"); ST.stat("md-o2", ST.pct(r.work / (cores() * r.end), 0)); ST.stat("md-o3", r.kthreads + "<small>개</small>");
+    }, { aspect: 0.42, minHeight: 250, maxHeight: 320 });
+  }
+
+  /* 암달·구스타프슨·USL */
+  {
+    const BETA = [0, 0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03];
+    let view = null; const draw = () => view && view.redraw();
+    const law = ST.seg("am-law", draw), p = ST.range("am-p", (v) => v + "%", draw), b = ST.range("am-b", (i) => String(BETA[i]), draw);
+    view = ST.canvas("#cv-am", (ctx, w, h) => {
+      const P = ST.palette(), L = law(), pp = p() / 100, be = BETA[b()], ns = OS.range(81, (k) => 2 ** (k / 8)), S = (n) => speedup(L, pp, be, n);
+      const best = bestN(L, pp, be, 1024), top = Math.max(4, S(best.n) * 1.15, L === "gustafson" ? S(1024) * 1.05 : 0);
+      ST.chart(ctx, null, { x: [1, 1024], y: [0, top], logX: true, xTicks: [1, 4, 16, 64, 256, 1024], xFmt: (v) => String(v), xLabel: "코어 수 n (로그 눈금)", yLabel: "속도 향상(배)",
+        series: [{ data: ns.map((n) => [n, Math.min(n, top * 1.2)]), color: P.dim, width: 1.2, dash: [5, 5] }, { data: ns.map((n) => [n, S(n)]), color: P.c1, width: 2.6 }],
+        vlines: [{ x: 8, color: P.faint, label: w < 480 ? "" : "8" }, { x: 64, color: P.faint, label: w < 480 ? "" : "64" }],
+        points: [{ x: best.n, y: best.s, color: P.c1, r: 5 }] });
+      ST.stat("am-o1", ST.fmt(S(8), 3) + "<small>배</small>"); ST.stat("am-o2", ST.fmt(S(64), 3) + "<small>배</small>");
+      ST.stat("am-o3", ST.fmt(best.s, 3) + `<small>배 · 코어 ${ST.num(best.n)}개</small>`); ST.stat("am-o4", ST.pct(S(8) / 8, 0));
+    }, { aspect: 0.45, minHeight: 270, maxHeight: 340 });
+  }
+
+  /* 스레드 풀 */
+  {
+    const NS = [4, 8, 16, 24, 32, 48, 64, 80, 96, 128, 192, 256];
+    let seed = 1, rows = [], view = null;
+    const run = () => { rows = NS.map((N) => poolSim({ lambda: lam(), cpu: 0.003, io: io() / 1000, threads: N, cores: 8, T: 2, seed })); if (view) view.redraw(); };
+    const n = ST.range("pl-n", (i) => NS[i] + "개", () => view && view.redraw()), lam = ST.range("pl-l", (v) => ST.num(v) + "건", () => run()), io = ST.range("pl-w", (v) => v + " ms", () => run());
+    run();
+    view = ST.canvas("#cv-pl", (ctx, w, h) => {
+      const P = ST.palette(), cur = NS[n()], H1 = (h - 110) / 2, cap = (N) => Math.min(N / (0.003 + io() / 1000), 8 / 0.003), ytop = Math.max(lam(), cap(256)) * 1.12;
+      const base = { x: [4, 256], logX: true, xTicks: [4, 8, 16, 32, 64, 128, 256], xFmt: (v) => String(v), vlines: [{ x: cur, color: P.dim }] };
+      ST.chart(ctx, { x: 58, y: 22, w: w - 76, h: H1 }, Object.assign({}, base, { y: [0, ytop], yFmt: (v) => ST.kn(v), xFmt: () => "", yLabel: "건/초",
+        series: [{ data: OS.linspace(Math.log2(4), 8, 60).map((e) => [2 ** e, cap(2 ** e)]), color: P.dim, width: 1.2, dash: [5, 5] }, { data: rows.map((r, i) => [NS[i], r.thr]), color: P.c1, width: 2.2 }],
+        hlines: [{ y: lam(), color: P.faint, label: "요청률" }], points: rows.map((r, i) => ({ x: NS[i], y: r.thr, color: P.c1, r: NS[i] === cur ? 6 : 3.5 })) }));
+      ST.text(ctx, "처리량", 58, 11, { size: 12.5, bold: true });
+      const y2 = 22 + H1 + 40, lat = rows.map((r) => Math.max(10, Math.min(1e5, r.p99)));
+      ST.chart(ctx, { x: 58, y: y2, w: w - 76, h: H1 }, Object.assign({}, base, { y: [10, 1e5], logY: true, yFmt: (v) => (v >= 1000 ? v / 1000 + "s" : v + "ms"), xLabel: "스레드 풀 크기 N (로그 눈금)",
+        series: [{ data: rows.map((r, i) => [NS[i], lat[i]]), color: P.c2, width: 2.2 }], points: rows.map((r, i) => ({ x: NS[i], y: lat[i], color: P.c2, r: NS[i] === cur ? 6 : 3.5 })) }));
+      ST.text(ctx, "p99 응답 시간", 58, y2 - 11, { size: 12.5, bold: true });
+      const r = rows[n()], ms = (v) => (v >= 1000 ? ST.fmt(v / 1000, 3) + "<small> s</small>" : ST.fmt(v, 3) + "<small> ms</small>");
+      ST.stat("pl-o1", ST.num(r.thr) + "<small>건/초</small>"); ST.stat("pl-o2", ms(r.p50)); ST.stat("pl-o3", ms(r.p99)); ST.stat("pl-o4", ST.pct(r.util, 0));
+    }, { aspect: 0.62, minHeight: 380, maxHeight: 460 });
+    $("pl-go").onclick = () => { seed++; run(); };
+  }
+
+  /* 이벤트 루프 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const f = ST.range("lp-f", (v) => v / 2 + "%", draw), lam = ST.range("lp-l", (v) => v + "건", draw), wk = ST.seg("lp-w", draw);
+    view = ST.canvas("#cv-lp", (ctx, w, h) => {
+      const P = ST.palette(), o = { lambda: lam(), heavy: f() / 200, heavyMs: 40, T: 20, seed: 7, workers: +wk() };
+      const a = loopSim(Object.assign({ mode: "inline" }, o)), b = loopSim(Object.assign({ mode: "offload" }, o));
+      const cdf = (x) => { const s = OS.sorted(x); return s.map((v, i) => [Math.max(10, Math.min(5000, v)), (i + 1) / s.length]); };
+      ST.chart(ctx, null, { x: [10, 5000], y: [0, 1], logX: true, xTicks: [10, 20, 50, 100, 200, 500, 1000, 2000, 5000], xFmt: (v) => (v >= 1000 ? v / 1000 + "s" : String(v)), yFmt: (v) => Math.round(v * 100) + "%", xLabel: "일반 요청의 응답 시간 (ms, 로그 눈금)", yLabel: "누적 비율",
+        hlines: [{ y: 0.99, color: P.faint, label: w < 480 ? "" : "99%" }, { y: 0.5, color: P.faint }],
+        series: [{ data: cdf(a.lat), color: P.c1, width: 2.5 }, { data: cdf(b.lat), color: P.c2, width: 2.5, dash: [6, 3] }] });
+      const ms = (v) => (v >= 1000 ? ST.fmt(v / 1000, 3) + "<small> s</small>" : ST.fmt(v, 3) + "<small> ms</small>");
+      ST.stat("lp-o1", ms(a.p99)); ST.stat("lp-o2", ms(b.p99)); ST.stat("lp-o3", ST.pct(a.util, 0)); ST.stat("lp-o4", b.heavyN ? ms(b.hp50) : "썸네일 없음");
+    }, { aspect: 0.45, minHeight: 270, maxHeight: 340 });
+  }
+
+  /* ---------- 계산 함수(검사 스크립트가 꺼내 쓴다) ---------- */
+  // worker를 fork 또는 스레드로 실행한 뒤 단계별 메모리 상태. hot: 이 단계에서 바뀐 칸("공간번호.변수")
+  function shareRun(mode) {
+    const steps = [], sp = [{ name: "main 프로세스", g: 0, h: 0, s: 0 }];
+    const snap = (note, hot) => steps.push({ spaces: sp.map((o) => ({ ...o })), note, hot: hot || [] });
+    snap("g, *h, s를 모두 0으로 만들었다.");
+    if (mode === "fork") { sp.push({ name: "자식 프로세스(worker)", g: 0, h: 0, s: 0, t: 1000 }); snap("fork: 주소 공간 전체가 복제됐다. 포인터 h와 &s의 값(주소)도 그대로 복사됐다.", ["1.g", "1.h", "1.s", "1.t"]); }
+    else { sp[0].name = "main 프로세스(스레드 2개)"; sp[0].t = 1000; snap("pthread_create: 같은 주소 공간 안에 worker의 스택이 하나 더 생겼다.", ["0.t"]); }
+    const W = mode === "fork" ? 1 : 0;
+    sp[W].g += 1; snap("worker: g += 1", [W + ".g"]);
+    sp[W].h += 10; snap("worker: *h += 10", [W + ".h"]);
+    sp[W].s += 100; snap("worker: *arg += 100 (arg는 main의 s를 가리킨다)", [W + ".s"]);
+    if (mode === "fork") sp.pop(); else delete sp[0].t;
+    snap(mode === "fork" ? "main이 wait한 뒤 읽은 값: 자식이 바꾼 것은 자식의 사본뿐이었다." : "main이 join한 뒤 읽은 값: worker가 바꾼 바로 그 메모리다. worker의 스택(t)은 사라졌다.", ["0.g", "0.h", "0.s"]);
+    return steps;
+  }
+  // 사용자 스레드 5개: 계산 comp → I/O io → 계산 comp. 시간은 정수 단위, 계산은 빼앗기지 않는다
+  function modelSim(model, cores, io, comp) {
+    const M = 5, slots = model === "n1" || model === "n1nb" ? 1 : cores, hold = model === "n1";
+    const th = OS.range(M, () => ({ ph: 0, rem: comp, st: "ready", until: 0, seg: [] })), ready = OS.range(M, (i) => i), run = new Array(slots).fill(-1);
+    let t = 0;
+    const mark = (x, s) => { const L = x.seg[x.seg.length - 1]; if (L && L.s === s && L.b === t) L.b = t + 1; else x.seg.push({ s, a: t, b: t + 1 }); };
+    while (th.some((x) => x.ph < 3) && t < 5000) {
+      th.forEach((x, i) => { if (x.st === "io" && x.until <= t) { x.ph = 2; x.rem = comp; if (hold) x.st = "run"; else { x.st = "ready"; ready.push(i); } } });
+      for (let s = 0; s < slots; s++) if (run[s] === -1 && ready.length) { const i = ready.shift(); run[s] = i; th[i].st = "run"; }
+      th.forEach((x) => { if (x.st === "run") { mark(x, "run"); x.rem--; } else if (x.st === "io") mark(x, "io"); else if (x.st === "ready") mark(x, "ready"); });
+      for (let s = 0; s < slots; s++) {
+        const i = run[s]; if (i < 0) continue; const x = th[i]; if (x.st !== "run" || x.rem > 0) continue;
+        if (x.ph === 0) { x.ph = 1; x.st = "io"; x.until = t + 1 + io; if (!hold) run[s] = -1; } else { x.ph = 3; x.st = "done"; run[s] = -1; }
+      }
+      t++;
+    }
+    return { seg: th.map((x) => x.seg), end: t, kthreads: model === "11" ? M : model === "mn" ? Math.min(cores, M) : 1, work: 2 * M * comp };
+  }
+  // 암달·구스타프슨·USL의 속도 향상
+  function speedup(law, p, beta, n) { if (law === "gustafson") return 1 - p + p * n; const b = law === "usl" ? beta : 0; return n / (1 + (1 - p) * (n - 1) + b * n * (n - 1)); }
+  // 코어 1..max 가운데 가장 빠른 코어 수
+  function bestN(law, p, beta, max) { let n = 1, s = speedup(law, p, beta, 1); for (let k = 2; k <= max; k++) { const v = speedup(law, p, beta, k); if (v > s + 1e-12) { s = v; n = k; } } return { n, s }; }
+  // 스레드 풀: 요청은 스레드를 잡고 → CPU(cores개, 선착순) → 대기(io) → 스레드를 놓는다. 시간 단위는 초
+  function poolSim(o) {
+    const r = OS.rng(o.seed || 1), T = o.T, w0 = T / 3, H = [];
+    const push = (t, k, i) => { H.push([t, k, i]); let j = H.length - 1; while (j) { const q = (j - 1) >> 1; if (H[q][0] <= H[j][0]) break; const x = H[q]; H[q] = H[j]; H[j] = x; j = q; } };
+    const pop = () => { const top = H[0], last = H.pop(); if (H.length) { H[0] = last; let j = 0; for (;;) { const a = 2 * j + 1, b = a + 1; let m = j; if (a < H.length && H[a][0] < H[m][0]) m = a; if (b < H.length && H[b][0] < H[m][0]) m = b; if (m === j) break; const x = H[m]; H[m] = H[j]; H[j] = x; j = m; } } return top; };
+    const req = [];
+    for (let s = r.exp(1 / o.lambda); s < T; s += r.exp(1 / o.lambda)) req.push({ a: s, c: r.exp(o.cpu), w: o.io > 0 ? r.exp(o.io) : 0, done: 0 });
+    req.forEach((q, i) => push(q.a, 0, i));
+    let freeT = o.threads, freeC = o.cores, busy = 0, tqh = 0, cqh = 0; const tq = [], cq = [];
+    const clip = (a, b) => Math.max(0, Math.min(b, T) - Math.max(a, w0));
+    const startCpu = (i, now) => { const e = now + req[i].c; busy += clip(now, e); push(e, 1, i); };
+    const toCpu = (i, now) => { if (freeC > 0) { freeC--; startCpu(i, now); } else cq.push(i); };
+    while (H.length) {
+      const [now, k, i] = pop();
+      if (k === 0) { if (freeT > 0) { freeT--; toCpu(i, now); } else tq.push(i); }
+      else if (k === 1) { if (cqh < cq.length) startCpu(cq[cqh++], now); else freeC++; push(now + req[i].w, 2, i); }
+      else { req[i].done = now; if (tqh < tq.length) toCpu(tq[tqh++], now); else freeT++; }
+    }
+    const lat = req.filter((q) => q.a >= w0).map((q) => (q.done - q.a) * 1000);
+    const thr = req.filter((q) => q.done >= w0 && q.done < T).length / (T - w0);
+    return { thr, p50: OS.quantile(lat, 0.5), p99: OS.quantile(lat, 0.99), util: busy / (o.cores * (T - w0)), n: req.length, lat };
+  }
+  // 이벤트 루프: 콜백은 선착순으로 하나씩. 일반 요청 = 콜백 0.5 ms → DB 20 ms → 콜백 0.5 ms
+  // 썸네일 요청 = 콜백 0.5 ms + 계산 heavyMs(inline: 루프에서, offload: 작업자 스레드에서) → 콜백 0.5 ms
+  function loopSim(o) {
+    const r = OS.rng(o.seed || 1), T = o.T, w0 = T / 5, CB = 0.0005, DB = 0.02, HV = o.heavyMs / 1000, inline = o.mode === "inline", H = [];
+    const push = (t, k, i) => { H.push([t, k, i]); let j = H.length - 1; while (j) { const q = (j - 1) >> 1; if (H[q][0] <= H[j][0]) break; const x = H[q]; H[q] = H[j]; H[j] = x; j = q; } };
+    const pop = () => { const top = H[0], last = H.pop(); if (H.length) { H[0] = last; let j = 0; for (;;) { const a = 2 * j + 1, b = a + 1; let m = j; if (a < H.length && H[a][0] < H[m][0]) m = a; if (b < H.length && H[b][0] < H[m][0]) m = b; if (m === j) break; const x = H[m]; H[m] = H[j]; H[j] = x; j = m; } } return top; };
+    const req = [];
+    for (let s = r.exp(1 / o.lambda); s < T; s += r.exp(1 / o.lambda)) req.push({ a: s, heavy: r() < o.heavy, done: 0 });
+    req.forEach((q, i) => push(q.a, 0, i));
+    const cbq = [], wq = []; let cbh = 0, wqh = 0, loopBusy = false, cur = null, freeW = o.workers || 4, busy = 0;
+    const clip = (a, b) => Math.max(0, Math.min(b, T) - Math.max(a, w0));
+    const kick = (now) => { if (loopBusy || cbh >= cbq.length) return; cur = cbq[cbh++]; const q = req[cur[0]], d = cur[1] === 0 ? CB + (q.heavy && inline ? HV : 0) : CB; loopBusy = true; busy += clip(now, now + d); push(now + d, 1, -1); };
+    const work = (i, now) => { if (freeW > 0) { freeW--; push(now + HV, 3, i); } else wq.push(i); };
+    while (H.length) {
+      const [now, k, i] = pop();
+      if (k === 0) cbq.push([i, 0]);
+      else if (k === 1) {
+        loopBusy = false; const [j, kind] = cur, q = req[j];
+        if (kind === 1) q.done = now;
+        else if (!q.heavy) push(now + DB, 2, j);
+        else if (inline) cbq.push([j, 1]);
+        else work(j, now);
+      } else if (k === 2) cbq.push([i, 1]);
+      else { cbq.push([i, 1]); if (wqh < wq.length) push(now + HV, 3, wq[wqh++]); else freeW++; }
+      kick(now);
+    }
+    const win = req.filter((q) => q.a >= w0), lat = win.filter((q) => !q.heavy).map((q) => (q.done - q.a) * 1000), hl = win.filter((q) => q.heavy).map((q) => (q.done - q.a) * 1000);
+    return { lat, p50: OS.quantile(lat, 0.5), p99: OS.quantile(lat, 0.99), hp50: hl.length ? OS.quantile(hl, 0.5) : 0, heavyN: hl.length, util: busy / (T - w0) };
+  }
+})();
+</script>
+</body>
+</html>

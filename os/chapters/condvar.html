@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>조건 변수와 세마포어 · OSBook</title>
+<meta name="description" content="바쁜 대기와 잠자기, 조건 변수의 wait·signal, 잃어버린 깨우기와 while로 다시 확인하는 이유, 유한 버퍼의 크기와 처리량, 세마포어와 연결 풀, 읽기-쓰기 문제와 모니터를 실행 순서를 직접 바꿔 보며 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<style>
+  .ex-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); padding: 14px 16px 6px; }
+  .ex-th { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); overflow: hidden; min-width: 0; }
+  .ex-th.is-run { border-color: var(--accent); }
+  .ex-th header { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; background: var(--surface); font-weight: 700; font-size: 14px; }
+  .ex-th header .btn { padding: 3px 10px; font-size: 13px; }
+  .ex-th .codebox { margin: 0; border: 0; border-radius: 0; font-size: 12.5px; padding: 8px 10px; white-space: pre; }
+  .ex-st { display: block; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+  .ex-shared { padding: 4px 16px 14px; font-family: var(--mono); font-size: 13px; color: var(--text-dim); display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .ex-msg { margin: 0 16px 14px; padding: 8px 12px; border-radius: 8px; font-size: 14px; background: var(--surface); }
+  .ex-msg.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .ex-msg.bad { background: color-mix(in srgb, var(--bad) 13%, transparent); }
+  .ex-sep { color: var(--text-faint); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="condvar">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 09</div>
+    <h1>조건 변수와 세마포어</h1>
+    <p class="lead">모아앨범 서버에서는 업로드를 받는 스레드가 사진을 작업 큐에 넣고, 썸네일 스레드가 하나씩 꺼내 작은 그림을 만든다. 큐가 비어 있으면 썸네일 스레드는 기다려야 한다. 그런데 어떻게 기다릴까? 큐를 계속 들여다보면 CPU를 헛되이 태운다. 잠들면 누가, 언제 깨워 줄까? 깨우는 신호가 잠들기 바로 직전에 지나가 버리면? <a href="locks.html">8장</a>의 락은 두 스레드가 <b>동시에</b> 들어가지 못하게 막는 도구였다. 이 장에서는 한 스레드가 다른 스레드의 일이 <b>끝날 때까지</b> 기다리게 하는 도구, 조건 변수와 세마포어를 배운다.</p>
+    <ul class="objectives">
+      <li>바쁜 대기와 잠자기의 비용을 비교하고, 각각이 맞는 상황을 판단한다.</li>
+      <li>조건 변수의 <code>wait</code>가 뮤텍스를 함께 받는 이유와 잃어버린 깨우기를 설명한다.</li>
+      <li>깨어난 뒤 조건을 <code>while</code>로 다시 확인해야 하는 이유(메사 의미론, 가짜 깨우기)를 안다.</li>
+      <li>유한 버퍼 생산자-소비자를 조건 변수 두 개로 올바르게 짜고, 버퍼 크기가 처리량에 주는 영향을 계산한다.</li>
+      <li>세마포어로 상호 배제, 순서 맞추기, 자원 세기를 구현하고 연결 풀에서 기다릴 확률을 추정한다.</li>
+      <li>읽기-쓰기 문제와 모니터를 알고, 언어마다 제공하는 도구와 연결한다.</li>
+    </ul>
+  </header>
+
+  <section id="waiting">
+    <h2>기다리는 두 가지 방법</h2>
+    <p>썸네일 스레드가 할 일이 없을 때 가장 쉽게 떠올리는 코드는 이렇다. 큐가 빌 동안 계속 확인한다.</p>
+    <pre class="codebox"><span class="k">while</span> (queue_empty(&amp;q))
+    ;                       <span class="c">// 아무것도 하지 않고 다시 확인한다</span>
+photo = queue_pop(&amp;q);</pre>
+    <p>이런 기다림을 <span class="term">바쁜 대기</span><span class="en">(busy waiting, spinning)</span>라고 한다. 코드는 틀리지 않았다(큐 확인 자체는 락으로 보호한다고 하자). 문제는 비용이다. 반복문을 도는 동안 스레드는 CPU 위에 앉아 있고, 스케줄러가 보기에는 열심히 일하는 스레드와 구별되지 않는다. 같은 코어에서 돌아야 할 다른 스레드는 그동안 기다린다.</p>
+    <p>다른 방법은 <b>잠드는 것</b>이다. 스레드가 커널에게 “조건이 바뀌면 깨워 달라”고 말하고 실행 대기열에서 빠진다. 잠든 스레드는 CPU를 전혀 쓰지 않는다. 그 대신 잠들고 깨는 데 시스템 콜과 문맥 교환(<a href="process.html">3장</a>)이 들고, 깨워 줄 누군가가 반드시 있어야 한다. 이 장의 대부분은 이 “누군가”를 틀림없이 만드는 이야기다.</p>
+    <p>그림 9-1은 코어 하나를 썸네일 스레드와 백업 압축 스레드가 라운드 로빈(<a href="scheduling.html">5장</a>)으로 나눠 쓰는 110 ms를 계산한 것이다. 타임 슬라이스는 10 ms, 사진 한 장의 썸네일에는 CPU 20 ms가 들고, 사진은 12 ms와 63 ms에 들어온다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:620px" role="img" aria-label="바쁜 대기와 잠자기에서 한 코어의 110밀리초 동안 누가 CPU를 썼는지 비교한 타임라인">
+        <g class="t" style="font-weight:700"><text x="12" y="75">바쁜 대기</text><text x="12" y="155">잠자기</text></g>
+        <g class="t-dim" style="font-size:12px"><text x="12" y="93">백업 50 ms</text><text x="12" y="173">백업 70 ms</text></g>
+        <rect x="100" y="50" width="60" height="40" rx="3" class="f-bad-soft"/><text x="130" y="75" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">헛돎</text><rect x="160" y="50" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="190" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="220" y="50" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="250" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="280" y="50" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="310" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="340" y="50" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="370" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="400" y="50" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="430" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="460" y="50" width="18" height="40" rx="3" class="f-bad-soft"/><rect x="478" y="50" width="42" height="40" rx="3" style="fill:var(--c1)"/><rect x="520" y="50" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="550" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="580" y="50" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="610" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="640" y="50" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="670" y="75" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="700" y="50" width="18" height="40" rx="3" style="fill:var(--c1)"/><rect x="718" y="50" width="42" height="40" rx="3" class="f-bad-soft"/><rect x="100" y="130" width="120" height="40" rx="3" style="fill:var(--c2)"/><text x="160" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="220" y="130" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="250" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="280" y="130" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="310" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="340" y="130" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="370" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="400" y="130" width="120" height="40" rx="3" style="fill:var(--c2)"/><text x="460" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="520" y="130" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="550" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="580" y="130" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="610" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text><rect x="640" y="130" width="60" height="40" rx="3" style="fill:var(--c1)"/><text x="670" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">썸네일</text><rect x="700" y="130" width="60" height="40" rx="3" style="fill:var(--c2)"/><text x="730" y="155" text-anchor="middle" class="t" style="font-size:12px;fill:var(--bg-elev);font-weight:700">백업</text>
+        <g class="s-acc"><path d="M172 22 V122"/><path d="M478 22 V122"/></g>
+        <g class="t-acc" style="font-size:12px"><text x="176" y="30">사진 1 도착 (12 ms)</text><text x="482" y="30">사진 2 도착 (63 ms)</text></g>
+        <path d="M100 196 H760" class="s-axis"/>
+        <g class="t-mono" text-anchor="middle" style="font-size:11px"><text x="100" y="212">0</text><text x="160" y="212">10</text><text x="220" y="212">20</text><text x="280" y="212">30</text><text x="340" y="212">40</text><text x="400" y="212">50</text><text x="460" y="212">60</text><text x="520" y="212">70</text><text x="580" y="212">80</text><text x="640" y="212">90</text><text x="700" y="212">100</text><text x="760" y="212">110 ms</text></g>
+      </svg></div>
+      <figcaption><b>그림 9-1.</b> 같은 사진 두 장, 같은 스케줄러. 바쁜 대기에서는 할 일이 없는 썸네일 스레드도 제 차례마다 CPU를 받아 헛돈다(붉은 칸 20 ms). 잠자기에서는 그 시간이 백업에 돌아간다. 사진 한 장이 끝날 때까지 걸린 시간은 평균 39 ms와 37.5 ms로 거의 같다.</figcaption>
+    </figure>
+    <p>잠자기가 늘 이기는 것은 아니다. 기다림이 아주 짧다면, 잠들고 깨는 비용(시스템 콜과 문맥 교환, 캐시가 식는 비용을 합쳐 대략 수 µs)보다 몇백 ns를 도는 편이 싸다. 그리고 바쁜 대기가 의미가 있으려면 <b>기다리는 동안 다른 코어에서 조건을 바꿔 줄 스레드가 돌고 있어야 한다.</b> 코어가 하나뿐이면 내가 도는 동안 상대는 실행될 수 없으니, 타임 슬라이스를 다 쓸 때까지 결코 조건이 바뀌지 않는다. 그래서 커널의 스핀락은 짧은 임계 구역에만 쓰고, 사용자 프로그램의 락은 잠깐 돌다가 잠드는 두 단계 방식을 쓴다(<a href="locks.html">8장</a>).</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">사진이 평균 초당 5장 들어오고 한 장에 CPU 40 ms가 든다. 썸네일 작업에 드는 CPU는 20%다. 썸네일 스레드가 바쁜 대기를 하면, 같은 코어를 나눠 쓰는 백업 스레드는 CPU를 대략 얼마나 쓸까?</p><p class="wi-hint">답을 고른 뒤 아래 시뮬레이터에서 사진 속도를 5장으로 두고 두 막대를 비교해 보자.</p><div class="opts">
+      <button class="opt">약 80%</button><button class="opt" data-correct>약 50%</button><button class="opt">약 20%</button>
+    </div><div class="quiz-exp">라운드 로빈은 실행할 수 있는 스레드에게 차례를 고르게 준다. 바쁜 대기를 하는 썸네일 스레드는 할 일이 있든 없든 늘 실행할 수 있는 상태이므로, 백업 스레드는 CPU의 절반만 받는다. 썸네일 작업에 쓰는 20%를 뺀 나머지 약 30%는 헛돈다. 잠자기라면 백업이 약 80%를 쓴다.</div></div>
+
+    <div class="sim" id="sim-spin">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>바쁜 대기는 CPU를 얼마나 태울까</h3></div>
+      <div class="sim-view"><canvas id="cv-spin"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>썸네일 작업</span><span><i style="background:var(--c2)"></i>백업 압축</span><span><i style="background:var(--bad)"></i>헛돎(바쁜 대기)</span><span><i style="background:var(--text-faint)"></i>쉼</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>사진이 들어오는 속도 <output id="sp-rate-out"></output></span><input type="range" id="sp-rate" min="1" max="12" value="5"></label>
+        <label class="ctrl"><span>타임 슬라이스 <output id="sp-q-out"></output></span><input type="range" id="sp-q" min="1" max="20" value="4"></label>
+        <div class="ctrl"><span>위 타임라인에 보일 방식</span><div class="seg" id="sp-mode"><button data-value="spin" class="on">바쁜 대기</button><button data-value="sleep">잠자기</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="sp-go">사진 도착 시각 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">백업이 쓴 CPU (바쁜 대기 / 잠자기)</span><span class="v" id="sp-o1">—</span></div>
+        <div class="stat"><span class="k">헛돈 CPU</span><span class="v" id="sp-o2">—</span></div>
+        <div class="stat"><span class="k">사진 한 장의 평균 지연 (바쁜 대기 / 잠자기)</span><span class="v" id="sp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 사진 속도를 1장에서 12장까지 올려 보자. 바쁜 대기에서 백업은 늘 50% 근처에 머물고, 잠자기에서는 썸네일 작업이 쓰고 남은 만큼을 모두 가져간다. ② 12장 가까이 가면 두 방식 모두 지연이 크게 늘어난다. 라운드 로빈에서 썸네일 스레드가 받을 수 있는 CPU가 절반이라, 일감(초당 12 × 40 ms = 48%)이 그 한계에 다가가기 때문이다. ③ 타임 슬라이스를 바꿔도 헛돈 CPU의 비율은 거의 그대로다. 모형: 코어 1개, 실행 대기열은 선착순 라운드 로빈, 사진은 포아송 과정으로 도착(60초 분량), 한 장에 CPU 40 ms. 잠든 스레드는 사진이 오면 대기열 끝에 서고, 잠들고 깨는 비용은 0으로 두었다.</div>
+    </div>
+  </section>
+
+  <section id="condvar">
+    <h2>조건 변수: 기다리는 줄</h2>
+    <p>잠들기로 했다면 “무엇을 기다리는지”와 “누가 깨우는지”를 정해야 한다. 이것을 정리한 도구가 <span class="term">조건 변수</span><span class="en">(condition variable)</span>다. 이름과 달리 조건 변수는 조건을 담지 않는다. 조건은 <code>count == 0</code>처럼 공유 변수로 표현하고, 그 변수는 뮤텍스가 지킨다. 조건 변수는 <b>그 조건이 바뀌기를 기다리는 스레드들의 줄</b>일 뿐이다. POSIX 스레드에서는 세 가지 연산을 쓴다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>연산</th><th>하는 일</th></tr></thead>
+      <tbody>
+        <tr><td><code>pthread_cond_wait(&amp;cv, &amp;m)</code></td><td>쥐고 있던 뮤텍스 <code>m</code>을 놓고 <code>cv</code>의 줄에 서서 잠든다. 이 두 동작은 <b>나눌 수 없이 한 번에</b> 일어난다. 깨어나면 돌아오기 전에 <code>m</code>을 다시 잡는다.</td></tr>
+        <tr><td><code>pthread_cond_signal(&amp;cv)</code></td><td><code>cv</code>에서 기다리는 스레드를 적어도 하나 깨운다. 기다리는 스레드가 없으면 <b>아무 일도 일어나지 않는다</b>.</td></tr>
+        <tr><td><code>pthread_cond_broadcast(&amp;cv)</code></td><td><code>cv</code>에서 기다리는 스레드를 모두 깨운다.</td></tr>
+      </tbody>
+    </table></div>
+    <p>쓰는 모양은 거의 정해져 있다. 기다리는 쪽은 뮤텍스를 잡고 조건을 확인한 뒤, 조건이 맞지 않으면 <code>wait</code>한다. 깨우는 쪽은 뮤텍스를 잡고 공유 변수를 바꾼 뒤 <code>signal</code>한다.</p>
+    <pre class="codebox"><span class="c">/* 썸네일 스레드(소비자) */</span>                 <span class="c">/* 업로드 스레드(생산자) */</span>
+pthread_mutex_lock(&amp;m);                       pthread_mutex_lock(&amp;m);
+<span class="k">while</span> (count == <span class="n">0</span>)                           put(photo);       <span class="c">// count++</span>
+    pthread_cond_wait(&amp;fill, &amp;m);             pthread_cond_signal(&amp;fill);
+photo = take();     <span class="c">// count--</span>                   pthread_mutex_unlock(&amp;m);
+pthread_mutex_unlock(&amp;m);</pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:640px" role="img" aria-label="pthread_cond_wait를 부른 스레드가 뮤텍스를 놓고 잠들었다가, 깨어나 뮤텍스를 다시 잡고 돌아오기까지의 네 단계">
+        <defs><marker id="cv-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker></defs>
+        <rect x="20" y="70" width="160" height="80" rx="10" class="f-acc-soft"/><rect x="220" y="70" width="160" height="80" rx="10" class="f-surface s-line"/><rect x="420" y="70" width="160" height="80" rx="10" class="f-surface s-line"/><rect x="620" y="70" width="160" height="80" rx="10" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="100" y="102">① 락을 쥐고 확인</text><text x="300" y="102">② 줄에 서서 잠듦</text><text x="500" y="102">③ 깨어남</text><text x="700" y="102">④ 락을 다시 잡음</text></g>
+        <g class="t-dim" text-anchor="middle" style="font-size:12.5px"><text x="100" y="124">count == 0 이다</text><text x="300" y="124">락은 이미 놓았다</text><text x="500" y="124">락을 기다리는 중</text><text x="700" y="124">조건을 다시 확인</text></g>
+        <g class="s-acc" marker-end="url(#cv-a)"><path d="M182 110 H216"/><path d="M382 110 H416"/><path d="M582 110 H616"/></g>
+        <rect x="160" y="22" width="260" height="32" rx="8" class="f-warn-soft"/><text x="290" y="43" text-anchor="middle" class="t" style="font-size:12.5px">①→② 락 놓기와 잠들기는 한 번에</text>
+        <text x="500" y="182" text-anchor="middle" class="t-dim" style="font-size:12.5px">다른 스레드의 signal</text><path d="M500 170 V154" class="s-acc" marker-end="url(#cv-a)"/>
+        <path d="M700 152 C700 226 100 226 100 154" class="s-line" stroke-dasharray="5 5" marker-end="url(#cv-a)"/><text x="400" y="240" text-anchor="middle" class="t-dim" style="font-size:12.5px">while: 조건이 여전히 거짓이면 다시 ①로</text>
+      </svg></div>
+      <figcaption><b>그림 9-2.</b> <code>pthread_cond_wait</code> 한 번의 일생. ①에서 ②로 넘어가는 사이에 틈이 없다는 것이 핵심이다. ③에서 ④ 사이에는 다른 스레드가 먼저 락을 잡고 공유 변수를 바꿀 수 있으므로, ④에서 조건을 다시 확인한다.</figcaption>
+    </figure>
+    <p>조건 변수에는 <b>기억이 없다.</b> 아무도 기다리지 않을 때 보낸 <code>signal</code>은 그냥 사라진다. 그래서 “조건이 이미 참인지”는 언제나 공유 변수로 확인해야 하고, 조건 변수에는 “지금 기다릴 필요가 있을 때만” 줄을 선다. 이 규칙을 어기면 다음 절의 문제가 생긴다.</p>
+  </section>
+
+  <section id="lost">
+    <h2>잃어버린 깨우기</h2>
+    <p>뮤텍스 없이, 커널이 제공하는 가장 단순한 두 연산만으로 기다려 보자. <code>sleep()</code>은 호출한 스레드를 재우고, <code>wakeup(t)</code>는 잠든 스레드 <code>t</code>를 깨운다. <code>t</code>가 잠들어 있지 않으면 <code>wakeup</code>은 아무 일도 하지 않는다.</p>
+    <pre class="codebox"><span class="c">/* 소비자 */</span>                     <span class="c">/* 생산자 */</span>
+<span class="k">if</span> (count == <span class="n">0</span>)                 put();              <span class="c">// count++</span>
+    sleep();                      wakeup(consumer);
+take();                           </pre>
+    <p>소비자가 <code>count == 0</code>을 확인한 <b>직후</b>, 잠들기 <b>직전</b>에 CPU를 빼앗겼다고 하자. 생산자가 사진을 넣고 <code>wakeup</code>을 부르지만, 소비자는 아직 잠들지 않았으므로 깨우기는 허공으로 사라진다. 다시 차례가 온 소비자는 이미 낡은 판단(“비어 있다”)에 따라 잠든다. 큐에는 사진이 있는데 소비자는 영원히 잔다. 이것이 <span class="term">잃어버린 깨우기</span><span class="en">(lost wakeup)</span>다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 220" style="min-width:620px" role="img" aria-label="소비자가 비었음을 확인한 뒤 잠들기 전에 생산자가 넣고 깨우는 바람에 깨우기가 사라지는 실행 순서">
+        <g class="t" style="font-weight:700"><text x="16" y="72">소비자</text><text x="16" y="152">생산자</text></g>
+        <path d="M100 66 H780 M100 146 H780" class="s-line" stroke-dasharray="3 5"/>
+        <rect x="110" y="48" width="150" height="36" rx="8" class="f-acc-soft"/><text x="185" y="71" text-anchor="middle" class="t-mono">if (count == 0)</text>
+        <rect x="280" y="128" width="150" height="36" rx="8" class="f-acc2-soft"/><text x="355" y="151" text-anchor="middle" class="t-mono">put() → 1</text>
+        <rect x="450" y="128" width="150" height="36" rx="8" class="f-acc2-soft"/><text x="525" y="151" text-anchor="middle" class="t-mono">wakeup()</text>
+        <rect x="620" y="48" width="150" height="36" rx="8" class="f-bad-soft"/><text x="695" y="71" text-anchor="middle" class="t-mono">sleep()</text>
+        <g class="t-dim" text-anchor="middle" style="font-size:12.5px"><text x="185" y="106">“비어 있다”고 판단</text><text x="355" y="188">count는 1</text><text x="525" y="188">아무도 자지 않음 → 사라짐</text><text x="695" y="106">낡은 판단으로 잠듦</text></g>
+        <g class="t-mono" style="font-size:12px"><text x="110" y="24">① 확인</text><text x="280" y="24">② 넣기</text><text x="450" y="24">③ 깨우기</text><text x="620" y="24">④ 잠들기 → 영원히</text></g>
+      </svg></div>
+      <figcaption><b>그림 9-3.</b> 잃어버린 깨우기를 일으키는 실행 순서. 확인(①)과 잠들기(④) 사이에 틈이 있어서, 그 틈에 일어난 일(②, ③)을 소비자가 모른다.</figcaption>
+    </figure>
+    <p>그럼 확인할 때 뮤텍스를 잡으면 될까? 잠든 채로 뮤텍스를 쥐고 있으면 생산자가 영원히 들어오지 못하니, 잠들기 전에는 놓아야 한다. 그런데 “놓기”와 “잠들기”가 따로따로면 그 사이가 다시 틈이 된다. 해결책은 그림 9-2의 ①→②, 즉 <b>뮤텍스를 놓는 일과 줄에 서는 일을 한 번에 하는 것</b>이다. <code>pthread_cond_wait</code>가 뮤텍스를 인자로 받는 이유가 이것이다. 생산자도 같은 뮤텍스를 잡은 채로 공유 변수를 바꾸므로, 소비자가 확인하고 줄에 서는 동안에는 생산자가 끼어들 수 없다.</p>
+    <p>아래 시뮬레이터는 세 가지 코드에서 두 스레드가 만들 수 있는 <b>모든</b> 실행 순서를 하나도 빠짐없이 따라가 센다. 스레드가 락을 기다리거나 잠들어 있으면 그 스레드는 고를 수 없다. 버튼으로 직접 순서를 정해 실행해 볼 수도 있다.</p>
+
+    <div class="sim" id="sim-lost">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>모든 실행 순서를 세어 잃어버린 깨우기 찾기</h3></div>
+      <div class="sim-view" id="lo-view"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>소비자의 기다리는 코드</span><div class="seg" id="lo-var"><button data-value="naive" class="on">sleep/wakeup만</button><button data-value="unlock">락을 놓고 잠들기</button><button data-value="cv">조건 변수</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="lo-find">문제가 되는 순서 재생</button><button class="btn" id="lo-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가능한 실행 순서</span><span class="v" id="lo-o1">—</span></div>
+        <div class="stat"><span class="k">정상 종료</span><span class="v" id="lo-o2">—</span></div>
+        <div class="stat"><span class="k">영원히 잠듦</span><span class="v" id="lo-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘sleep/wakeup만’에서 문제가 되는 순서를 재생해 보자. 6가지 순서 가운데 1가지에서 소비자가 영원히 잠든다. ② ‘락을 놓고 잠들기’는 더 나빠진다. 확인은 락 안에서 했지만, 락을 놓은 뒤 잠들기 전까지의 틈에 생산자가 들어올 수 있어 6가지 중 2가지에서 잠든다. ③ ‘조건 변수’에서는 가능한 순서가 2가지로 줄고 둘 다 정상이다. 각 스레드의 ‘한 단계’ 버튼으로 순서를 직접 골라 볼 수 있다. 한 칸은 나눌 수 없는 동작 하나로 보았다. 실제 CPU에서는 <code>count == 0</code> 확인도 여러 명령으로 나뉘어 틈이 더 많다(<a href="race.html">7장</a>).</div>
+    </div>
+  </section>
+
+  <section id="buffer">
+    <h2>유한 버퍼와 while</h2>
+    <p>썸네일 큐를 끝없이 늘릴 수는 없다. 업로드가 몰리면 메모리가 바닥나기 때문이다. 그래서 큐에 칸 수(<code>MAX</code>)를 정하고, 큐가 차면 생산자도 기다리게 한다. 이것이 <span class="term">유한 버퍼</span><span class="en">(bounded buffer)</span>를 가운데 둔 <span class="term">생산자-소비자 문제</span><span class="en">(producer-consumer problem)</span>다. 이제 기다리는 조건이 두 가지다. 소비자는 “비어 있지 않음”을, 생산자는 “가득 차지 않음”을 기다린다. 올바른 코드는 다음과 같다.</p>
+    <pre class="codebox">pthread_cond_t fill, empty;     <span class="c">// 조건마다 줄을 따로 둔다</span>
+
+<span class="k">void</span> produce(photo_t p) {                 photo_t consume(<span class="k">void</span>) {
+    lock(&amp;m);                                  lock(&amp;m);
+    <span class="k">while</span> (count == MAX)                       <span class="k">while</span> (count == <span class="n">0</span>)
+        wait(&amp;empty, &amp;m);                          wait(&amp;fill, &amp;m);
+    put(p);                                    photo_t p = take();
+    signal(&amp;fill);    <span class="c">// 소비자를 깨운다</span>          signal(&amp;empty);   <span class="c">// 생산자를 깨운다</span>
+    unlock(&amp;m);                                unlock(&amp;m);
+}                                              <span class="k">return</span> p; }</pre>
+    <p>두 가지가 눈에 띈다. 조건을 <code>if</code>가 아니라 <code>while</code>로 확인한다는 것, 그리고 조건 변수를 두 개 쓴다는 것이다. 둘 다 장식이 아니다.</p>
+    <p><b>왜 while인가.</b> C. A. R. 호어가 1974년에 제안한 모니터에서는 <code>signal</code>을 받은 스레드가 <b>즉시</b> 실행되었다. 그러면 깨어난 순간 조건이 참이라고 믿어도 된다. 이것을 <span class="term">호어 의미론</span><span class="en">(Hoare semantics)</span>이라고 한다. 그러나 거의 모든 실제 시스템은 1980년 램프슨과 레델이 Mesa 언어의 경험을 정리한 방식, 곧 <span class="term">메사 의미론</span><span class="en">(Mesa semantics)</span>을 따른다. <code>signal</code>은 깨어날 스레드를 실행 대기열에 올릴 뿐이고, 그 스레드가 실제로 락을 다시 잡기 전에 <b>다른 스레드가 먼저 들어와 조건을 다시 거짓으로 만들 수 있다.</b> 소비자 A가 기다리는 동안 사진이 하나 들어와 A가 깨어났는데, 막 도착한 소비자 B가 락을 먼저 잡아 사진을 가져가 버리는 식이다. 게다가 POSIX는 <code>signal</code>이 없었는데도 <code>wait</code>가 돌아오는 <span class="term">가짜 깨우기</span><span class="en">(spurious wakeup)</span>를 허용한다. 그러니 깨어나면 조건을 다시 확인해야 한다. <code>while</code>은 그 확인을 빠뜨릴 수 없게 만든다.</p>
+    <p><b>왜 두 개인가.</b> 조건 변수가 하나뿐이면 생산자와 소비자가 같은 줄에 선다. 소비자가 사진을 꺼낸 뒤 <code>signal</code>로 “생산자”를 깨우려 했는데, 줄 맨 앞에 있던 것이 다른 <b>소비자</b>라면? 깨어난 소비자는 버퍼가 빈 것을 보고 다시 잠들고, 정작 깨워야 할 생산자는 계속 잔다. 결국 모두 잠든다. <code>broadcast</code>로 전부 깨우면 이 문제는 사라지지만, 깨어난 스레드 대부분이 곧바로 다시 잠드는 낭비가 생긴다. 조건마다 줄을 따로 두는 것이 정석이다.</p>
+
+    <div class="sim" id="sim-mesa">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>if와 while, 줄 하나와 둘</h3></div>
+      <div class="sim-view" id="me-view"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>코드</span><div class="seg" id="me-var"><button data-value="if2" class="on">if · 줄 둘</button><button data-value="w1s">while · 줄 하나 · signal</button><button data-value="w1b">while · 줄 하나 · broadcast</button><button data-value="w2s">while · 줄 둘</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="me-find">문제가 되는 순서 재생</button><button class="btn" id="me-reset">처음부터</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가능한 실행 순서</span><span class="v" id="me-o1">—</span></div>
+        <div class="stat"><span class="k">정상 종료</span><span class="v" id="me-o2">—</span></div>
+        <div class="stat"><span class="k">모두 잠듦</span><span class="v" id="me-o3">—</span></div>
+        <div class="stat"><span class="k">빈 버퍼에서 꺼냄</span><span class="v" id="me-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 버퍼는 1칸, 생산자는 사진 2장을 넣고 소비자 둘은 1장씩 꺼낸다. ① ‘if · 줄 둘’: 28가지 순서 중 4가지에서 소비자가 빈 버퍼에서 꺼낸다. 재생해 보면 깨어난 소비자가 락을 다시 잡기 전에 다른 소비자가 사진을 가져간다. ② ‘while · 줄 하나 · signal’: 오류는 없지만 30가지 중 2가지에서 세 스레드가 모두 잠든다. 소비자가 보낸 신호가 생산자가 아닌 다른 소비자에게 간다. ③ broadcast로 바꾸면 40가지 모두, ④ 줄을 둘로 나누면 28가지 모두 정상이다. 깨어난 스레드가 락을 기다리는 동안에는 ‘깨어남·락 대기’로 표시된다. 가짜 깨우기는 넣지 않았다. 넣으면 if 코드는 더 자주 틀린다.</div>
+    </div>
+    <p>이 시뮬레이터에서 틀린 순서는 전체의 일부일 뿐이다. 테스트를 백 번 돌려도 한 번도 안 걸릴 수 있다는 뜻이다. 동시성 버그는 “대부분 잘 돈다”가 아니라 “틀릴 수 있는 순서가 하나라도 있는가”로 판단해야 한다. 그래서 조건 변수는 규칙을 외워 기계적으로 쓴다. <b>공유 변수는 뮤텍스 안에서만 읽고 쓴다. 기다릴 때는 while로 확인한다. 조건마다 조건 변수를 따로 둔다. 상태를 바꾼 쪽이 signal한다.</b></p>
+  </section>
+
+  <section id="size">
+    <h2>버퍼는 몇 칸이어야 할까</h2>
+    <p>버퍼가 올바르게 돌아간다면 다음 질문은 크기다. 업로드 스레드와 썸네일 스레드의 평균 속도가 같다면 버퍼는 없어도 될 것 같다. 한쪽이 만들면 다른 쪽이 바로 받으면 되니까. 하지만 평균이 같아도 매번 걸리는 시간은 들쭉날쭉하다. 생산자가 한 장을 빨리 끝냈는데 소비자가 아직 바쁘면, 버퍼가 없으므로 생산자가 멈춘다. 소비자가 빨리 끝냈는데 생산자가 아직 만드는 중이면 소비자가 논다. 멈춘 시간과 논 시간은 나중에 되찾을 수 없다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">생산자와 소비자의 평균 속도는 같고, 한 장에 걸리는 시간은 지수분포를 따를 만큼 들쭉날쭉하다. 둘 사이에 버퍼가 한 칸도 없으면(생산자는 소비자가 받아 줄 때까지 기다린다) 처리량은 소비자 최대 속도의 몇 %일까?</p><p class="wi-hint">아래 시뮬레이터에서 버퍼 칸 수를 0으로 두고 확인해 보자.</p><div class="opts">
+      <button class="opt">100%: 평균이 같으니 손해가 없다</button><button class="opt">약 90%</button><button class="opt" data-correct>약 67%</button>
+    </div><div class="quiz-exp">생산자가 들고 있는 한 장, 소비자가 처리 중인 한 장을 세면 시스템 안의 사진 수는 0, 1, 2 중 하나이고, 속도가 같으면 셋이 같은 확률(각 1/3)로 나온다. 소비자는 사진이 0장일 때(1/3) 놀므로 처리량은 2/3, 약 66.7%다. 시간이 매번 일정하면 버퍼 없이도 100%가 나온다. 손해의 원인은 평균이 아니라 들쭉날쭉함이다.</div></div>
+
+    <div class="sim" id="sim-buffer">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>버퍼 칸 수와 처리량</h3></div>
+      <div class="sim-view"><canvas id="cv-buf"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>이론값(지수분포)</span><span><i style="background:var(--c2)"></i>시뮬레이션(사진 20,000장)</span><span><i style="background:var(--c3)"></i>지금 고른 칸 수</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>버퍼 칸 수 <output id="bf-k-out"></output></span><input type="range" id="bf-k" min="0" max="10" value="0"></label>
+        <label class="ctrl"><span>생산자 속도 ÷ 소비자 속도 <output id="bf-r-out"></output></span><input type="range" id="bf-r" min="0.5" max="1.5" step="0.05" value="1"></label>
+        <div class="ctrl"><span>한 장에 걸리는 시간</span><div class="seg" id="bf-d"><button data-value="exp" class="on">들쭉날쭉(지수분포)</button><button data-value="fixed">매번 같음</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="bf-go">다시 돌리기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">처리량(소비자 최대 속도 대비)</span><span class="v" id="bf-o1">—</span></div>
+        <div class="stat"><span class="k">이론값</span><span class="v" id="bf-o2">—</span></div>
+        <div class="stat"><span class="k">생산자가 막힌 시간</span><span class="v" id="bf-o3">—</span></div>
+        <div class="stat"><span class="k">소비자가 논 시간</span><span class="v" id="bf-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 칸 수를 0에서 10까지 올려 보자. 처음 몇 칸이 가장 크게 효과를 내고, 그 뒤로는 조금씩만 오른다. ② ‘매번 같음’으로 바꾸면 칸 수와 관계없이 처리량이 느린 쪽의 속도와 같다. ③ 생산자를 0.7배로 느리게 하면 처리량의 상한이 70%가 되고, 버퍼는 그 상한에 다가가는 속도만 바꾼다. 버퍼는 느린 쪽을 빠르게 만들지 못하고, 순간적인 차이만 흡수한다. 모형: 한 장을 만드는 시간과 처리하는 시간이 서로 독립인 지수분포, 생산자는 버퍼가 차면 들고 있는 한 장을 넣을 때까지 멈춘다.</div>
+    </div>
+    <p>지수분포를 가정하면 이 과정은 손으로도 풀린다. 생산자가 들고 멈춘 한 장, 버퍼의 <i>K</i>칸, 소비자가 처리 중인 한 장을 모두 세면 시스템 안의 사진 수는 0부터 <i>K</i> + 2까지다. 생산자 속도 λ와 소비자 속도 µ의 비를 ρ = λ/µ라고 하면 사진이 <i>n</i>장일 확률은 \(\rho^n\)에 비례하고, 소비자는 0장일 때만 논다.</p>
+    <div class="formula">\[ \frac{\text{처리량}}{\mu} = 1 - \pi_0 = 1 - \frac{1}{\sum_{n=0}^{K+2} \rho^n} \qquad (\rho = 1 \text{이면 } \tfrac{K+2}{K+3}) \]<div class="where">π₀: 시스템 안에 사진이 한 장도 없을 확률. 이 식은 두 시간이 지수분포일 때만 맞다. 실제 작업 시간이 이보다 덜 들쭉날쭉하면 같은 칸 수로 더 높은 처리량이 나온다.</div></div>
+    <figure class="diagram">
+      <svg viewBox="0 0 800 300" role="img" aria-label="생산자와 소비자의 평균 속도가 같을 때 버퍼 칸 수 0, 1, 2, 4, 8, 16에 따른 처리량 막대그래프">
+        <path d="M90 250 H780" class="s-axis"/><path d="M90 50 H780" class="s-line" stroke-dasharray="5 5"/>
+        <text x="780" y="42" text-anchor="end" class="t-dim" style="font-size:12.5px">100%: 시간이 매번 같으면 칸 수와 관계없이</text>
+        <rect x="110" y="116.7" width="70" height="133.3" rx="4" style="fill:var(--c1)"/><text x="145" y="108.7" text-anchor="middle" class="t" style="font-weight:700">66.7%</text><text x="145" y="270" text-anchor="middle" class="t-mono">0</text><rect x="220" y="100" width="70" height="150" rx="4" style="fill:var(--c1)"/><text x="255" y="92" text-anchor="middle" class="t" style="font-weight:700">75.0%</text><text x="255" y="270" text-anchor="middle" class="t-mono">1</text><rect x="330" y="90" width="70" height="160" rx="4" style="fill:var(--c1)"/><text x="365" y="82" text-anchor="middle" class="t" style="font-weight:700">80.0%</text><text x="365" y="270" text-anchor="middle" class="t-mono">2</text><rect x="440" y="78.6" width="70" height="171.4" rx="4" style="fill:var(--c1)"/><text x="475" y="70.6" text-anchor="middle" class="t" style="font-weight:700">85.7%</text><text x="475" y="270" text-anchor="middle" class="t-mono">4</text><rect x="550" y="68.2" width="70" height="181.8" rx="4" style="fill:var(--c1)"/><text x="585" y="60.2" text-anchor="middle" class="t" style="font-weight:700">90.9%</text><text x="585" y="270" text-anchor="middle" class="t-mono">8</text><rect x="660" y="60.5" width="70" height="189.5" rx="4" style="fill:var(--c1)"/><text x="695" y="52.5" text-anchor="middle" class="t" style="font-weight:700">94.7%</text><text x="695" y="270" text-anchor="middle" class="t-mono">16</text>
+        <text x="445" y="292" text-anchor="middle" class="t-dim">버퍼 칸 수 K</text>
+        <text x="20" y="150" class="t-dim" style="font-size:12.5px">처리량</text>
+      </svg>
+      <figcaption><b>그림 9-4.</b> 평균 속도가 같은 생산자와 소비자 사이의 버퍼 칸 수에 따른 처리량(지수분포, 소비자 최대 속도 대비). 한 칸만 두어도 66.7%가 75.0%로 오르고, 16칸이면 94.7%다. 칸을 늘릴수록 효과는 줄어든다.</figcaption>
+    </figure>
+    <p>반대로 버퍼를 무한히 키우면 어떨까? 생산자가 소비자보다 조금이라도 빠르면 큐는 끝없이 길어지고, 사진 한 장이 큐에서 기다리는 시간도 끝없이 늘어난다. 유한 버퍼가 가득 차서 생산자를 멈추게 하는 것은 결함이 아니라 기능이다. 빠른 쪽에게 “천천히”라고 알리는 이 신호를 <span class="term">배압</span><span class="en">(backpressure)</span>이라고 한다. 모아앨범이라면 큐가 찼을 때 업로드 요청을 잠시 기다리게 하거나 “잠시 후 다시 시도” 응답을 보내야 서버 전체가 무너지지 않는다. Go의 버퍼 있는 채널(<code>make(chan Photo, 8)</code>)이나 자바의 <code>ArrayBlockingQueue</code>는 이 장의 유한 버퍼를 그대로 구현한 것이다.</p>
+  </section>
+
+  <section id="semaphore">
+    <h2>세마포어: 숫자 하나로 기다리기</h2>
+    <p>조건 변수보다 먼저 나온 도구가 있다. 에츠허르 데이크스트라가 1960년대 중반에 제안한 <span class="term">세마포어</span><span class="en">(semaphore)</span>다. 세마포어는 0 이상의 정수 하나와 두 연산으로 이루어진다. 두 연산의 이름 P와 V는 네덜란드어 낱말에서 따왔고, POSIX에서는 <code>sem_wait</code>와 <code>sem_post</code>라고 부른다.</p>
+    <ul>
+      <li><b>P</b>(<code>sem_wait</code>): 값이 0이면 양수가 될 때까지 잠든다. 양수이면 1을 빼고 계속한다.</li>
+      <li><b>V</b>(<code>sem_post</code>): 값에 1을 더한다. 기다리는 스레드가 있으면 하나를 깨운다.</li>
+    </ul>
+    <p>조건 변수와 가장 크게 다른 점은 <b>세마포어는 기억한다</b>는 것이다. 아무도 기다리지 않을 때 V를 하면 값이 1 늘어나고, 나중에 온 P는 잠들지 않고 그 1을 가져간다. 그래서 잃어버린 깨우기가 생기지 않는다. 초깃값을 무엇으로 두느냐에 따라 같은 도구가 세 가지 일을 한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>초깃값</th><th>쓰임</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td><span class="term">이진 세마포어</span><span class="en">(binary semaphore)</span>: 상호 배제</td><td>임계 구역 앞뒤를 P와 V로 감싼다. 락과 같지만 “잡은 스레드만 풀 수 있다”는 소유 개념이 없다.</td></tr>
+        <tr><td class="num">0</td><td>순서 맞추기</td><td>스레드 A의 일이 끝난 뒤에 B가 시작해야 하면, A가 끝에서 V, B가 처음에 P를 한다.</td></tr>
+        <tr><td class="num"><i>k</i></td><td><span class="term">계수 세마포어</span><span class="en">(counting semaphore)</span>: 자원 세기</td><td>DB 연결 <i>k</i>개를 나눠 쓰는 풀. 연결을 빌릴 때 P, 돌려줄 때 V.</td></tr>
+      </tbody>
+    </table></div>
+    <p>세마포어는 뮤텍스와 조건 변수로 쉽게 만들 수 있다. 반대로 세마포어로 조건 변수를 정확히 흉내 내기는 생각보다 까다롭다. 세마포어가 기억을 갖기 때문이다.</p>
+    <pre class="codebox"><span class="k">typedef struct</span> { <span class="k">int</span> value; pthread_mutex_t m; pthread_cond_t cv; } sema_t;
+
+<span class="k">void</span> sema_wait(sema_t *s) {                <span class="k">void</span> sema_post(sema_t *s) {
+    lock(&amp;s-&gt;m);                                lock(&amp;s-&gt;m);
+    <span class="k">while</span> (s-&gt;value == <span class="n">0</span>)                         s-&gt;value++;
+        wait(&amp;s-&gt;cv, &amp;s-&gt;m);                      signal(&amp;s-&gt;cv);
+    s-&gt;value--;                                 unlock(&amp;s-&gt;m);
+    unlock(&amp;s-&gt;m);                          }
+}</pre>
+    <p>계수 세마포어의 대표적인 쓰임은 연결 풀이다. 모아앨범 서버가 DB 연결 5개를 열어 두고 요청마다 하나씩 빌려 쓴다고 하자. 연결이 필요한 요청은 초당 400개이고, 한 요청이 연결을 평균 10 ms 쥔다. 그러면 평균적으로 연결 400 × 0.01 = 4개가 쓰이고 있다. 이 평균 사용량을 <b>제공 부하</b>(offered load) <i>a</i>라고 하자. 5개 중 4개, 이용률 80%라면 꽤 여유가 있어 보인다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">연결 5개짜리 풀에서 평균 4개가 쓰인다(이용률 80%). 요청이 무작위로 오고 연결을 쥐는 시간도 들쭉날쭉할 때, 새 요청이 <code>sem_wait</code>에서 기다려야 할 확률은?</p><p class="wi-hint">아래 시뮬레이터의 연결 수를 5로 두고 확인해 보자.</p><div class="opts">
+      <button class="opt">약 20%: 빈 연결이 평균 1개 있으니까</button><button class="opt" data-correct>약 55%</button><button class="opt">약 80%: 이용률만큼</button>
+    </div><div class="quiz-exp">요청이 포아송 과정으로 오고 쥐는 시간이 지수분포이면 얼랑 C 공식으로 계산할 수 있다. 연결 5개, 제공 부하 4에서 기다릴 확률은 약 55.4%다. 평균적으로는 1개가 비지만, 요청이 몰리는 순간에는 5개가 모두 차 있을 때가 많다. 연결을 6개로 늘리면 약 28.5%로 절반 가까이 준다.</div></div>
+
+    <div class="sim" id="sim-pool">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>연결 풀의 세마포어 초깃값 정하기</h3></div>
+      <div class="sim-view"><canvas id="cv-pool"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>지금 고른 연결 수(이론)</span><span><i style="background:var(--text-faint)"></i>다른 연결 수(이론)</span><span><i style="background:var(--c2)"></i>시뮬레이션(요청 40,000개)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>연결 수(세마포어 초깃값) <output id="pl-k-out"></output></span><input type="range" id="pl-k" min="1" max="12" value="5"></label>
+        <label class="ctrl"><span>연결이 필요한 요청 <output id="pl-l-out"></output></span><input type="range" id="pl-l" min="100" max="800" step="50" value="400"></label>
+        <div class="btn-row"><button class="btn primary" id="pl-go">다시 돌리기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">기다릴 확률(시뮬레이션 / 이론)</span><span class="v" id="pl-o1">—</span></div>
+        <div class="stat"><span class="k">평균 대기(시뮬레이션 / 이론)</span><span class="v" id="pl-o2">—</span></div>
+        <div class="stat"><span class="k">99번째 백분위 대기</span><span class="v" id="pl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 요청 400개/초에서 연결을 4개로 줄여 보자. 제공 부하가 연결 수와 같아지면 대기열이 끝없이 길어진다(포화). ② 5개 → 6개 → 8개로 늘리며 기다릴 확률과 꼬리 대기가 얼마나 빨리 주는지 보자. ③ 요청을 두 배로 늘리고 연결도 두 배로 늘리면 기다릴 확률이 오히려 준다. 큰 풀일수록 같은 이용률에서 덜 기다린다. 모형: 요청은 포아송 과정으로 오고, 연결을 쥐는 시간은 평균 10 ms인 지수분포, 기다리는 요청은 먼저 온 순서대로 연결을 받는다(M/M/<i>k</i> 대기열).</div>
+    </div>
+    <p>이 계산에 쓰는 것이 전화 교환기의 회선 수를 정하려고 만든 <span class="term">얼랑 C 공식</span><span class="en">(Erlang C formula)</span>이다. 연결 <i>k</i>개, 제공 부하 <i>a</i>(<i>a</i> &lt; <i>k</i>)일 때 기다릴 확률은 다음과 같다.</p>
+    <div class="formula">\[ C(k, a) = \frac{\dfrac{a^k}{k!}\dfrac{k}{k-a}}{\displaystyle\sum_{n=0}^{k-1}\frac{a^n}{n!} + \frac{a^k}{k!}\frac{k}{k-a}}, \qquad \text{평균 대기} = \frac{C(k,a)}{k\mu - \lambda} \]<div class="where">λ: 초당 요청 수, µ: 연결 하나가 1초에 처리하는 요청 수(쥐는 시간의 역수), a = λ/µ. 대기 시간이 t를 넘을 확률은 C(k, a)·e<sup>−(kµ−λ)t</sup>이다.</div></div>
+    <p>연결 5개(<i>a</i> = 4)에서는 기다릴 확률 55.4%, 평균 대기 5.5 ms, 요청 100개 중 가장 오래 기다린 한 개(99번째 백분위)는 약 40 ms를 기다린다. 6개로 늘리면 28.5%, 1.4 ms, 약 17 ms가 되고, 8개면 기다릴 확률이 5.9%로 떨어진다. 연결 한두 개가 꼬리 지연을 크게 바꾼다. 거꾸로 연결을 무작정 늘리면 DB 서버 쪽에서 연결마다 메모리와 프로세스(또는 스레드)를 써야 하니, 이용률과 꼬리 대기 사이에서 정한다. 대기열과 꼬리 지연은 <a href="perf.html">20장</a>에서 다시 다룬다.</p>
+  </section>
+
+  <section id="rw">
+    <h2>읽기-쓰기 문제와 모니터</h2>
+    <p>모아앨범의 앨범 목록은 하루에 수백만 번 읽히지만 바뀌는 일은 드물다. 읽기끼리는 서로 방해하지 않으니 동시에 들어가도 되고, 쓰기만 혼자 들어가면 된다. 이것이 고전적인 <span class="term">읽기-쓰기 문제</span><span class="en">(readers-writers problem)</span>다. 세마포어 두 개로 쓴 첫 번째 해법은 다음과 같다.</p>
+    <pre class="codebox">sem_t rw = <span class="n">1</span>, mutex = <span class="n">1</span>;  <span class="k">int</span> readers = <span class="n">0</span>;
+
+<span class="k">void</span> read_lock(<span class="k">void</span>) {                   <span class="k">void</span> read_unlock(<span class="k">void</span>) {
+    P(&amp;mutex);                                 P(&amp;mutex);
+    <span class="k">if</span> (++readers == <span class="n">1</span>) P(&amp;rw);  <span class="c">// 첫 독자가 잠근다</span>    <span class="k">if</span> (--readers == <span class="n">0</span>) V(&amp;rw);  <span class="c">// 마지막 독자가 푼다</span>
+    V(&amp;mutex);                                 V(&amp;mutex);
+}                                          }
+<span class="k">void</span> write_lock(<span class="k">void</span>)   { P(&amp;rw); }       <span class="k">void</span> write_unlock(<span class="k">void</span>) { V(&amp;rw); }</pre>
+    <p>올바르게 돌지만 함정이 있다. 독자가 한 명이라도 남아 있으면 <code>rw</code>가 풀리지 않는다. 독자가 끊임없이 오가면 독자 수가 0으로 떨어지는 순간이 오지 않아, 작가는 영원히 기다릴 수 있다. 독자에게 유리한 이 해법 대신 “기다리는 작가가 있으면 새 독자를 막는” 작가 우선 해법을 쓰면 이번에는 독자가 굶을 수 있다. 공정성과 처리량 사이의 선택이다. POSIX의 <code>pthread_rwlock_t</code>가 어느 쪽을 우선하는지는 구현에 따라 다르므로, 쓰기가 굶으면 안 되는 곳에서는 문서를 확인한다. 읽기-쓰기 락의 성능은 <a href="locks.html">8장</a>에서 다뤘다.</p>
+    <p>지금까지 본 것처럼 세마포어와 조건 변수는 강력하지만, P 하나를 빠뜨리거나 V를 두 번 하면 프로그램 전체가 멈추거나 틀린다. 그래서 1970년대에 호어와 페르 브린치 한센은 공유 자료와 그 자료를 다루는 함수, 동기화를 한 덩어리로 묶은 <span class="term">모니터</span><span class="en">(monitor)</span>를 제안했다. 모니터의 함수에는 한 번에 한 스레드만 들어갈 수 있고(락을 컴파일러가 넣는다), 안에서 조건 변수로 기다린다. 오늘날 언어 대부분이 이 생각을 물려받았다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>언어·라이브러리</th><th>상호 배제</th><th>조건 기다리기</th><th>주의할 점</th></tr></thead>
+      <tbody>
+        <tr><td>C (POSIX)</td><td><code>pthread_mutex_t</code></td><td><code>pthread_cond_wait</code> · <code>signal</code> · <code>broadcast</code>, <code>sem_t</code></td><td>while로 다시 확인. 가짜 깨우기 허용</td></tr>
+        <tr><td>자바</td><td><code>synchronized</code></td><td><code>wait()</code> · <code>notify()</code> · <code>notifyAll()</code></td><td>객체마다 조건 줄이 하나뿐이다. 여러 조건이면 <code>notifyAll</code>이나 <code>ReentrantLock</code>의 <code>Condition</code>을 쓴다</td></tr>
+        <tr><td>C++</td><td><code>std::mutex</code></td><td><code>std::condition_variable</code>의 <code>wait(lock, 조건)</code></td><td>조건을 함께 넘기면 라이브러리가 while을 대신 돈다</td></tr>
+        <tr><td>Python</td><td><code>threading.Lock</code></td><td><code>threading.Condition</code>의 <code>wait_for(조건)</code>, <code>queue.Queue(maxsize)</code></td><td>유한 버퍼가 필요하면 <code>queue.Queue</code>를 그대로 쓴다</td></tr>
+        <tr><td>Go</td><td><code>sync.Mutex</code></td><td><code>sync.Cond</code>, 버퍼 있는 채널</td><td>대부분은 채널이 더 읽기 쉽다</td></tr>
+      </tbody>
+    </table></div>
+    <p>자바의 <code>synchronized</code> 객체에는 조건 줄이 하나뿐이다. 생산자와 소비자가 같은 줄에 서는 셈이라, <code>notify()</code>로 하나만 깨우면 이 장의 “줄 하나 · signal” 시뮬레이터처럼 모두 잠들 수 있다. 자바 문서가 <code>wait()</code>를 반복문 안에서 부르라고 권하는 것도 메사 의미론 때문이다.</p>
+    <ol class="steps-box">
+      <li><b>먼저 기성품을 찾는다.</b> 유한 버퍼는 블로킹 큐나 채널로, 자원 세기는 세마포어로, 일회성 신호는 future·latch로 해결되는 경우가 대부분이다.</li>
+      <li><b>기다리는 조건을 공유 변수로 적는다.</b> “버퍼가 비지 않았다”처럼 뮤텍스 안에서 확인할 수 있는 식이어야 한다.</li>
+      <li><b>조건마다 조건 변수를 하나씩 두고, while로 기다린다.</b></li>
+      <li><b>조건을 바꾸는 모든 곳에서 signal한다.</b> 깨워야 할 스레드가 여럿이거나 누구인지 확실하지 않으면 broadcast한다.</li>
+      <li><b>기다림에 상한을 둘지 정한다.</b> <code>pthread_cond_timedwait</code>나 <code>sem_timedwait</code>로 시간을 넘기면 오류를 돌려주면, 영원히 멈추는 대신 기록이 남는다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>바쁜 대기는 기다리는 동안 CPU를 태운다. 다른 코어에서 조건을 바꿔 줄 스레드가 돌고 있고 기다림이 잠들고 깨는 비용보다 짧을 때만 이득이다.</li>
+    <li>조건 변수는 조건이 아니라 기다리는 스레드의 줄이다. 조건은 뮤텍스가 지키는 공유 변수로 확인하고, 조건 변수에는 기억이 없다.</li>
+    <li><code>pthread_cond_wait</code>는 뮤텍스를 놓는 일과 줄에 서는 일을 한 번에 한다. 이 둘 사이에 틈이 있으면 잃어버린 깨우기가 생긴다.</li>
+    <li>메사 의미론에서는 깨어난 뒤 락을 다시 잡기 전에 다른 스레드가 조건을 바꿀 수 있고, 가짜 깨우기도 있다. 그래서 조건은 while로 다시 확인한다.</li>
+    <li>생산자와 소비자가 한 줄에 서면 signal이 엉뚱한 스레드를 깨워 모두 잠들 수 있다. 조건마다 조건 변수를 따로 둔다.</li>
+    <li>버퍼는 속도의 들쭉날쭉함을 흡수한다. 평균 속도가 같고 지수분포이면 버퍼가 없을 때 처리량이 2/3로 떨어지고, 칸을 늘릴수록 효과는 줄어든다. 유한 버퍼는 배압 신호이기도 하다.</li>
+    <li>세마포어는 기억하는 카운터다. 초깃값 1이면 상호 배제, 0이면 순서 맞추기, <i>k</i>면 자원 세기에 쓴다. 이용률 80%인 연결 5개 풀에서도 절반 넘는 요청이 기다린다.</li>
+    <li>읽기-쓰기 해법은 어느 쪽을 우선하느냐에 따라 다른 쪽을 굶길 수 있다. 모니터와 언어의 동기화 도구는 이 장의 규칙을 묶어 실수를 줄인 것이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>코어가 하나뿐인 임베디드 장치에서 한 스레드가 다른 스레드가 플래그를 세울 때까지 <code>while (!flag);</code>로 기다린다. 선점형 스케줄러가 있을 때 가장 정확한 설명은?</p><div class="opts">
+      <button class="opt">기다리는 스레드가 CPU를 쓰는 동안에도 다른 스레드가 플래그를 세울 수 있으므로 문제없다</button>
+      <button class="opt" data-correct>기다리는 스레드가 타임 슬라이스를 다 쓸 때까지 플래그를 세울 스레드는 실행될 수 없어서, 그 시간은 모두 낭비다</button>
+      <button class="opt">바쁜 대기는 잠자기보다 항상 반응이 빠르므로 단일 코어에서 권장된다</button>
+      <button class="opt">선점형 스케줄러가 바쁜 대기를 감지해 자동으로 재운다</button>
+    </div><div class="quiz-exp">코어가 하나면 내가 도는 동안 상대는 실행되지 않으므로 조건이 바뀔 수 없다. 첫째 보기는 다중 코어에서만 맞다. 반응이 빠르다는 셋째 보기도 단일 코어에서는 틀린다. 스케줄러는 반복문이 쓸모 있는 일인지 알지 못한다.</div></div>
+    <div class="quiz-q"><p>다음 소비자 코드의 가장 큰 문제는? <code>lock(&amp;m); if (count == 0) { unlock(&amp;m); cond_wait_without_mutex(&amp;cv); lock(&amp;m); } take(); unlock(&amp;m);</code> (<code>cond_wait_without_mutex</code>는 뮤텍스 없이 줄에 서서 잠든다)</p><div class="opts">
+      <button class="opt">락을 두 번 잡으므로 자기 자신과 교착한다</button>
+      <button class="opt">take()가 락 밖에서 실행된다</button>
+      <button class="opt">조건 변수를 쓰므로 문제가 없다</button>
+      <button class="opt" data-correct>락을 놓은 뒤 줄에 서기 전에 생산자가 넣고 signal하면 깨우기를 잃고, 깨어난 뒤에도 조건을 다시 확인하지 않는다</button>
+    </div><div class="quiz-exp">놓기와 잠들기가 분리되어 틈이 생기고(잃어버린 깨우기), if라서 깨어난 뒤 조건을 다시 보지 않는다(메사 의미론). 락은 놓은 뒤 다시 잡으므로 교착은 아니고, take()는 락 안에서 실행된다.</div></div>
+    <div class="quiz-q"><p>소비자 하나, 생산자 하나인 프로그램이 if로 조건을 확인하는데 1년 동안 문제없이 돌았다. 소비자 스레드를 둘로 늘린 뒤 드물게 빈 큐에서 꺼내는 오류가 났다. 가장 그럴듯한 원인은?</p><div class="opts">
+      <button class="opt" data-correct>signal로 깨어난 소비자가 락을 다시 잡기 전에 다른 소비자가 항목을 가져갔다</button>
+      <button class="opt">조건 변수의 줄이 FIFO가 아니라서 생산자가 깨어났다</button>
+      <button class="opt">소비자가 둘이면 뮤텍스가 상호 배제를 보장하지 못한다</button>
+      <button class="opt">signal은 기억이 있어서 같은 신호로 두 소비자가 깨어났다</button>
+    </div><div class="quiz-exp">메사 의미론에서 깨어남은 실행 대기열에 오르는 것일 뿐이고, 그 사이 다른 소비자가 끼어들 수 있다. 소비자가 하나일 때는 끼어들 다른 소비자가 없었을 뿐 버그는 원래 있었다(가짜 깨우기로도 틀릴 수 있다). 뮤텍스는 여전히 상호 배제를 보장하고, signal에는 기억이 없다.</div></div>
+    <div class="quiz-q"><p>생산자와 소비자가 조건 변수 하나를 함께 쓰고, 둘 다 while로 확인하며 signal로 깨운다. 소비자 둘, 생산자 하나, 버퍼 1칸일 때 생길 수 있는 일은?</p><div class="opts">
+      <button class="opt">빈 버퍼에서 꺼내는 오류</button>
+      <button class="opt">가득 찬 버퍼에 넣는 오류</button>
+      <button class="opt" data-correct>소비자가 보낸 signal이 다른 소비자를 깨워, 생산자를 포함한 모두가 잠드는 상태</button>
+      <button class="opt">while 덕분에 아무 문제도 생기지 않는다</button>
+    </div><div class="quiz-exp">while은 잘못된 진행(오류)은 막지만, 깨워야 할 스레드를 깨웠는지는 보장하지 않는다. 신호가 엉뚱한 소비자에게 가면 그 소비자는 다시 잠들고 생산자는 계속 잔다. 조건 변수를 둘로 나누거나 broadcast하면 해결된다.</div></div>
+    <div class="quiz-q"><p>평균 속도가 같은 두 단계 사이의 버퍼를 0칸에서 1칸으로 늘렸더니 처리량이 66.7%에서 75%로 올랐다(지수분포 모형). 버퍼를 1,000칸으로 늘리면 어떻게 될까?</p><div class="opts">
+      <button class="opt">처리량이 소비자 최대 속도의 두 배 가까이 된다</button>
+      <button class="opt" data-correct>처리량은 100%에 아주 가까워지지만 넘지 못하고, 사진 한 장이 버퍼에서 기다리는 시간은 길어질 수 있다</button>
+      <button class="opt">1칸을 넘는 버퍼는 효과가 없으므로 75% 그대로다</button>
+      <button class="opt">버퍼를 관리하는 비용 때문에 처리량이 66.7%보다 떨어진다</button>
+    </div><div class="quiz-exp">ρ = 1이면 처리량은 (K + 2) ÷ (K + 3)이므로 1,000칸에서 약 99.9%다. 상한은 느린 쪽의 속도라 두 배는 불가능하다. 효과가 작아질 뿐 0이 되지는 않는다(그림 9-4). 대신 버퍼가 길면 줄도 길어질 수 있어 한 장이 끝날 때까지의 시간이 늘어난다.</div></div>
+    <div class="quiz-q"><p>스레드 A가 설정 파일을 다 읽은 뒤에야 스레드 B가 시작해야 한다. B가 먼저 실행될 수도 있다. 세마포어 하나로 순서를 맞추려면?</p><div class="opts">
+      <button class="opt">초깃값 1, A가 시작할 때 P, B가 끝날 때 V</button>
+      <button class="opt">초깃값 1, B가 시작할 때 P, A가 끝날 때 V</button>
+      <button class="opt">조건 변수가 아니면 순서를 맞출 수 없다</button>
+      <button class="opt" data-correct>초깃값 0, A가 끝날 때 V, B가 시작할 때 P</button>
+    </div><div class="quiz-exp">초깃값 0이면 B의 P는 A가 V를 할 때까지 잠든다. A가 먼저 끝나 V를 해도 세마포어가 1을 기억하므로 B는 바로 지나간다. 초깃값 1이면 B가 기다리지 않고 바로 시작한다. 조건 변수는 기억이 없어서 이런 일에는 공유 플래그를 함께 써야 한다.</div></div>
+    <div class="quiz-q"><p>연결 5개짜리 풀에서 요청의 55%가 연결을 기다리고 있다(제공 부하 4, M/M/<i>k</i> 모형). 연결을 몇 개로 늘리면 기다릴 확률이 처음으로 10% 아래로 떨어질까?</p><div class="opts">
+      <button class="opt">6개</button>
+      <button class="opt">7개</button>
+      <button class="opt" data-correct>8개</button>
+      <button class="opt">10개</button>
+    </div><div class="quiz-exp">얼랑 C로 계산하면 6개 28.5%, 7개 약 13.5%, 8개 약 5.9%다. 이용률은 80%에서 50%로 떨어지지만 꼬리 대기는 크게 준다. 시뮬레이터에서 연결 수를 하나씩 올리며 확인할 수 있다.</div></div>
+  </div></section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id), still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---------------------------------------------------- 실행 순서 탐색기(모든 순서를 센다) */
+  function exState(code, init) {
+    return { pc: code.map(() => 0), st: code.map(() => "run"), wm: code.map(() => null), v: Object.assign({}, init), own: {}, q: {}, err: false };
+  }
+  function exRunnable(code, s, i) {
+    const st = s.st[i];
+    if (st === "want") return s.own[s.wm[i]] == null;
+    if (st !== "run") return false;
+    const op = code[i][s.pc[i]];
+    return op.k !== "lock" || s.own[op.m] == null;
+  }
+  function exStep(code, s, i) {
+    const n = JSON.parse(JSON.stringify(s)), v = n.v, q = (c) => (n.q[c] = n.q[c] || []);
+    if (n.st[i] === "want") { n.own[n.wm[i]] = i; n.st[i] = "run"; n.wm[i] = null; }
+    else {
+      const op = code[i][n.pc[i]];
+      n.pc[i]++;
+      if (op.k === "lock") n.own[op.m] = i;
+      else if (op.k === "unlock") delete n.own[op.m];
+      else if (op.k === "wait") { delete n.own[op.m]; n.st[i] = "cv"; n.wm[i] = op.m; q(op.c).push(i); }
+      else if (op.k === "signal") { const u = q(op.c).shift(); if (u != null) n.st[u] = "want"; }
+      else if (op.k === "bcast") { q(op.c).splice(0).forEach((u) => { n.st[u] = "want"; }); }
+      else if (op.k === "sleep") { n.st[i] = "sleep"; q(op.c).push(i); }
+      else if (op.k === "wakeup") { const u = q(op.c).shift(); if (u != null) n.st[u] = "run"; }
+      else if (op.k === "test") { if (!(op.f === "empty" ? v.n === 0 : v.n >= v.cap)) n.pc[i] = op.j; }
+      else if (op.k === "go") n.pc[i] = op.j;
+      else if (op.k === "act") {
+        if (op.f === "put") { if (v.n >= v.cap) n.err = true; else v.n++; }
+        else if (op.f === "take") { if (v.n <= 0) n.err = true; else v.n--; }
+      }
+    }
+    if (n.st[i] === "run" && n.pc[i] >= code[i].length) n.st[i] = "done";
+    return n;
+  }
+  function exOutcome(code, s) {
+    if (s.err) return "error";
+    if (s.st.every((x) => x === "done")) return "ok";
+    return code.some((_, i) => exRunnable(code, s, i)) ? null : "stuck";
+  }
+  function exCount(code, init) {
+    const memo = new Map();
+    const go = (s) => {
+      const key = JSON.stringify(s); if (memo.has(key)) return memo.get(key);
+      const out = exOutcome(code, s); let r;
+      if (out) r = { ok: +(out === "ok"), stuck: +(out === "stuck"), error: +(out === "error") };
+      else { r = { ok: 0, stuck: 0, error: 0 }; code.forEach((_, i) => { if (exRunnable(code, s, i)) { const c = go(exStep(code, s, i)); r.ok += c.ok; r.stuck += c.stuck; r.error += c.error; } }); }
+      memo.set(key, r); return r;
+    };
+    const root = go(exState(code, init));
+    return { total: root.ok + root.stuck + root.error, ok: root.ok, stuck: root.stuck, error: root.error, states: memo.size, memo };
+  }
+  function exPath(code, init, target) {
+    const { memo } = exCount(code, init), path = [];
+    let s = exState(code, init), last = -1;
+    while (!exOutcome(code, s)) {
+      const cand = code.map((_, i) => i).filter((i) => exRunnable(code, s, i) && memo.get(JSON.stringify(exStep(code, s, i)))[target] > 0);
+      if (!cand.length) return null;
+      const i = cand.includes(last) ? last : cand[0];
+      s = exStep(code, s, i); path.push(i); last = i;
+    }
+    return path;
+  }
+  function cvPrograms(name) {
+    const op = (k, t, x) => Object.assign({ k, t }, x || {});
+    if (name === "naive") return { init: { n: 0, cap: 9 }, code: [
+      [op("test", "if (count == 0)", { f: "empty", j: 2 }), op("sleep", "    sleep();", { c: "q" }), op("act", "take();     // count--", { f: "take" })],
+      [op("act", "put();      // count++", { f: "put" }), op("wakeup", "wakeup(consumer);", { c: "q" })]] };
+    if (name === "unlock") return { init: { n: 0, cap: 9 }, code: [
+      [op("lock", "lock(&m);", { m: "m" }), op("test", "if (count == 0) {", { f: "empty", j: 5 }), op("unlock", "    unlock(&m);", { m: "m" }), op("sleep", "    sleep();", { c: "q" }), op("lock", "    lock(&m); }", { m: "m" }), op("act", "take();", { f: "take" }), op("unlock", "unlock(&m);", { m: "m" })],
+      [op("lock", "lock(&m);", { m: "m" }), op("act", "put();", { f: "put" }), op("wakeup", "wakeup(consumer);", { c: "q" }), op("unlock", "unlock(&m);", { m: "m" })]] };
+    if (name === "cv") return bbPrograms({ loop: "while", cvs: 2, wake: "signal", cap: 9, items: 1, consumers: 1 });
+    return null;
+  }
+  function bbPrograms(o) {
+    const op = (k, t, x) => Object.assign({ k, t }, x || {});
+    const fill = o.cvs === 2 ? "fill" : "cond", empty = o.cvs === 2 ? "empty" : "cond", w = o.wake === "bcast" ? "broadcast" : "signal";
+    const kw = o.loop === "while" ? "while" : "if";
+    const body = (role, base) => {
+      const c = role === "c";
+      return [
+        op("lock", "lock(&m);", { m: "m" }),
+        op("test", `${kw} (${c ? "count == 0" : "count == MAX"}) {`, { f: c ? "empty" : "full", j: base + 4 }),
+        op("wait", `    wait(&${c ? fill : empty}, &m);`, { c: c ? fill : empty, m: "m" }),
+        op("go", "}", { j: o.loop === "while" ? base + 1 : base + 4 }),
+        op("act", c ? "take();" : "put();", { f: c ? "take" : "put" }),
+        op(o.wake === "bcast" ? "bcast" : "signal", `${w}(&${c ? empty : fill});`, { c: c ? empty : fill }),
+        op("unlock", "unlock(&m);", { m: "m" }),
+      ];
+    };
+    const prod = []; for (let i = 0; i < o.items; i++) prod.push(...body("p", i * 7));
+    const code = [prod]; for (let i = 0; i < o.consumers; i++) code.push(body("c", 0));
+    return { init: { n: 0, cap: o.cap }, code };
+  }
+  // 탐색기 화면: pre는 id 접두어, get()은 {names, code, init}을 돌려준다
+  function makeExplorer(pre, get) {
+    const view = $(pre + "-view");
+    let p = null, cnt = null, s = null, path = [], pi = 0, acc = 0;
+    const STATUS = { run: "실행 가능", done: "끝", cv: "조건 변수에서 대기", want: "깨어남·락 대기", sleep: "잠듦" };
+    const pc = (n, tot) => `${ST.num(n)}<small>개 (${ST.pct(tot ? n / tot : 0, 0)})</small>`;
+    const loop = ST.loop(view, (dt) => { acc += dt; if (acc < 0.55) return; acc = 0; if (pi < path.length) { s = exStep(p.code, s, path[pi++]); render(); } else loop.stop(); });
+    loop.stop();
+    function load() {
+      p = get(); cnt = exCount(p.code, p.init); reset();
+      ST.stat(pre + "-o1", ST.num(cnt.total) + "<small>개</small>"); ST.stat(pre + "-o2", pc(cnt.ok, cnt.total)); ST.stat(pre + "-o3", pc(cnt.stuck, cnt.total));
+      if ($(pre + "-o4")) ST.stat(pre + "-o4", pc(cnt.error, cnt.total));
+    }
+    function reset() { loop.stop(); s = exState(p.code, p.init); path = []; pi = 0; render(); }
+    function render() {
+      const out = exOutcome(p.code, s);
+      const cols = p.code.map((code, i) => {
+        let st = s.st[i]; if (st === "run" && !exRunnable(p.code, s, i)) st = "lockwait";
+        const cur = st === "cv" || st === "want" || st === "sleep" ? s.pc[i] - 1 : st === "done" ? -1 : s.pc[i];
+        const lines = code.map((o, k) => (p.split && k === p.split && i === 0 ? `<span class="ex-sep">// 두 번째 사진</span>\n` : "") + (k === cur ? `<span class="hl">${o.t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</span>` : o.t.replace(/&/g, "&amp;").replace(/</g, "&lt;"))).join("\n");
+        const can = !out && exRunnable(p.code, s, i);
+        return `<div class="ex-th${can ? " is-run" : ""}"><header><span>${p.names[i]}<span class="ex-st">${st === "lockwait" ? "락을 기다림" : STATUS[st]}</span></span><button class="btn" data-i="${i}"${can ? "" : " disabled"}>한 단계</button></header><pre class="codebox">${lines}</pre></div>`;
+      }).join("");
+      const own = Object.keys(s.own).map((m) => `${m}: ${p.names[s.own[m]]}`).join(", ") || "없음";
+      const qs = Object.keys(s.q).filter((c) => s.q[c].length).map((c) => `${c}: ${s.q[c].map((i) => p.names[i]).join(", ")}`).join(" · ") || "없음";
+      const msg = out === "ok" ? ["ok", "모두 정상적으로 끝났다."] : out === "stuck" ? ["bad", "실행할 수 있는 스레드가 없다. 잠든 스레드를 깨울 스레드가 남아 있지 않다."] : out === "error" ? ["bad", "버퍼가 비었는데 꺼냈다(또는 가득 찼는데 넣었다)."] : ["", path.length ? `문제가 되는 순서를 재생하는 중 (${pi}/${path.length})` : "‘한 단계’ 버튼으로 다음에 실행할 스레드를 고르자."];
+      view.innerHTML = `<div class="ex-grid">${cols}</div><div class="ex-shared"><span>count = ${s.v.n}${s.v.cap < 9 ? ` (MAX = ${s.v.cap})` : ""}</span><span>락을 쥔 스레드: ${own}</span><span>기다리는 줄: ${qs}</span></div><div class="ex-msg ${msg[0]}">${msg[1]}</div>`;
+    }
+    view.addEventListener("click", (e) => { const b = e.target.closest("button[data-i]"); if (!b || b.disabled) return; loop.stop(); path = []; s = exStep(p.code, s, +b.dataset.i); render(); });
+    $(pre + "-reset").onclick = reset;
+    $(pre + "-find").onclick = () => {
+      const target = cnt.error ? "error" : cnt.stuck ? "stuck" : null;
+      reset();
+      if (!target) { view.querySelector(".ex-msg").textContent = "이 코드에서는 문제가 되는 실행 순서가 하나도 없다."; return; }
+      path = exPath(p.code, p.init, target); pi = 0; render();
+      if (still) { while (pi < path.length) s = exStep(p.code, s, path[pi++]); render(); } else { acc = 0; loop.start(); }
+    };
+    return load;
+  }
+  {
+    const v = ST.seg("lo-var", () => load()), load = makeExplorer("lo", () => Object.assign({ names: ["소비자", "생산자"] }, cvPrograms(v())));
+    load();
+  }
+  {
+    const VAR = { if2: { loop: "if", cvs: 2, wake: "signal" }, w1s: { loop: "while", cvs: 1, wake: "signal" }, w1b: { loop: "while", cvs: 1, wake: "bcast" }, w2s: { loop: "while", cvs: 2, wake: "signal" } };
+    const v = ST.seg("me-var", () => load()), load = makeExplorer("me", () => Object.assign({ names: ["생산자", "소비자 1", "소비자 2"], split: 7 }, bbPrograms(Object.assign({ cap: 1, items: 2, consumers: 2 }, VAR[v()]))));
+    load();
+  }
+
+  /* ---------------------------------------------------- 바쁜 대기와 잠자기 */
+  function spinSim(o) {
+    // 코어 하나를 소비자(썸네일)와 백업 스레드가 라운드 로빈으로 나눠 쓴다. 0.1 ms 단위로 진행한다.
+    const r = OS.rng(o.seed), gap = 1000 / o.rate, dt = 0.1, steps = Math.round(o.T / dt), q = Math.round(o.q / dt);
+    const arr = o.arrivals ? o.arrivals.slice() : null;
+    let next = arr ? (arr.length ? arr.shift() : Infinity) : r.exp(gap), cur = 0, curArr = 0, run = "C", slice = q, sleeping = false, ready = ["B"];
+    const queue = [], lat = [], use = { B: 0, C: 0, spin: 0, idle: 0 }, strip = [];
+    for (let i = 0; i < steps; i++) {
+      const t = i * dt;
+      while (next <= t + 1e-9) { queue.push(next); next = arr ? (arr.length ? arr.shift() : Infinity) : next + r.exp(gap); if (sleeping) { sleeping = false; ready.push("C"); if (run == null) { run = ready.shift(); slice = q; } } }
+      if (run === "C" && cur <= 0 && !queue.length && o.mode === "sleep") { sleeping = true; run = ready.shift() || null; slice = q; }
+      if (run == null && ready.length) { run = ready.shift(); slice = q; }
+      let what = "idle";
+      if (run === "B") what = "B";
+      else if (run === "C") {
+        if (cur <= 0 && queue.length) { cur = Math.round(o.work / dt); curArr = queue.shift(); }
+        if (cur > 0) { what = "C"; cur--; if (cur === 0) lat.push(t + dt - curArr); }
+        else what = "spin";
+      }
+      use[what]++;
+      if (i < o.strip) strip.push(what);
+      if (run != null && --slice <= 0) { if (ready.length) { ready.push(run); run = ready.shift(); } slice = q; }
+    }
+    const f = (k) => use[k] / steps;
+    return { backup: f("B"), work: f("C"), spin: f("spin"), idle: f("idle"), latency: lat.length ? OS.mean(lat) : NaN, done: lat.length, strip };
+  }
+  function bufferSim(K, lam, mu, dist, n, seed) {
+    // 생산자 → 버퍼 K칸 → 소비자. 버퍼가 차면 생산자가, 비면 소비자가 기다린다.
+    const r = OS.rng(seed), draw = (rate) => (dist === "fixed" ? 1 / rate : r.exp(1 / rate));
+    let t = 0, b = 0, pDone = draw(lam), pBlocked = false, cEnd = Infinity, cIdle = true, done = 0, blockT = 0, idleT = 0, blockStart = 0, idleStart = 0;
+    while (done < n) {
+      if (!pBlocked && pDone <= cEnd) {
+        t = pDone;
+        if (cIdle) { cIdle = false; idleT += t - idleStart; cEnd = t + draw(mu); pDone = t + draw(lam); }
+        else if (b < K) { b++; pDone = t + draw(lam); }
+        else { pBlocked = true; blockStart = t; pDone = Infinity; }
+      } else {
+        t = cEnd; done++;
+        if (b > 0) { b--; cEnd = t + draw(mu); if (pBlocked) { b++; pBlocked = false; blockT += t - blockStart; pDone = t + draw(lam); } }
+        else if (pBlocked) { pBlocked = false; blockT += t - blockStart; cEnd = t + draw(mu); pDone = t + draw(lam); }
+        else { cIdle = true; idleStart = t; cEnd = Infinity; }
+      }
+    }
+    return { rate: n / t, blockFrac: blockT / t, idleFrac: idleT / t };
+  }
+  function bufferTheory(K, rho) {
+    // 지수분포일 때: 생산자 쪽 1개 + 버퍼 K칸 + 소비자 쪽 1개 = 상태 0..K+2인 출생-사망 과정. 소비자 최대 속도 대비 처리량
+    let s = 0; for (let k = 0; k <= K + 2; k++) s += Math.pow(rho, k);
+    return 1 - 1 / s;
+  }
+  function erlangC(k, a) {
+    // 연결 k개, 평균 a개가 쓰이는(제공 부하 a) 풀에서 요청이 기다려야 할 확률
+    if (a >= k) return 1;
+    let b = 1; for (let n = 1; n <= k; n++) b = (a * b) / (n + a * b);
+    return b / (1 - (a / k) * (1 - b));
+  }
+  function poolSim(lam, hold, k, n, seed) {
+    // 세마포어(초깃값 k)로 지키는 연결 풀. 요청은 포아송으로 오고, 연결을 지수분포 시간 동안 쥔다. 먼저 온 요청이 먼저 받는다.
+    const r = OS.rng(seed), free = new Array(k).fill(0), waits = [];
+    let t = 0;
+    for (let i = 0; i < n; i++) {
+      t += r.exp(1 / lam);
+      let j = 0; for (let s = 1; s < k; s++) if (free[s] < free[j]) j = s;
+      const start = Math.max(t, free[j]); waits.push(start - t); free[j] = start + r.exp(hold);
+    }
+    const w = waits.slice(n / 10);
+    return { pWait: w.filter((x) => x > 1e-12).length / w.length, mean: OS.mean(w), p99: OS.quantile(w, 0.99) };
+  }
+  {
+    let seed = 1, res = null, view = null;
+    const run = () => {
+      const o = { rate: rate(), work: 40, q: q(), T: 60000, seed, strip: 2000 };
+      res = { spin: spinSim(Object.assign({ mode: "spin" }, o)), sleep: spinSim(Object.assign({ mode: "sleep" }, o)) };
+      const lat = (x) => (isFinite(x.latency) ? ST.num(x.latency) : "—");
+      ST.stat("sp-o1", `${ST.pct(res.spin.backup, 0)} / ${ST.pct(res.sleep.backup, 0)}`);
+      ST.stat("sp-o2", `${ST.pct(res.spin.spin, 0)} / 0%`);
+      ST.stat("sp-o3", `${lat(res.spin)} / ${lat(res.sleep)}<small> ms</small>`);
+      if (view) view.redraw();
+    };
+    const rate = ST.range("sp-rate", (v) => v + "장/초", run), q = ST.range("sp-q", (v) => v + " ms", run), mode = ST.seg("sp-mode", () => view && view.redraw());
+    run();
+    view = ST.canvas("#cv-spin", (ctx, w, h) => {
+      const P = ST.palette(), COL = { C: P.c1, B: P.c2, spin: P.bad, idle: P.faint }, x0 = 58, x1 = w - 18, sw = x1 - x0;
+      const strip = res[mode()].strip, n = strip.length;
+      ST.text(ctx, `처음 200 ms: ${mode() === "spin" ? "바쁜 대기" : "잠자기"}`, x0, 14, { size: 13, bold: true });
+      let a = 0;
+      for (let i = 1; i <= n; i++) if (i === n || strip[i] !== strip[a]) { ctx.fillStyle = COL[strip[a]]; ctx.globalAlpha = strip[a] === "spin" ? 0.55 : 0.9; ctx.fillRect(x0 + (a / n) * sw, 28, ((i - a) / n) * sw, 34); a = i; }
+      ctx.globalAlpha = 1;
+      [0, 50, 100, 150, 200].forEach((t) => ST.text(ctx, t + (t === 200 ? " ms" : ""), x0 + (t / 200) * sw, 74, { align: t === 200 ? "right" : t ? "center" : "left", size: 11, color: P.dim, mono: true }));
+      const rows = [["바쁜 대기", res.spin], ["잠자기", res.sleep]], by = 112, bh = Math.min(38, (h - by - 40) / 2 - 10);
+      ST.text(ctx, "60초 동안의 CPU 사용 비율", x0, by - 12, { size: 13, bold: true });
+      rows.forEach(([name, r], k) => {
+        const y = by + k * (bh + 22); let x = x0;
+        ST.text(ctx, name, x0 - 6, y + bh / 2, { align: "right", size: w < 480 ? 11 : 12.5, color: P.text });
+        [["C", r.work], ["B", r.backup], ["spin", r.spin], ["idle", r.idle]].forEach(([key, f]) => {
+          const ww = f * sw; if (ww <= 0) return;
+          ctx.fillStyle = COL[key]; ctx.globalAlpha = key === "spin" ? 0.55 : 0.9; ctx.fillRect(x, y, ww, bh); ctx.globalAlpha = 1;
+          if (ww > 46) ST.text(ctx, ST.pct(f, 0), x + ww / 2, y + bh / 2, { align: "center", size: 12, bold: true, color: key === "spin" ? P.text : P.bg });
+          x += ww;
+        });
+      });
+      ST.text(ctx, "0%", x0, h - 12, { size: 11, color: P.dim, mono: true }); ST.text(ctx, "100%", x1, h - 12, { align: "right", size: 11, color: P.dim, mono: true });
+    }, { aspect: 0.36, minHeight: 250, maxHeight: 270 });
+    ST.tip("#cv-spin", (x, y) => (y > 24 && y < 66 ? "선 하나는 0.1 ms. 같은 색이 이어지면 그 스레드가 CPU를 쥐고 있다." : null));
+    $("sp-go").onclick = () => { seed++; run(); };
+  }
+
+  /* ---------------------------------------------------- 버퍼 칸 수와 처리량 */
+  {
+    let seed = 1, pts = [], view = null;
+    const run = () => {
+      const r = ratio(), d = dist();
+      pts = OS.range(11, (K) => bufferSim(K, r, 1, d, d === "fixed" ? 2000 : 20000, seed * 100 + K));
+      const cur = pts[k()], th = d === "fixed" ? Math.min(1, r) : bufferTheory(k(), r);
+      ST.stat("bf-o1", ST.pct(cur.rate, 1)); ST.stat("bf-o2", ST.pct(th, 1)); ST.stat("bf-o3", ST.pct(cur.blockFrac, 1)); ST.stat("bf-o4", ST.pct(cur.idleFrac, 1));
+      if (view) view.redraw();
+    };
+    const k = ST.range("bf-k", (v) => v + "칸", run), ratio = ST.range("bf-r", (v) => v.toFixed(2) + "배", run), dist = ST.seg("bf-d", run);
+    run();
+    view = ST.canvas("#cv-buf", (ctx, w, h) => {
+      const P = ST.palette(), r = ratio(), d = dist();
+      const ch = ST.chart(ctx, null, { x: [-0.5, 10.5], y: [0, 1.05], xTicks: OS.range(11), yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: (v) => Math.round(v * 100) + "%", xLabel: "버퍼 칸 수 K", yLabel: "처리량(소비자 최대 대비)",
+        series: [{ data: OS.range(11).map((K) => [K, d === "fixed" ? Math.min(1, r) : bufferTheory(K, r)]), color: P.c1, width: 2 }], points: pts.map((p, K) => ({ x: K, y: p.rate, color: P.c2, r: 4.5 })) });
+      ctx.strokeStyle = P.c3; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(ch.X(k()), ch.Y(pts[k()].rate), 9, 0, 7); ctx.stroke();
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 360 });
+    $("bf-go").onclick = () => { seed++; run(); };
+  }
+
+  /* ---------------------------------------------------- 연결 풀 */
+  {
+    let seed = 1, sim = null, view = null;
+    const HOLD = 10;
+    const run = () => {
+      const lam = rate() / 1000, a = lam * HOLD, kk = k();
+      sim = poolSim(lam, HOLD, kk, 40000, seed);
+      const C = erlangC(kk, a), sat = a >= kk;
+      ST.stat("pl-o1", sat ? "포화<small> (대기열이 끝없이 늘어남)</small>" : `${ST.pct(sim.pWait, 1)} / ${ST.pct(C, 1)}`);
+      ST.stat("pl-o2", sat ? "끝없이 늘어남" : `${ST.fmt(sim.mean, 3)} / ${ST.fmt(C / (kk / HOLD - lam), 3)}<small> ms</small>`);
+      ST.stat("pl-o3", sat ? "끝없이 늘어남" : ST.fmt(sim.p99, 3) + "<small> ms</small>");
+      if (view) view.redraw();
+    };
+    const k = ST.range("pl-k", (v) => v + "개", run), rate = ST.range("pl-l", (v) => ST.num(v) + "개/초", run);
+    run();
+    view = ST.canvas("#cv-pool", (ctx, w, h) => {
+      const P = ST.palette(), a = (rate() / 1000) * HOLD;
+      const ch = ST.chart(ctx, null, { x: [0.4, 12.6], y: [0, 1.15], xTicks: OS.range(12, (i) => i + 1), yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: (v) => Math.round(v * 100) + "%", xLabel: "연결 수 k", yLabel: "기다릴 확률" });
+      ST.bars(ctx, ch, OS.range(12, (i) => [i + 0.62, i + 1.38, erlangC(i + 1, a)]), { color: (i) => (i + 1 === k() ? P.c1 : P.faint), alpha: 0.85 });
+      OS.range(12).forEach((i) => { if (a >= i + 1 && w >= 480) ST.text(ctx, "포화", ch.X(i + 1), ch.Y(1) + 12, { align: "center", size: w < 480 ? 9 : 11, color: P.bg, bold: true }); });
+      if (a < k()) { ctx.fillStyle = P.c2; ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ch.X(k()), ch.Y(sim.pWait), 6, 0, 7); ctx.fill(); ctx.stroke(); }
+      ST.text(ctx, `제공 부하 a = ${ST.fmt(a, 3)}`, ch.box.x + ch.box.w - 4, ch.box.y + 10, { align: "right", size: 12.5, bold: true });
+    }, { aspect: 0.5, minHeight: 280, maxHeight: 360 });
+    $("pl-go").onclick = () => { seed++; run(); };
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>느린 서버 진단하기 · OSBook</title>
+<meta name="description" content="가상의 사진 서비스 서버에서 일어난 꼬리 지연 사고를 끝까지 따라가며 부하 평균, vmstat과 iowait, 대기열과 p99, 리틀의 법칙, 페이지 캐시와 SSD 포화를 읽고 원인을 좁히는 법을 배운다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/os.js"></script>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="os"></script>
+</head>
+<body data-chapter="perf">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 20</div>
+    <h1>느린 서버 진단하기</h1>
+    <p class="lead">금요일 밤 9시 7분, 모아앨범 당번의 휴대폰이 울린다. “사진 보기 API의 p99 응답 시간이 200 ms를 넘었습니다.” 평소에는 20 ms가 안 되는 값이다. 대시보드의 CPU 사용률은 72%로 평소와 비슷한데, 부하 평균은 62다. 코어가 8개인 서버에서 62라니 큰일 같지만, CPU는 아직 여유가 있어 보인다. 무엇이 맞는 숫자일까? 이 장은 사고 한 건을 처음부터 끝까지 따라가면서 지금까지 배운 운영체제의 원리로 지표를 읽고, 추측 대신 측정으로 원인을 좁히는 법을 익힌다. 모아앨범과 이 사고의 숫자는 모두 가상이다.</p>
+    <ul class="objectives">
+      <li>이용률·포화·오류(USE)로 자원마다 확인할 것을 정리하고 진단 순서를 세운다.</li>
+      <li>리눅스 부하 평균의 정의와 지수 이동 평균을 알고, 코어 수와 비교해 해석한다.</li>
+      <li><code>vmstat</code>의 r·b·us·sy·id·wa·st를 읽고, iowait가 왜 믿기 어려운 지표인지 설명한다.</li>
+      <li>대기열 이론으로 이용률과 지연 시간의 관계를 계산하고, 리틀의 법칙으로 지표끼리 맞는지 확인한다.</li>
+      <li>페이지 캐시가 줄면 디스크 읽기가 얼마나 늘어나는지 추정하고, 포화한 자원이 꼬리 지연을 만드는 과정을 재현한다.</li>
+      <li>원인을 고친 뒤 같은 지표로 확인하고, 재발을 막는 경보와 한도를 정한다.</li>
+    </ul>
+  </header>
+
+  <section id="alert">
+    <h2>21시 7분의 알림: 무엇부터 볼까</h2>
+    <p>알림을 받은 당번이 가장 먼저 하고 싶은 일은 서버를 재시작하는 것이다. 운이 좋으면 증상이 사라진다. 하지만 원인을 모른 채 증상만 사라지면 다음 주 금요일에 같은 알림이 온다. 진단의 첫 원칙은 <b>추측하기 전에 재고, 한 번에 하나만 바꾸고, 시각을 기록하는 것</b>이다. 언제부터 나빠졌는지, 그 직전에 무엇이 바뀌었는지(배포, 설정, 트래픽)가 대부분의 사고에서 가장 강력한 단서다.</p>
+    <p>무엇을 잴지 정하는 틀로 브렌던 그레그<span class="en">(Brendan Gregg)</span>가 2012년에 정리한 <span class="term">USE 방법</span><span class="en">(USE method)</span>이 널리 쓰인다. 서버의 모든 자원(CPU, 메모리, 디스크, 네트워크, 그리고 락이나 스레드 풀 같은 소프트웨어 자원)마다 세 가지를 묻는다.</p>
+    <ul>
+      <li><span class="term">이용률</span><span class="en">(utilization)</span>: 자원이 바빴던 시간의 비율. CPU 72%, 디스크 100%.</li>
+      <li><span class="term">포화</span><span class="en">(saturation)</span>: 자원이 처리하지 못해 <b>기다리는 일의 양</b>. 실행 대기열의 길이, 디스크 대기열의 길이, 스왑.</li>
+      <li><b>오류</b><span class="en">(errors)</span>: 실패한 요청, 재시도, 커널 로그의 경고.</li>
+    </ul>
+    <p>이용률만 보면 놓치는 것이 많다. 이용률 100%인 자원도 대기열이 비어 있으면 괜찮을 수 있고, 평균 이용률 60%인 자원도 몰릴 때마다 대기열이 넘칠 수 있다(<a href="virt.html">19장</a>의 스로틀링). 꼬리 지연을 만드는 것은 대개 <b>포화</b>다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:620px" role="img" aria-label="자원마다 이용률, 포화, 오류를 확인하는 USE 표">
+        <g class="t" style="font-weight:700"><text x="20" y="34">자원</text><text x="170" y="34">이용률</text><text x="380" y="34">포화</text><text x="610" y="34">오류</text></g>
+        <path d="M20 46 H780" class="s-axis"/>
+        <g class="t" style="font-weight:700"><text x="20" y="80">CPU</text><text x="20" y="130">메모리</text><text x="20" y="180">디스크(SSD)</text><text x="20" y="230">스레드 풀</text><text x="20" y="280">네트워크</text></g>
+        <g class="t-dim"><text x="170" y="80">vmstat us+sy, mpstat</text><text x="170" y="130">free의 used·available</text><text x="170" y="180">iostat %util</text><text x="170" y="230">바쁜 스레드 ÷ 전체</text><text x="170" y="280">sar -n DEV의 대역폭</text>
+          <text x="380" y="80">vmstat r, 부하 평균, PSI cpu</text><text x="380" y="130">si·so(스왑), 메이저 폴트, PSI memory</text><text x="380" y="180">aqu-sz, r_await, PSI io</text><text x="380" y="230">대기 중인 요청 수</text><text x="380" y="280">소켓 대기열, 재전송</text>
+          <text x="610" y="80">dmesg(머신 체크 등)</text><text x="610" y="130">OOM 킬러 로그</text><text x="610" y="180">I/O 오류 로그</text><text x="610" y="230">요청 거절·시간 초과</text><text x="610" y="280">드롭, 오류 카운터</text></g>
+        <g class="s-line" stroke-dasharray="3 5"><path d="M20 100 H780 M20 150 H780 M20 200 H780 M20 250 H780"/></g>
+        <rect x="370" y="160" width="230" height="30" rx="6" class="f-warn-soft" style="fill-opacity:.35"/><rect x="370" y="210" width="230" height="30" rx="6" class="f-warn-soft" style="fill-opacity:.35"/>
+      </svg></div>
+      <figcaption><b>그림 20-1.</b> USE 표. 자원(행)마다 이용률·포화·오류(열)를 어떤 도구로 볼지 미리 적어 둔다. 이 장의 사고에서는 노란 두 칸, 즉 디스크와 스레드 풀의 포화가 결정적인 단서가 된다.</figcaption>
+    </figure>
+    <p>그레그와 넷플릭스 성능 팀은 2015년 넷플릭스 기술 블로그에 서버에 접속한 첫 1분 동안 돌릴 명령 열 개를 정리했다. 순서 그대로 따라 하면 USE 표의 대부분을 채울 수 있다.</p>
+    <ol class="steps-box">
+      <li><code>uptime</code>: 부하 평균 1·5·15분 값. 문제가 커지는 중인지 가라앉는 중인지 본다.</li>
+      <li><code>dmesg | tail</code>: OOM 킬러, I/O 오류 같은 커널 메시지.</li>
+      <li><code>vmstat 1</code>: 실행 대기(r)·중단 불가(b) 태스크, 스왑, CPU 시간의 쓰임.</li>
+      <li><code>mpstat -P ALL 1</code>, <code>pidstat 1</code>: 코어별·프로세스별 CPU. 한 코어만 바쁜지 본다.</li>
+      <li><code>iostat -xz 1</code>: 장치별 처리량, 대기 시간, 대기열 길이.</li>
+      <li><code>free -m</code>: 남은 메모리와 페이지 캐시.</li>
+      <li><code>sar -n DEV 1</code>, <code>sar -n TCP,ETCP 1</code>: 네트워크 처리량과 TCP 재전송.</li>
+      <li><code>top</code>: 위의 결과를 한 화면에서 다시 확인한다.</li>
+    </ol>
+  </section>
+
+  <section id="loadavg">
+    <h2>부하 평균이 말하는 것과 말하지 않는 것</h2>
+    <p>당번이 <code>uptime</code>을 친다.</p>
+    <pre class="codebox"> 21:08:40 up 41 days,  3:12,  1 user,  load average: <span class="n">61.87</span>, <span class="n">47.26</span>, <span class="n">27.18</span></pre>
+    <p>세 숫자는 1분·5분·15분 부하 평균이다. 1분 값이 15분 값보다 훨씬 크니 문제가 <b>지금 커지는 중</b>이다. 그런데 부하 평균은 정확히 무엇의 평균일까? 리눅스에서 <span class="term">부하 평균</span><span class="en">(load average)</span>은 <b>실행 중이거나 실행을 기다리는 태스크(R 상태)와 중단 불가능한 잠에 빠진 태스크(D 상태)의 수</b>를 지수적으로 평균 낸 값이다. 태스크는 스레드 단위로 센다. D 상태는 주로 디스크 I/O나 일부 커널 락을 기다리는 상태다(<a href="process.html">3장</a>). 그래서 리눅스의 부하 평균은 ‘CPU 수요’가 아니라 <b>CPU나 디스크를 기다리는 일의 양</b>에 가깝다. 다른 유닉스 계열 운영체제 중에는 D 상태를 세지 않는 것도 있어서, 같은 숫자라도 운영체제에 따라 뜻이 다르다.</p>
+    <p>커널은 5초마다 그 순간의 태스크 수 \(n\)을 세어 세 값을 고친다.</p>
+    <div class="formula">\[ L \leftarrow L \cdot e^{-5/T} + n\,(1 - e^{-5/T}), \qquad T = 60,\ 300,\ 900\ \text{초} \]<div class="where">오래된 값의 영향은 지수적으로 줄어든다. 1분 값은 ‘마지막 1분의 단순 평균’이 아니다. 태스크 수가 0에서 \(n\)으로 갑자기 바뀌면 1분 뒤 1분 값은 \(n(1 - e^{-1}) \approx 0.63n\)이다. 실제 커널은 같은 계산을 고정소수점으로 한다.</div></div>
+    <p>숫자로 보자. 태스크가 하나도 없던 서버에 갑자기 CPU를 계속 쓰는 태스크 8개가 생겼다. 1분 뒤 세 값은 5.06, 1.45, 0.52다. 15분 값만 보면 서버가 거의 놀고 있는 것처럼 보인다. 반대로 문제가 끝난 뒤에도 15분 값은 한참 동안 높게 남는다. 그래서 세 값을 <b>추세</b>로 읽어야 한다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">코어 8개 서버의 1분 부하 평균이 62인데, 같은 시각 CPU 사용률은 72%다. 가장 그럴듯한 해석은?</p><p class="wi-hint">아래 시뮬레이터에서 ‘D 상태’ 태스크를 늘려 보자.</p><div class="opts">
+      <button class="opt">CPU를 기다리는 태스크가 54개쯤 있다. CPU를 늘려야 한다</button><button class="opt" data-correct>부하 평균의 대부분은 I/O를 기다리는 D 상태 태스크다</button><button class="opt">계측 오류다. 코어가 8개면 부하 평균은 8을 넘을 수 없다</button>
+    </div><div class="quiz-exp">CPU가 72%만 바쁘다면 실행을 기다리는 R 상태 태스크가 수십 개일 수 없다. 대기열이 있으면 CPU가 놀지 않기 때문이다. 리눅스 부하 평균에는 D 상태 태스크가 들어가므로, 나머지 50개 남짓은 디스크를 기다리는 스레드일 가능성이 크다. 부하 평균은 코어 수를 얼마든지 넘을 수 있다.</div></div>
+    <div class="sim" id="sim-load">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>태스크 수가 바뀔 때 1·5·15분 부하 평균</h3></div>
+      <div class="sim-view"><canvas id="cv-ld"></canvas></div>
+      <div class="legend"><span><i style="background:var(--text-faint)"></i>그 순간의 R + D 태스크 수</span><span><i style="background:var(--c1)"></i>1분</span><span><i style="background:var(--c2)"></i>5분</span><span><i style="background:var(--c3)"></i>15분</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>급증 동안 R 상태(CPU) 태스크 <output id="ld-r-out"></output></span><input type="range" id="ld-r" min="0" max="32" value="8"></label>
+        <label class="ctrl"><span>급증 동안 D 상태(I/O) 태스크 <output id="ld-d-out"></output></span><input type="range" id="ld-d" min="0" max="64" value="0"></label>
+        <label class="ctrl"><span>급증 길이 <output id="ld-len-out"></output></span><input type="range" id="ld-len" min="1" max="15" value="5"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">급증 1분 뒤 (1 · 5 · 15분)</span><span class="v" id="ld-o1">—</span></div>
+        <div class="stat"><span class="k">급증이 끝날 때</span><span class="v" id="ld-o2">—</span></div>
+        <div class="stat"><span class="k">끝난 뒤 1분 값이 1 아래로</span><span class="v" id="ld-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값에서 급증 1분 뒤 값을 읽어 본문의 5.06, 1.45, 0.52와 비교하자. ② 급증 길이를 1분으로 줄이면 15분 값은 1도 넘지 못한다. 짧은 폭주는 15분 값에 거의 흔적을 남기지 않는다. ③ R을 2로 두고 D를 60으로 올려 보자. CPU는 한가해도 부하 평균은 60을 향해 오른다. 평소 태스크는 0, 급증은 2분에 시작한다고 두고 커널처럼 5초마다 계산했다.</div>
+    </div>
+  </section>
+
+  <section id="cpu">
+    <h2>CPU 시간은 어디로 갔나: vmstat과 iowait</h2>
+    <p>다음은 <code>vmstat 1</code>이다. 열 이름은 버전에 따라 조금 다르지만 핵심은 같다. 아래 숫자는 이 사고를 흉내 낸 가상의 출력이다.</p>
+    <pre class="codebox">procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st
+ <span class="n">7 55</span>      0 215040  10240 2006016    0    0 <span class="n">768000</span>  4096 21310 52044 <span class="n">68  4  0 28</span>  0
+ <span class="n">6 56</span>      0 213112  10240 2005440    0    0 <span class="n">766976</span>  3584 21102 51870 <span class="n">69  4  0 27</span>  0</pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>열</th><th>뜻</th><th>이 사고에서</th></tr></thead>
+      <tbody>
+        <tr><td><code>r</code></td><td>실행 중이거나 CPU를 기다리는 태스크 수</td><td>6~7. 코어 8개보다 적어 CPU 대기열은 거의 없다</td></tr>
+        <tr><td><code>b</code></td><td>중단 불가능한 잠(D 상태)에 빠진 태스크 수</td><td>55. 부하 평균 62의 대부분이 여기서 나온다</td></tr>
+        <tr><td><code>si</code>, <code>so</code></td><td>스왑에서 읽어 들인 양, 스왑으로 내보낸 양</td><td>0. 스왑은 꺼져 있다</td></tr>
+        <tr><td><code>bi</code>, <code>bo</code></td><td>블록 장치에서 읽은 양, 쓴 양(초당 KiB 단위의 블록)</td><td>초당 약 750 MiB를 읽는다. 평소의 두 배쯤이다</td></tr>
+        <tr><td><code>us</code>, <code>sy</code></td><td>사용자 모드, 커널 모드에서 쓴 CPU 시간의 비율</td><td>합 72%</td></tr>
+        <tr><td><code>id</code>, <code>wa</code></td><td>쉰 시간. 그중 I/O를 기다리는 태스크가 있을 때 쉰 시간이 <code>wa</code></td><td>쉰 시간 28%가 모두 wa로 잡혔다</td></tr>
+        <tr><td><code>st</code></td><td>가상 머신에서 하이퍼바이저가 다른 VM에 CPU를 준 시간(steal)</td><td>0. 물리 서버다</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>wa</code>, 즉 <span class="term">iowait</span>는 이름 때문에 오해를 가장 많이 받는 지표다. ‘CPU가 I/O를 기다리느라 쓴 시간’이 아니다. CPU는 I/O를 기다리지 않는다. I/O를 요청한 태스크는 잠들고 CPU는 다른 태스크를 돌린다(<a href="io.html">15장</a>). iowait는 <b>CPU가 쉬었는데, 마침 I/O를 기다리는 태스크가 있었던 시간</b>일 뿐이다. 그래서 디스크 사정은 그대로인데 CPU 작업이 늘면 iowait는 줄어든다. 리눅스 커널 문서(<code>Documentation/filesystems/proc.rst</code>)도 iowait 값을 믿기 어렵다고 적어 둔다. 디스크가 포화했는지는 iowait가 아니라 디스크의 대기열과 대기 시간으로 판단해야 한다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">I/O 작업만 돌던 서버에서 wa가 84%다. 같은 서버에 CPU를 계속 쓰는 작업 8개를 더 돌리면 wa와 디스크를 기다리는 태스크 수(b)는 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터의 기본값이 이 상황이다(10초에 CPU 작업이 들어온다).</p><div class="opts">
+      <button class="opt">wa와 b가 둘 다 그대로다</button><button class="opt">wa는 그대로이고 b만 준다</button><button class="opt" data-correct>wa는 거의 0이 되지만 b는 크게 줄지 않는다</button>
+    </div><div class="quiz-exp">CPU 작업이 들어오면 CPU가 쉬는 시간이 사라지므로, ‘쉬면서 I/O를 기다린 시간’인 wa도 사라진다. 디스크를 기다리는 태스크는 여전히 있으므로 b는 크게 줄지 않는다. 디스크가 좋아진 것이 아니라 계산 방법 때문에 숫자가 바뀐 것이다.</div></div>
+    <div class="sim" id="sim-iowait">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>디스크는 그대로인데 iowait가 사라지는 이유</h3></div>
+      <div class="sim-view"><canvas id="cv-iw"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>us(일함)</span><span><i style="background:var(--c2)"></i>wa(쉬면서 I/O 대기)</span><span><i style="background:var(--text-faint)"></i>id(그냥 쉼)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>I/O 작업 수 <output id="iw-io-out"></output></span><input type="range" id="iw-io" min="0" max="16" value="8"></label>
+        <label class="ctrl"><span>10초에 들어오는 CPU 작업 수 <output id="iw-cpu-out"></output></span><input type="range" id="iw-cpu" min="0" max="16" value="8"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">앞 10초 wa · b</span><span class="v" id="iw-o1">—</span></div>
+        <div class="stat"><span class="k">뒤 10초 wa · b</span><span class="v" id="iw-o2">—</span></div>
+        <div class="stat"><span class="k">I/O 완료(초당, 앞 → 뒤)</span><span class="v" id="iw-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값에서 10초를 경계로 wa(파랑)가 사라지는 것을 보자. 디스크를 기다리는 태스크 수 b는 거의 그대로다. ② I/O 작업을 0으로 두면 쉬는 시간은 모두 id다. ③ CPU 작업을 16개로 늘리면 I/O 작업이 CPU를 기다리느라 I/O 완료 수가 준다. CPU 8개, 1 ms 단위로 20초를 계산했다. I/O 작업은 평균 1 ms 쓰고 평균 9 ms 기다리기를 되풀이하며(지수분포), 장치는 요청을 동시에 처리한다고 가정했다. wa는 ‘쉬는 CPU 수’와 ‘기다리는 태스크 수’ 중 작은 값으로 셌다. 실제 커널은 코어별로 따로 센다.</div>
+    </div>
+    <p>기본값에서 앞 10초는 us 16%, wa 84%이고 b는 평균 6.7이다. CPU 작업 8개가 들어온 뒤에는 us 100%, wa 0%인데 b는 6.1로 거의 그대로이고, I/O 완료는 초당 795번에서 715번으로 오히려 줄었다. 대시보드에서 ‘iowait가 사라졌다’는 이유로 디스크 문제가 해결되었다고 판단하면 안 되는 이유다.</p>
+  </section>
+
+  <section id="queue">
+    <h2>이용률과 꼬리 지연: 대기열의 산수</h2>
+    <p>모아앨범 서버는 평소 피크에 초당 2,000건을 받고, 요청 하나에 CPU 시간이 평균 3 ms 든다. 코어 8개가 초당 처리할 수 있는 양은 \(8 \div 0.003 \approx 2{,}667\)건이니 이용률은 75%다. 25%나 남았는데 왜 응답 시간이 3 ms가 아니라 그보다 길까? 요청은 고르게 오지 않고, 처리 시간도 들쭉날쭉하기 때문이다. 우연히 몰린 순간 대기열이 생긴다.</p>
+    <p>도착이 무작위(포아송 과정)이고 처리 시간이 지수분포인 대기열을 <span class="term">M/M/c 대기열</span><span class="en">(M/M/c queue)</span>이라고 한다. \(c\)는 창구 수, 여기서는 코어 수다. 창구가 하나면 평균 응답 시간은 \(W = S/(1-\rho)\)로 간단하다(\(S\)는 평균 처리 시간, \(\rho\)는 이용률). 창구가 여럿이면 얼랭 C 공식으로 기다릴 확률을 구한다.</p>
+    <div class="formula">\[ W = S + \frac{C(c, a)}{c\mu - \lambda}, \qquad a = \frac{\lambda}{\mu},\ \ \rho = \frac{a}{c} \]<div class="where">\(\lambda\): 도착률, \(\mu = 1/S\): 창구 하나의 처리율, \(C(c,a)\): 도착한 요청이 기다려야 할 확률(얼랭 C). 요청이 아무 코어에나 갈 수 있는 대기열 하나를 가정한다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:560px" role="img" aria-label="이용률이 높아질수록 평균 응답 시간이 급격히 늘어나는 곡선. 창구가 8개면 같은 이용률에서 훨씬 완만하다">
+        <path d="M70 260 H770 M70 260 V20" class="s-axis"/>
+        <g class="t-mono" text-anchor="middle"><text x="70" y="278">0</text><text x="210" y="278">0.2</text><text x="350" y="278">0.4</text><text x="490" y="278">0.6</text><text x="630" y="278">0.8</text><text x="770" y="278">1.0</text></g>
+        <g class="t-mono" text-anchor="end"><text x="62" y="244">1</text><text x="62" y="164">5</text><text x="62" y="64">10</text></g>
+        <g class="s-line" stroke-dasharray="2 5"><path d="M70 240 H770 M70 160 H770 M70 60 H770"/></g>
+        <path d="M70.0 240.0 L105.0 238.9 L140.0 237.8 L175.0 236.5 L210.0 235.0 L245.0 233.3 L280.0 231.4 L315.0 229.2 L350.0 226.7 L385.0 223.6 L420.0 220.0 L455.0 215.6 L490.0 210.0 L525.0 202.9 L560.0 193.3 L595.0 180.0 L630.0 160.0 L665.0 126.7 L700.0 60.0" fill="none" style="stroke:var(--c1);stroke-width:3"/>
+        <path d="M70.0 240.0 L105.0 240.0 L140.0 240.0 L175.0 240.0 L210.0 240.0 L245.0 240.0 L280.0 240.0 L315.0 240.0 L350.0 239.9 L385.0 239.8 L420.0 239.7 L455.0 239.5 L490.0 239.1 L525.0 238.6 L560.0 237.7 L595.0 236.4 L630.0 234.3 L665.0 230.5 L700.0 222.5 L735.0 197.8" fill="none" style="stroke:var(--c2);stroke-width:3"/>
+        <circle cx="595" cy="180" r="6" style="fill:var(--c1)"/><circle cx="595" cy="236.4" r="6" style="fill:var(--c2)"/>
+        <text x="605" y="176" class="t">창구 1개: 4.0배</text><text x="605" y="226" class="t">창구 8개: 1.18배</text>
+        <text x="420" y="296" text-anchor="middle" class="t-dim">이용률 ρ</text><text x="18" y="140" class="t-dim" transform="rotate(-90 18 140)" text-anchor="middle">평균 응답 시간 ÷ 처리 시간</text>
+        <text x="710" y="54" class="t" style="font-weight:700">M/M/1</text><text x="740" y="190" class="t" style="font-weight:700">M/M/8</text>
+      </svg></div>
+      <figcaption><b>그림 20-2.</b> 이용률과 평균 응답 시간(처리 시간의 몇 배인지). 창구가 하나면 이용률 75%에서 이미 4배이고 90%에서 10배다. 창구가 8개인 대기열 하나는 같은 이용률에서 훨씬 완만하지만, 끝에서는 똑같이 가파르게 솟는다.</figcaption>
+    </figure>
+    <p>모아앨범 서버에 대입하면 이용률 75%에서 평균 응답 시간은 3.54 ms, p99는 14.7 ms다. 코어마다 대기열을 따로 두고 요청을 고정해 보낸다면 각 코어가 창구 하나짜리 대기열이 되어 평균 12 ms, p99 55 ms가 된다. 대기열을 함께 쓰는 것이 이렇게 크게 유리하다(<a href="fairshare.html">6장</a>의 부하 균형). 이제 코드 변경으로 요청 하나의 CPU 시간이 3 ms에서 3.6 ms로 20% 늘었다고 하자. 이용률은 90%가 되고, 평균 응답 시간은 6.76 ms로 1.9배, p99는 25.5 ms가 된다. <b>이용률이 높을수록 같은 증가가 더 큰 지연을 만든다.</b></p>
+    <p>대기열에는 분포와 상관없이 성립하는 법칙이 하나 있다. 1961년 존 리틀<span class="en">(John Little)</span>이 증명한 <span class="term">리틀의 법칙</span><span class="en">(Little's law)</span>이다.</p>
+    <div class="formula">\[ L = \lambda W \]<div class="where">\(L\): 시스템 안에 있는 평균 개수, \(\lambda\): 평균 도착률, \(W\): 평균 체류 시간. 시스템이 안정되어 있기만 하면(들어오는 만큼 나가면) 성립한다.</div></div>
+    <p>리틀의 법칙은 지표끼리 맞는지 확인하는 도구다. 초당 2,000건이 평균 3.54 ms씩 CPU에 머물면 CPU 쪽에 있는 태스크는 평균 \(2000 \times 0.003536 \approx 7.07\)개다. 이용률 75%인 평상시에도 R 상태 태스크가 7개쯤이라는 뜻이고, 평소 부하 평균이 8 안팎인 것이 이상하지 않다는 뜻이다. 반대로 부하 평균 62는 요청들이 어딘가에 평균 30 ms 가까이 머물고 있다는 뜻이다.</p>
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">코어 8개, 초당 2,000건, 요청당 CPU 3 ms(이용률 75%)인 서버에서 요청당 CPU 시간이 20% 늘어 3.6 ms가 되면 평균 응답 시간은 얼마나 늘까?</p><p class="wi-hint">아래 시뮬레이터에서 처리 시간을 3.0 ms에서 3.6 ms로 옮겨 보자.</p><div class="opts">
+      <button class="opt">20%. 처리 시간이 20% 늘었으니까</button><button class="opt" data-correct>약 1.9배</button><button class="opt">약 10배</button>
+    </div><div class="quiz-exp">처리 시간은 20% 늘었지만 이용률이 75%에서 90%로 오르며 기다리는 시간이 0.54 ms에서 3.16 ms로 크게 는다. 평균 응답 시간은 3.54 ms에서 6.76 ms로 약 1.9배다. 창구가 하나였다면 12 ms에서 36 ms로 3배가 되었을 것이다.</div></div>
+    <div class="sim" id="sim-queue">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이용률을 올리면 평균과 p99는 어떻게 솟을까</h3></div>
+      <div class="sim-view"><canvas id="cv-q"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>평균 응답 시간(공식)</span><span><i style="background:var(--c2)"></i>p99(공식)</span><span><i class="dot" style="background:var(--c3)"></i>사건 단위 시뮬레이션의 평균·p99</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>초당 요청 <output id="q-l-out"></output></span><input type="range" id="q-l" min="200" max="2600" step="100" value="2000"></label>
+        <label class="ctrl"><span>요청당 CPU 시간 <output id="q-s-out"></output></span><input type="range" id="q-s" min="10" max="50" value="30"></label>
+        <div class="ctrl"><span>코어 수</span><div class="seg" id="q-c"><button data-value="1">1</button><button data-value="4">4</button><button data-value="8" class="on">8</button><button data-value="16">16</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="q-go">20초 동안 시뮬레이션</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이용률</span><span class="v" id="q-o1">—</span></div>
+        <div class="stat"><span class="k">평균 응답 시간</span><span class="v" id="q-o2">—</span></div>
+        <div class="stat"><span class="k">p99</span><span class="v" id="q-o3">—</span></div>
+        <div class="stat"><span class="k">CPU 쪽 평균 태스크(리틀)</span><span class="v" id="q-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값에서 처리 시간을 3.6 ms로 올리자. 점이 곡선의 가파른 쪽으로 미끄러진다. ② 코어 수를 1로 두고 초당 요청을 300까지 올려 보자. 같은 이용률에서 창구 하나가 훨씬 나쁘다. ③ ‘20초 동안 시뮬레이션’을 누르면 요청을 실제로 하나씩 만들어 처리한 결과(점)가 공식과 맞는지 보여 준다. 이용률이 100%를 넘으면 대기열이 끝없이 길어지므로 공식 값은 ‘포화’로 표시한다. 도착은 포아송 과정, 처리 시간은 지수분포이고 대기열은 하나다.</div>
+    </div>
+  </section>
+
+  <section id="memory">
+    <h2>남은 메모리를 읽는 법과 페이지 캐시</h2>
+    <p>r은 작고 b가 크다. 그렇다면 무엇을 그렇게 읽고 있을까? <code>vmstat</code>의 bi가 평소의 두 배다. 사진 파일은 바뀌지 않았고 요청 수도 평소와 같다. 같은 요청에 디스크 읽기가 늘었다면 <b>예전에는 메모리에서 찾던 것을 지금은 디스크에서 찾고 있다</b>는 뜻이다. <code>free -m</code>을 친다.</p>
+    <pre class="codebox">               total        used        free      shared  buff/cache   available
+Mem:           15869       <span class="n">13690</span>         210          12        <span class="n">1969</span>        <span class="n">1905</span>
+Swap:              0           0           0</pre>
+    <p><a href="mmap.html">14장</a>에서 본 것처럼 리눅스는 남는 메모리를 버리지 않고 <span class="term">페이지 캐시</span><span class="en">(page cache)</span>로 쓴다. 평소 이 서버의 <code>buff/cache</code>는 12 GiB쯤이었다. 그 덕분에 인기 있는 사진의 상당수는 디스크를 거치지 않고 메모리에서 읽혔다. 지금은 <code>used</code>가 13 GiB를 넘고 캐시가 2 GiB 가까이로 줄었다. 무언가가 메모리를 차지하면서 커널이 캐시를 내준 것이다. <code>free</code>가 작은 것은 문제가 아니다. 문제는 <b>캐시가 줄어 디스크 읽기가 늘었다</b>는 것이다.</p>
+    <p>메모리 압박을 직접 재는 지표도 있다. 리눅스 4.20부터 들어간 <span class="term">PSI</span><span class="en">(pressure stall information)</span>는 CPU·메모리·I/O 때문에 태스크가 멈춰 있던 시간의 비율을 보여 준다.</p>
+    <pre class="codebox"><span class="k">cat</span> /proc/pressure/io
+some avg10=<span class="n">78.12</span> avg60=<span class="n">64.40</span> avg300=<span class="n">31.05</span> total=…
+full avg10=<span class="n">21.37</span> avg60=<span class="n">17.90</span> avg300=<span class="n">8.66</span> total=…</pre>
+    <p><code>some</code>은 적어도 한 태스크가 I/O 때문에 멈춘 시간의 비율, <code>full</code>은 쉬지 않은 모든 태스크가 함께 멈춘 시간의 비율이다(숫자는 가상). 캐시가 줄면 디스크 읽기는 얼마나 늘까? 사진 접근은 몇몇 인기 사진에 몰리고 대부분의 사진은 드물게 읽힌다. 이런 접근에서는 캐시 크기와 적중률의 관계가 직선이 아니다.</p>
+    <div class="sim" id="sim-cache">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>페이지 캐시가 줄면 SSD 읽기는 얼마나 늘까</h3></div>
+      <div class="sim-view"><canvas id="cv-ca"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>캐시 적중률(LRU)</span><span><i style="background:var(--c2)"></i>SSD 이용률</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>페이지 캐시 크기 <output id="ca-g-out"></output></span><input type="range" id="ca-g" min="1" max="16" value="12"></label>
+        <label class="ctrl"><span>SSD 읽기 하나의 시간 <output id="ca-r-out"></output></span><input type="range" id="ca-r" min="8" max="20" value="14"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">캐시 적중률</span><span class="v" id="ca-o1">—</span></div>
+        <div class="stat"><span class="k">초당 SSD 읽기</span><span class="v" id="ca-o2">—</span></div>
+        <div class="stat"><span class="k">SSD 이용률</span><span class="v" id="ca-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 캐시를 12 GiB에서 2 GiB로 줄여 보자. 적중률은 80%에서 62%로 ‘조금’ 떨어지지만 SSD 읽기는 두 배 가까이 늘고 이용률이 100%를 넘는다. 사진 50,000장(한 장 1 MiB, 약 49 GiB)을 인기 순위가 k번째인 사진을 1/k에 비례하는 확률로 읽는 요청 60,000건을 만들고(앞 20,000건은 캐시를 채우는 데 씀), LRU 캐시의 적중률을 스택 거리로 한 번에 계산했다. SSD는 1 MiB 읽기 하나에 평균 1.4 ms가 걸리는 창구 하나로 단순화했다(업로드 쓰기와 대역폭을 나눠 쓰는 상황을 가정). 초당 요청은 2,000건이다.</div>
+    </div>
+    <p>시뮬레이터의 결과가 이 사고의 핵심이다. 캐시 12 GiB에서 적중률은 80.5%, SSD 읽기는 초당 390번, 이용률은 55%다. 캐시가 2 GiB가 되면 적중률은 62.5%로 18%p ‘밖에’ 안 떨어지지만, <b>실패율은 19.5%에서 37.5%로 거의 두 배</b>가 된다. 디스크가 보는 것은 적중률이 아니라 실패율이다. SSD 읽기는 초당 750번, 이용률은 105%가 된다. 처리할 수 있는 것보다 많은 일이 들어오고 있다.</p>
+  </section>
+
+  <section id="incident">
+    <h2>사건 재현: 포화한 자원 하나가 모든 것을 끈다</h2>
+    <p>이제 조각을 맞출 수 있다. 사진 보기 요청은 스레드 풀(64개)의 스레드 하나를 잡고, CPU에서 3 ms쯤 일한 뒤, 사진이 캐시에 없으면 SSD에서 읽는다. 읽는 동안 스레드는 D 상태로 잠든다(블로킹 I/O, <a href="thread.html">4장</a>). SSD가 포화하면 SSD 대기열이 끝없이 길어지고, 그 대기열에서 기다리는 스레드가 늘어난다. 스레드 64개가 거의 다 SSD를 기다리게 되면 새 요청은 CPU가 놀고 있어도 스레드를 얻지 못해 <b>풀 앞에서</b> 기다린다. 캐시에 있던 사진을 보려던 요청까지 함께 느려진다.</p>
+    <div class="sim" id="sim-incident">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>모아앨범 서버의 21시 피크를 다시 돌려 보기</h3></div>
+      <div class="sim-view"><canvas id="cv-in"></canvas></div>
+      <div class="legend"><span><i class="dot" style="background:var(--c1)"></i>요청 한 건의 응답 시간</span><span><i style="background:var(--c3)"></i>p99</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>페이지 캐시 크기 <output id="in-g-out"></output></span><input type="range" id="in-g" min="1" max="12" value="2"></label>
+        <div class="ctrl"><span>스레드 풀 크기</span><div class="seg" id="in-t"><button data-value="32">32</button><button data-value="64" class="on">64</button><button data-value="256">256</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="in-go">다시 돌리기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">p50 · p99</span><span class="v" id="in-o1">—</span></div>
+        <div class="stat"><span class="k">CPU · SSD 이용률</span><span class="v" id="in-o2">—</span></div>
+        <div class="stat"><span class="k">부하(R + D)</span><span class="v" id="in-o3">—</span></div>
+        <div class="stat"><span class="k">바쁜 스레드</span><span class="v" id="in-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 캐시를 12 GiB, 4 GiB, 3 GiB, 2 GiB로 차례로 줄여 보자. 3 GiB까지는 버티다가 2 GiB에서 무너진다. 무너질 때는 응답 시간이 시간이 갈수록 계속 커진다. ② 2 GiB에서 스레드 풀을 256개로 늘려 보자. p99는 나아지지 않고 부하만 커진다. 병목은 스레드가 아니라 SSD다. ③ 32개로 줄여도 결과는 비슷하다. 요청은 초당 2,000건(포아송), CPU 시간은 평균 3 ms(지수분포), 코어 8개, SSD는 앞의 시뮬레이터와 같다. 피크 20초를 사건 단위로 계산하고 처음 2초는 통계에서 뺐다. 그래프에는 요청 열 건 중 한 건만 찍는다.</div>
+    </div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:600px" role="img" aria-label="평소와 사고 때의 지표 비교. CPU 이용률은 비슷하지만 SSD 이용률, 부하, 바쁜 스레드, p99가 크게 다르다">
+        <g class="t" style="font-weight:700"><text x="200" y="26" text-anchor="middle">평소(캐시 12 GiB)</text><text x="560" y="26" text-anchor="middle">사고(캐시 2 GiB)</text></g>
+        <g class="t" text-anchor="end"><text x="130" y="64">CPU 이용률</text><text x="130" y="112">SSD 이용률</text><text x="130" y="160">부하(R + D)</text><text x="130" y="208">바쁜 스레드</text><text x="130" y="256">p99</text></g>
+        <g class="f-ok-soft"><rect x="140" y="48" width="150.0" height="24" rx="4"/><rect x="140" y="96" width="106.8" height="24" rx="4"/><rect x="140" y="144" width="25.9" height="24" rx="4"/><rect x="140" y="192" width="25.9" height="24" rx="4"/><rect x="140" y="240" width="3.3" height="24" rx="4"/></g>
+        <g class="f-bad-soft"><rect x="500" y="48" width="143.0" height="24" rx="4"/><rect x="500" y="96" width="200.0" height="24" rx="4"/><rect x="500" y="144" width="192.5" height="24" rx="4"/><rect x="500" y="192" width="192.5" height="24" rx="4"/><rect x="500" y="240" width="176.4" height="24" rx="4"/></g>
+        <g class="t-mono" style="fill:var(--text)"><text x="298" y="65">75%</text><text x="254" y="113">53%</text><text x="174" y="161">8.3</text><text x="174" y="209">8.3 / 64</text><text x="152" y="257">17 ms</text>
+          <text x="651" y="65">71%</text><text x="708" y="113">100%</text><text x="700" y="161">61.6</text><text x="700" y="209">61.6 / 64</text><text x="684" y="257">882 ms</text></g>
+        <text x="400" y="292" text-anchor="middle" class="t-dim">막대 길이: 이용률은 100% = 200, 부하·스레드는 64 = 200, p99는 1초 = 200</text>
+      </svg></div>
+      <figcaption><b>그림 20-3.</b> 시뮬레이터로 재현한 평소와 사고 때의 지표. CPU 이용률은 거의 그대로라서 CPU만 보는 대시보드로는 사고가 보이지 않는다. 포화한 SSD 앞에 스레드가 쌓이면서 부하와 바쁜 스레드가 64 가까이 오르고, p99는 50배 넘게 커진다.</figcaption>
+    </figure>
+    <p>재현 결과는 관측과 맞는다. 사고 때 CPU 이용률은 71%로 평소(75%)와 거의 같고, <code>vmstat</code>에서 본 72%와도 가깝다. SSD는 쉬지 않고 일하고, 부하는 61.6, 바쁜 스레드는 64개 중 61.6개다. 리틀의 법칙으로 확인해 보자. 부하 61.6을 초당 2,000건으로 나누면 요청 하나가 R이나 D 상태로 평균 약 31 ms를 보낸다. 그중 CPU 쪽(R 6.4)은 3.2 ms, 나머지 약 28 ms는 SSD를 기다린 시간이다. 여기에 스레드를 기다린 풀 앞의 시간이 더해져 p50 367 ms, p99 882 ms가 된다.</p>
+    <p>가설이 섰으니 운영 중인 서버에서 확인한다. 도구마다 비용이 다르니 가벼운 것부터 쓴다.</p>
+    <pre class="codebox"><span class="c"># D 상태 스레드 수와 그 스레드들이 커널의 어디에서 기다리는지</span>
+<span class="k">ps</span> -eLo state,pid,tid,comm | awk '$1=="D"' | wc -l
+<span class="k">sudo cat</span> /proc/<span class="n">4212</span>/task/<span class="n">4307</span>/stack      <span class="c"># 커널 스택: 파일 읽기 경로에서 멈춰 있는지</span>
+<span class="k">iostat</span> -xz 1                             <span class="c"># r/s, r_await, aqu-sz, %util</span>
+<span class="k">pidstat</span> -d 1                             <span class="c"># 어느 프로세스가 얼마나 읽는지</span>
+<span class="k">pidstat</span> -r -p <span class="n">4212</span> 1                     <span class="c"># 그 프로세스의 상주 메모리(RSS)가 늘고 있는지</span></pre>
+    <p><code>iostat</code>에서 SSD의 초당 읽기는 약 750번, 평균 대기 시간(<code>r_await</code>)은 수십 ms, 대기열 길이(<code>aqu-sz</code>)는 50을 넘는다. 한 가지 주의할 점이 있다. NVMe SSD처럼 요청을 동시에 여러 개 처리하는 장치에서 <code>%util</code>은 ‘요청이 하나라도 있었던 시간’이라서 100%여도 여유가 있을 수 있다. 포화는 대기열 길이와 대기 시간으로 판단한다. <code>pidstat -r</code>는 웹 서버 프로세스의 RSS가 20시 40분 이후 3 GiB에서 13 GiB로 늘었음을 보여 준다. 배포 기록을 보니 20시 40분에 ‘인기 사진 메타데이터를 프로세스 메모리에 캐시하는’ 기능이 나갔고, 이 캐시에는 크기 제한이 없었다.</p>
+    <div class="callout warn"><strong>무거운 도구는 마지막에</strong><p><code>strace -c -f -p PID</code>는 프로세스가 부르는 시스템 콜을 세어 요약해 주지만, ptrace로 시스템 콜마다 프로세스를 멈추므로 대상을 크게 느리게 만든다. 사고 중인 운영 서버에서는 짧게만 쓴다. CPU를 어디에 쓰는지는 <code>perf top</code>이나 <code>perf record -g</code>로, CPU를 쓰지 않고 잠들어 있는 시간이 어디인지는 bcc의 <code>offcputime</code> 같은 오프 CPU 분석 도구로 본다. 이 사고처럼 CPU가 아니라 기다림이 문제일 때 CPU 프로파일은 아무것도 보여 주지 않는다.</p></div>
+  </section>
+
+  <section id="fix">
+    <h2>고치고, 확인하고, 다시 오지 않게</h2>
+    <p>원인은 ‘크기 제한 없는 앱 캐시가 페이지 캐시를 밀어내 SSD 읽기가 두 배가 되었고, SSD가 포화했다’로 정리된다. 대처는 급한 것과 근본적인 것으로 나눈다.</p>
+    <ol class="steps-box">
+      <li><b>지금 멈추기</b>: 20시 40분 배포를 되돌린다. 원인이 배포라는 증거가 충분하므로 가장 빠르고 안전하다. 되돌린 뒤 몇 분이 지나면 캐시가 다시 채워진다.</li>
+      <li><b>같은 지표로 확인하기</b>: 경보를 울린 p99뿐 아니라 원인으로 지목한 지표(<code>buff/cache</code>, SSD 초당 읽기와 <code>aqu-sz</code>, <code>vmstat</code>의 b, 부하 평균)가 모두 평소 값으로 돌아오는지 본다. 원인이 맞다면 함께 움직여야 한다.</li>
+      <li><b>고쳐서 다시 내보내기</b>: 앱 캐시에 크기 한도(예: 1 GiB)와 내보내기 정책을 둔다. 메모리를 어디에 쓸지는 운영체제가 이미 잘하는 일(페이지 캐시)과 겹치지 않는지 따져 본다.</li>
+      <li><b>여유를 숫자로 정하기</b>: 시뮬레이터에서 캐시 3 GiB까지는 버텼다. 페이지 캐시가 4 GiB 아래로 떨어지면 경보를 울리고, SSD 대기열 길이와 PSI io를 경보 대상에 넣는다.</li>
+      <li><b>사고 기록 남기기</b>: 시각표, 본 지표, 세운 가설과 확인 방법, 잘못 짚은 길(예: CPU를 늘리자는 제안)까지 적는다. 다음 당번이 같은 길을 더 빨리 걷게 된다.</li>
+    </ol>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:640px" role="img" aria-label="증상에서 원인까지 지표를 따라간 진단 경로">
+        <defs><marker id="pf-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker></defs>
+        <g class="f-elev s-line"><rect x="10" y="30" width="170" height="64" rx="10"/><rect x="215" y="30" width="170" height="64" rx="10"/><rect x="420" y="30" width="170" height="64" rx="10"/><rect x="625" y="30" width="165" height="64" rx="10"/>
+          <rect x="625" y="160" width="165" height="64" rx="10"/><rect x="420" y="160" width="170" height="64" rx="10"/><rect x="215" y="160" width="170" height="64" rx="10"/></g>
+        <rect x="10" y="160" width="170" height="64" rx="10" class="f-acc-soft"/>
+        <g class="t" text-anchor="middle" style="font-weight:700"><text x="95" y="56">p99 200 ms 초과</text><text x="300" y="56">부하 62, CPU 72%</text><text x="505" y="56">vmstat b 55, bi 2배</text><text x="707" y="56">SSD 포화</text>
+          <text x="707" y="186">요청 수는 그대로</text><text x="505" y="186">페이지 캐시 12 → 2 GiB</text><text x="300" y="186">앱 RSS 3 → 13 GiB</text><text x="95" y="186">20:40 배포의 앱 캐시</text></g>
+        <g class="t-dim" text-anchor="middle"><text x="95" y="78">증상(경보)</text><text x="300" y="78">CPU 아님, D 상태</text><text x="505" y="78">무엇을 읽나</text><text x="707" y="78">aqu-sz 50+, r_await↑</text>
+          <text x="707" y="208">그렇다면 실패율↑</text><text x="505" y="208">free -m</text><text x="300" y="208">pidstat -r</text><text x="95" y="208">원인: 크기 제한 없음</text></g>
+        <g class="s-acc" marker-end="url(#pf-a)"><path d="M182 62 H211"/><path d="M387 62 H416"/><path d="M592 62 H621"/><path d="M707 96 V156"/><path d="M623 192 H594"/><path d="M418 192 H389"/><path d="M213 192 H184"/></g>
+      </svg></div>
+      <figcaption><b>그림 20-4.</b> 이 사고의 진단 경로. 각 단계에서 하나의 지표가 다음에 볼 곳을 가리켰다. 부하 평균을 CPU 수요로 읽었다면 첫 단계에서 엉뚱하게 CPU를 늘리는 쪽으로 갔을 것이다.</figcaption>
+    </figure>
+    <p>이 책에서 배운 운영체제의 원리는 이런 순간을 위해 있다. 부하 평균이 무엇을 세는지(<a href="kernel.html">2장</a>·<a href="process.html">3장</a>), 스레드가 블로킹 I/O에서 어떻게 잠드는지(<a href="thread.html">4장</a>), 스케줄러가 대기열을 어떻게 나누는지(<a href="scheduling.html">5장</a>), 남는 메모리가 어디로 가는지(<a href="mmap.html">14장</a>), 저장 장치가 요청을 어떻게 처리하는지(<a href="io.html">15장</a>)를 알면 대시보드의 숫자들이 서로 맞물려 하나의 이야기가 된다. 맞물리지 않는 숫자가 있으면 그곳이 다음에 볼 곳이다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>진단은 추측보다 측정이 먼저다. 언제부터, 무엇이 바뀐 뒤 나빠졌는지 기록하고, 자원마다 이용률·포화·오류(USE)를 확인한다. 꼬리 지연은 대개 포화에서 나온다.</li>
+    <li>리눅스의 부하 평균은 R 상태와 D 상태 태스크 수를 5초마다 지수 평균한 값이다. 코어 수를 넘을 수 있고, CPU 수요가 아니라 CPU나 I/O를 기다리는 일의 양에 가깝다. 1·5·15분 값은 추세로 읽는다.</li>
+    <li><code>vmstat</code>의 r은 CPU 쪽, b는 D 상태 태스크다. iowait는 ‘쉬는데 I/O를 기다리는 태스크가 있던 시간’이라 CPU 작업이 늘면 디스크와 무관하게 준다. 디스크 포화는 대기열 길이와 대기 시간으로 판단한다.</li>
+    <li>이용률이 높아질수록 대기 시간은 비선형으로 는다. 코어 8개·이용률 75%에서 평균 3.54 ms이던 응답이 처리 시간 20% 증가(이용률 90%)로 6.76 ms가 된다. 대기열을 함께 쓰면 따로 쓰는 것보다 훨씬 낫다.</li>
+    <li>리틀의 법칙 \(L = \lambda W\)는 분포와 무관하게 성립하므로 부하 평균, 바쁜 스레드 수, 응답 시간이 서로 맞는지 확인하는 데 쓴다.</li>
+    <li>리눅스는 남는 메모리를 페이지 캐시로 쓴다. <code>free</code>가 아니라 <code>available</code>과 캐시 크기, PSI를 본다. 캐시가 줄면 적중률은 조금 떨어져도 실패율, 즉 디스크 읽기는 크게 늘 수 있다.</li>
+    <li>포화한 자원 하나(여기서는 SSD) 앞에 블로킹 스레드가 쌓이면 스레드 풀이 바닥나 상관없는 요청까지 느려진다. 이때 스레드나 CPU를 늘려도 병목은 그대로다.</li>
+    <li>고친 뒤에는 원인으로 지목한 지표가 함께 돌아오는지 확인하고, 여유를 숫자로 정해 포화 지표에 경보를 건다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>코어 4개 서버의 <code>uptime</code>이 <code>load average: 3.10, 9.80, 12.40</code>이다. 가장 알맞은 해석은?</p><div class="opts">
+      <button class="opt">지금 부하가 빠르게 커지고 있다</button><button class="opt" data-correct>몇 분 전까지 높던 부하가 가라앉는 중이다</button><button class="opt">15분 동안 계속 CPU가 모자랐다</button><button class="opt">세 값이 다르므로 계측 오류다</button>
+    </div><div class="quiz-exp">1분 값이 가장 작고 15분 값이 가장 크면 최근 값이 낮아지는 중이다. 지수 평균이라 15분 값은 지나간 부하를 오래 기억한다. 부하 평균에는 D 상태도 들어가므로 ‘CPU가 모자랐다’고 단정할 수도 없다.</div></div>
+    <div class="quiz-q"><p><code>vmstat</code>에서 r 2, b 0, us 30, sy 5, id 65, wa 0인데 사용자는 응답이 느리다고 한다. 가장 먼저 의심할 것은?</p><div class="opts">
+      <button class="opt">CPU가 모자란다</button><button class="opt">디스크가 포화했다</button><button class="opt" data-correct>서버 바깥(네트워크, 다른 서비스)이나 앱 안의 락·풀처럼 운영체제 지표에 잘 드러나지 않는 기다림</button><button class="opt">메모리가 모자라 스왑을 쓴다</button>
+    </div><div class="quiz-exp">CPU는 65% 쉬고 실행 대기열도 짧으며 D 상태 태스크도 없다. 운영체제 수준의 CPU·디스크 포화 신호가 없으니, 원격 호출을 기다리거나 앱 안의 락·연결 풀을 기다리는 경우를 의심해야 한다. 이런 기다림은 S 상태라 부하 평균에도 잡히지 않는다.</div></div>
+    <div class="quiz-q"><p>초당 1,200건이 들어오고 평균 응답 시간이 50 ms인 서비스에서 동시에 처리 중인 요청은 평균 몇 건인가?</p><div class="opts">
+      <button class="opt">24건</button><button class="opt">50건</button><button class="opt">600건</button><button class="opt" data-correct>60건</button>
+    </div><div class="quiz-exp">리틀의 법칙 \(L = \lambda W = 1200 \times 0.05 = 60\)건이다. 스레드 풀이 64개라면 평균만으로도 거의 꽉 찬다는 뜻이므로 몰리는 순간에는 풀 앞에 대기열이 생긴다.</div></div>
+    <div class="quiz-q"><p>창구 하나(M/M/1)인 서버의 이용률이 50%에서 80%로 올랐다. 평균 처리 시간은 그대로다. 평균 응답 시간은 몇 배가 될까?</p><div class="opts">
+      <button class="opt">1.6배</button><button class="opt" data-correct>2.5배</button><button class="opt">4배</button><button class="opt">변하지 않는다</button>
+    </div><div class="quiz-exp">\(W = S/(1-\rho)\)이므로 \(S/0.5 = 2S\)에서 \(S/0.2 = 5S\)로 2.5배가 된다. 이용률은 1.6배 올랐을 뿐이지만 응답 시간은 그보다 빠르게 는다.</div></div>
+    <div class="quiz-q"><p>배포 뒤 <code>free -m</code>의 <code>free</code>가 9 GiB에서 300 MiB로 줄었다. 다른 지표(<code>available</code>, 디스크 읽기, p99)는 그대로다. 옳은 판단은?</p><div class="opts">
+      <button class="opt" data-correct>문제가 아니다. 남던 메모리가 페이지 캐시로 쓰이고 있을 가능성이 크다</button><button class="opt">곧 OOM 킬러가 돌 것이므로 메모리를 늘린다</button><button class="opt">페이지 캐시를 비우는 명령을 주기적으로 실행한다</button><button class="opt">스왑을 늘린다</button>
+    </div><div class="quiz-exp">리눅스는 남는 메모리를 페이지 캐시로 쓰므로 <code>free</code>가 작은 것은 정상이다. <code>available</code>이 그대로이고 디스크 읽기와 지연이 변하지 않았다면 압박이 없다. 캐시를 강제로 비우면 오히려 디스크 읽기가 늘어난다.</div></div>
+    <div class="quiz-q"><p>SSD가 포화해 스레드 64개가 대부분 D 상태로 기다리고, 새 요청은 스레드를 얻지 못해 쌓인다. 스레드 풀을 256개로 늘리면?</p><div class="opts">
+      <button class="opt">스레드가 늘어 p99가 크게 준다</button><button class="opt">CPU 이용률이 100%가 되어 더 빨리 처리한다</button><button class="opt" data-correct>SSD 처리량은 그대로이므로 p99는 나아지지 않고 D 상태 태스크와 부하 평균만 커진다</button><button class="opt">D 상태 태스크가 사라진다</button>
+    </div><div class="quiz-exp">병목은 SSD다. 스레드를 늘리면 풀 앞에서 기다리던 요청이 SSD 대기열 앞으로 자리를 옮길 뿐, 초당 처리할 수 있는 읽기 수는 같다. 들어오는 일이 처리량보다 많은 한 대기열은 계속 길어진다. 읽기를 줄이거나(캐시 회복) 처리량을 늘려야 한다.</div></div>
+    <div class="quiz-q"><p>NVMe SSD의 <code>iostat</code>에서 <code>%util</code>이 100%다. 그런데 <code>aqu-sz</code>는 0.8이고 <code>r_await</code>는 0.1 ms로 평소와 같다. 해석은?</p><div class="opts">
+      <button class="opt">장치가 포화했으니 즉시 교체한다</button><button class="opt">%util이 100%이므로 대기열이 매우 길다</button><button class="opt">측정이 틀렸다</button><button class="opt" data-correct>요청을 동시에 처리하는 장치라 %util만으로는 포화를 알 수 없다. 대기열과 대기 시간으로 보면 여유가 있다</button>
+    </div><div class="quiz-exp">%util은 요청이 하나라도 처리 중이던 시간의 비율이다. 여러 요청을 동시에 처리하는 장치에서는 100%여도 더 받을 수 있다. 대기열 길이가 1 미만이고 대기 시간이 평소와 같다면 포화가 아니다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const ms = (v) => (!isFinite(v) ? "포화" : v >= 1000 ? (v / 1000).toFixed(2) + "<small> s</small>" : (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + "<small> ms</small>");
+  const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* 부하 평균 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const R = ST.range("ld-r", (v) => v + "개", draw), D = ST.range("ld-d", (v) => v + "개", draw), len = ST.range("ld-len", (v) => v + "분", draw);
+    view = ST.canvas("#cv-ld", (ctx, w, h) => {
+      const P = ST.palette(), start = 120, end = start + len() * 60, n = R() + D(), at = (t) => (t >= start && t < end ? n : 0), total = 20 * 60;
+      const s = loadAvgSeries(at, total), top = Math.max(4, Math.ceil((n * 1.1) / 4) * 4);
+      ST.chart(ctx, null, { x: [0, 20], y: [0, top], xLabel: "시간(분)", yLabel: "태스크 수", xTicks: [0, 2, 5, 10, 15, 20],
+        series: [{ data: s.map((p) => [p.t / 60, p.n]), color: P.faint, width: 1.5, dash: [4, 3] }, { data: s.map((p) => [p.t / 60, p.l[0]]), color: P.c1, width: 2.5 }, { data: s.map((p) => [p.t / 60, p.l[1]]), color: P.c2, width: 2.5 }, { data: s.map((p) => [p.t / 60, p.l[2]]), color: P.c3, width: 2.5 }] });
+      const pick = (t) => s.find((p) => p.t === t).l.map((v) => v.toFixed(2)).join(" · ");
+      ST.stat("ld-o1", `<span style="font-size:17px">${pick(start + 60)}</span>`); ST.stat("ld-o2", `<span style="font-size:17px">${pick(end)}</span>`);
+      const after = s.find((p) => p.t >= end && p.l[0] < 1);
+      ST.stat("ld-o3", n < 1 ? "—" : after ? Math.round(after.t - end) + "<small>초 뒤</small>" : "20분 안에 안 됨");
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 360 });
+  }
+
+  /* iowait */
+  {
+    let view = null, bins = [];
+    const run = () => { bins = vmstatSim({ cpus: 8, io: io(), cpuTasks: cpu(), cpuAt: 10000, burst: 1, wait: 9, dur: 20000, seed: 1 }); if (view) view.redraw(); };
+    const io = ST.range("iw-io", (v) => v + "개", run), cpu = ST.range("iw-cpu", (v) => v + "개", run);
+    run();
+    view = ST.canvas("#cv-iw", (ctx, w, h) => {
+      const P = ST.palette(), ch = ST.chart(ctx, null, { x: [0, 20], y: [0, 1], yFmt: (v) => Math.round(v * 100) + "%", xLabel: "시간(초)", yLabel: "CPU 시간", vlines: [{ x: 10, color: P.text }] });
+      bins.forEach((b) => { const x0 = (b.t - 500) / 1000, x1 = b.t / 1000; let y = 0; [[b.us, P.c1], [b.wa, P.c2], [b.id, P.faint]].forEach(([v, c]) => { ST.bars(ctx, ch, [[x0, x1, y + v]], { color: c, base: y, gap: 1, alpha: 0.9 }); y += v; }); });
+      const a = vmstatAvg(bins, 0, 10000), b = vmstatAvg(bins, 10000, 20000), f = (x) => `${ST.pct(x.wa, 0)} · ${x.b.toFixed(1)}`;
+      ST.stat("iw-o1", f(a)); ST.stat("iw-o2", f(b)); ST.stat("iw-o3", `${Math.round(a.iops)} → ${Math.round(b.iops)}`);
+    }, { aspect: 0.4, minHeight: 240, maxHeight: 320 });
+  }
+
+  /* 대기열 */
+  {
+    let view = null, simPt = null, seed = 1;
+    const draw = () => { simPt = null; if (view) view.redraw(); };
+    const lam = ST.range("q-l", (v) => ST.num(v) + "건", draw), S = ST.range("q-s", (v) => (v / 10).toFixed(1) + " ms", draw), c = ST.seg("q-c", draw);
+    $("q-go").onclick = () => {
+      const o = incidentSim({ lambda: lam(), cpuMs: S() / 10, cores: +c(), threads: 1e9, miss: 0, readMs: 1, dur: 20000, warm: 2000, seed: seed++ });
+      simPt = { mean: o.mean, p99: o.p99, sat: lam() * (S() / 10) / 1000 >= +c() }; view.redraw();
+    };
+    view = ST.canvas("#cv-q", (ctx, w, h) => {
+      const P = ST.palette(), mu = 10000 / S(), cc = +c(), lnow = lam(), rho = lnow / (cc * mu), q = mmc(lnow, mu, cc), p99 = mmcQuantile(lnow, mu, cc, 0.99) * 1000;
+      const grid = OS.range(97, (i) => (i + 1) / 100), Sms = S() / 10, top = Math.max(20, Math.min(400, mmcQuantile(0.95 * cc * mu, mu, cc, 0.99) * 1000 * 1.05));
+      const ch = ST.chart(ctx, null, { x: [0, 1], y: [0, top], xFmt: (v) => Math.round(v * 100) + "%", xLabel: "CPU 이용률", yLabel: "응답 시간(ms)",
+        series: [{ data: grid.map((r) => [r, mmc(r * cc * mu, mu, cc).W * 1000]), color: P.c1, width: 2.5 }, { data: grid.map((r) => [r, mmcQuantile(r * cc * mu, mu, cc, 0.99) * 1000]), color: P.c2, width: 2.5 }],
+        hlines: [{ y: Sms, color: P.dim, label: "처리 시간 " + Sms.toFixed(1) + " ms" }] });
+      if (rho < 1) { [[q.W * 1000, P.c1], [p99, P.c2]].forEach(([v, col]) => { if (v <= top) { ctx.fillStyle = col; ctx.strokeStyle = P.bg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(ch.X(rho), ch.Y(v), 6, 0, 7); ctx.fill(); ctx.stroke(); } }); }
+      else ST.text(ctx, "이용률 100% 이상: 대기열이 끝없이 길어진다", ch.box.x + ch.box.w / 2, ch.box.y + 20, { align: "center", size: 13, bold: true, color: P.bad });
+      if (simPt && !simPt.sat) [simPt.mean, simPt.p99].forEach((v) => { if (v <= top) { ctx.fillStyle = P.c3; ctx.beginPath(); ctx.moveTo(ch.X(rho), ch.Y(v) - 7); ctx.lineTo(ch.X(rho) + 7, ch.Y(v)); ctx.lineTo(ch.X(rho), ch.Y(v) + 7); ctx.lineTo(ch.X(rho) - 7, ch.Y(v)); ctx.closePath(); ctx.fill(); } });
+      ST.stat("q-o1", ST.pct(rho, 0)); ST.stat("q-o2", ms(q.W * 1000) + (simPt && !simPt.sat ? ` <small>(시뮬 ${simPt.mean.toFixed(2)})</small>` : ""));
+      ST.stat("q-o3", ms(p99) + (simPt && !simPt.sat ? ` <small>(시뮬 ${simPt.p99.toFixed(1)})</small>` : "")); ST.stat("q-o4", rho < 1 ? q.L.toFixed(2) + "<small>개</small>" : "무한히 늘어남");
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 360 });
+  }
+
+  /* 페이지 캐시와 SSD, 사건 재현이 함께 쓰는 접근 기록 */
+  let DIST = null;
+  const dist = () => DIST || (DIST = stackDistances(cacheRefs(50000, 1, 60000, 7), 20000));
+  const memo = {}, hitAt = (g) => (memo[g] == null ? (memo[g] = hitRate(dist(), g * 1024)) : memo[g]);
+
+  /* 페이지 캐시 */
+  {
+    let view = null; const draw = () => view && view.redraw();
+    const g = ST.range("ca-g", (v) => v + " GiB", draw), rd = ST.range("ca-r", (v) => (v / 10).toFixed(1) + " ms", draw);
+    view = ST.canvas("#cv-ca", (ctx, w, h) => {
+      const P = ST.palette(), G = OS.range(16, (i) => i + 1), H = (h - 120) / 2, rms = rd() / 10, util = (x) => 2000 * (1 - hitAt(x)) * rms / 1000;
+      const c1 = ST.chart(ctx, { x: 58, y: 18, w: w - 76, h: H }, { x: [0, 16], y: [0, 1], yFmt: (v) => Math.round(v * 100) + "%", xFmt: () => "", yTicks: [0, 0.5, 1], yLabel: "적중률", series: [{ data: G.map((x) => [x, hitAt(x)]), color: P.c1, width: 2.5 }], points: [{ x: g(), y: hitAt(g()), color: P.c1, r: 6 }] });
+      const umax = Math.max(1.2, Math.ceil(util(1) * 5) / 5);
+      const c2 = ST.chart(ctx, { x: 58, y: 18 + H + 40, w: w - 76, h: H }, { x: [0, 16], y: [0, umax], yFmt: (v) => Math.round(v * 100) + "%", xLabel: "페이지 캐시(GiB)", yLabel: "SSD 이용률", series: [{ data: G.map((x) => [x, util(x)]), color: P.c2, width: 2.5 }], hlines: [{ y: 1, color: P.bad, label: "100%: 포화" }], points: [{ x: g(), y: util(g()), color: P.c2, r: 6 }] });
+      ST.stat("ca-o1", ST.pct(hitAt(g()), 1)); ST.stat("ca-o2", ST.num(2000 * (1 - hitAt(g()))) + "<small>번</small>");
+      ST.stat("ca-o3", util(g()) >= 1 ? `<span style="color:var(--bad)">${ST.pct(util(g()), 0)} 포화</span>` : ST.pct(util(g()), 0));
+    }, { aspect: 0.5, minHeight: 320, maxHeight: 400 });
+  }
+
+  /* 사건 재현 */
+  {
+    let view = null, out = null, seed = 1;
+    const run = () => { out = incidentSim({ lambda: 2000, cpuMs: 3, cores: 8, threads: +t(), miss: 1 - hitAt(g()), readMs: 1.4, dur: 20000, warm: 2000, seed }); if (view) view.redraw(); };
+    const g = ST.range("in-g", (v) => v + " GiB", run), t = ST.seg("in-t", run);
+    $("in-go").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-in", (ctx, w, h) => {
+      const P = ST.palette(), mx = Math.max(...out.lat.map((x) => x[1])), top = mx < 40 ? 40 : mx < 200 ? 200 : Math.ceil(mx / 500) * 500;
+      const ch = ST.chart(ctx, null, { x: [0, 20], y: [0, top], xLabel: "피크 시작 뒤 시간(초)", yLabel: "응답 시간(ms)", hlines: [{ y: out.p99, color: P.c3, label: "p99 " + out.p99.toFixed(0) + " ms" }], bands: [{ x0: 0, x1: 2, color: P.grid }] });
+      ctx.fillStyle = P.c1; ctx.globalAlpha = 0.45;
+      out.lat.forEach(([a, l], i) => { if (i % 10) return; ctx.fillRect(ch.X(a / 1000) - 1, ch.Y(Math.min(l, top)) - 1, 2.2, 2.2); });
+      ctx.globalAlpha = 1;
+      ST.stat("in-o1", `${ms(out.p50)} · ${ms(out.p99)}`); ST.stat("in-o2", `${ST.pct(out.cpu, 0)} · ${ST.pct(out.ssd, 0)}`);
+      ST.stat("in-o3", (out.R + out.D).toFixed(1)); ST.stat("in-o4", out.B.toFixed(1) + `<small> / ${t()}</small>`);
+    }, { aspect: 0.45, minHeight: 260, maxHeight: 360 });
+  }
+
+  /* ---------------- 계산(검사 스크립트가 꺼내 쓴다) ---------------- */
+  // 리눅스식 부하 평균: 5초마다 L = L·e + n·(1 − e), e = exp(−5/T), T = 60, 300, 900초. nAt(t)는 t초의 R + D 태스크 수
+  function loadAvgSeries(nAt, totalSec) {
+    const E = [60, 300, 900].map((T) => Math.exp(-5 / T)), L = [0, 0, 0], out = [{ t: 0, n: nAt(0), l: [0, 0, 0] }];
+    for (let t = 5; t <= totalSec; t += 5) { const n = nAt(t - 5); for (let i = 0; i < 3; i++) L[i] = L[i] * E[i] + n * (1 - E[i]); out.push({ t, n: nAt(t), l: L.slice() }); }
+    return out;
+  }
+  // 얼랭 C: 창구 c개, 제공 부하 a = λ/μ일 때 도착한 요청이 기다릴 확률(얼랭 B 점화식으로 계산)
+  function erlangC(c, a) { let b = 1; for (let k = 1; k <= c; k++) b = (a * b) / (k + a * b); const rho = a / c; return rho >= 1 ? 1 : b / (1 - rho * (1 - b)); }
+  function mmc(lambda, mu, c) {
+    const a = lambda / mu, rho = a / c;
+    if (rho >= 1) return { rho, C: 1, Wq: Infinity, W: Infinity, L: Infinity };
+    const C = erlangC(c, a), Wq = C / (c * mu - lambda);
+    return { rho, C, Wq, W: Wq + 1 / mu, L: lambda * (Wq + 1 / mu) };
+  }
+  // M/M/c의 응답 시간(대기 + 처리) 분위수. 대기는 확률 C로 지수분포(cμ − λ), 처리는 지수분포(μ)
+  function mmcQuantile(lambda, mu, c, p) {
+    const q = mmc(lambda, mu, c); if (q.rho >= 1) return Infinity;
+    const th = c * mu - lambda, tail = (t) => (1 - q.C) * Math.exp(-mu * t) + q.C * (Math.abs(mu - th) < 1e-9 ? Math.exp(-mu * t) * (1 + mu * t) : (mu * Math.exp(-th * t) - th * Math.exp(-mu * t)) / (mu - th));
+    let lo = 0, hi = 1 / mu; while (tail(hi) > 1 - p) hi *= 2;
+    for (let i = 0; i < 80; i++) { const mid = (lo + hi) / 2; if (tail(mid) > 1 - p) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  }
+  // CPU 여러 개에 I/O 작업(짧은 CPU 버스트와 I/O 대기를 되풀이)과 CPU 작업을 1 ms 단위로 배정하고 vmstat처럼 센다
+  function vmstatSim(o) {
+    const r = OS.rng(o.seed || 1), T = [], q = [], bins = [], binMs = o.binMs || 500;
+    for (let i = 0; i < o.io; i++) { const t = { io: true, left: r.exp(o.burst), wait: 0 }; T.push(t); q.push(t); }
+    let acc = { us: 0, wa: 0, id: 0, r: 0, b: 0, done: 0 }, cpuAdded = false;
+    for (let s = 0; s < o.dur; s++) {
+      if (!cpuAdded && s >= o.cpuAt) { cpuAdded = true; for (let i = 0; i < o.cpuTasks; i++) { const t = { io: false }; T.push(t); q.push(t); } }
+      T.forEach((t) => { if (t.io && t.wait > 0) { t.wait -= 1; if (t.wait <= 0) { t.wait = 0; t.left = r.exp(o.burst); q.push(t); acc.done++; } } });
+      const blocked = T.filter((t) => t.wait > 0).length, k = Math.min(o.cpus, q.length), run = q.splice(0, k);
+      acc.r += q.length + k; acc.b += blocked; acc.us += k;
+      const idle = o.cpus - k, wa = Math.min(idle, blocked); acc.wa += wa; acc.id += idle - wa;
+      run.forEach((t) => { if (t.io) { t.left -= 1; if (t.left <= 0) { t.wait = r.exp(o.wait); return; } } q.push(t); });
+      if ((s + 1) % binMs === 0) { const n = binMs * o.cpus; bins.push({ t: s + 1, us: acc.us / n, wa: acc.wa / n, id: acc.id / n, r: acc.r / binMs, b: acc.b / binMs, iops: acc.done / (binMs / 1000) }); acc = { us: 0, wa: 0, id: 0, r: 0, b: 0, done: 0 }; }
+    }
+    return bins;
+  }
+  function vmstatAvg(bins, a, b) { const x = bins.filter((v) => v.t > a && v.t <= b), f = (k) => OS.mean(x.map((v) => v[k])); return { us: f("us"), wa: f("wa"), id: f("id"), r: f("r"), b: f("b"), iops: f("iops") }; }
+  function zipfCdf(N, s) { const c = new Float64Array(N); let t = 0; for (let i = 0; i < N; i++) { t += Math.pow(i + 1, -s); c[i] = t; } for (let i = 0; i < N; i++) c[i] /= t; return c; }
+  function zipfDraw(cdf, u) { let lo = 0, hi = cdf.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (cdf[mid] < u) lo = mid + 1; else hi = mid; } return lo; }
+  // 사진 N장 가운데 인기 순위 k번째를 1/k^s에 비례하는 확률로 읽는 요청 n건
+  function cacheRefs(N, s, n, seed) { const cdf = zipfCdf(N, s), r = OS.rng(seed), out = new Int32Array(n); for (let i = 0; i < n; i++) out[i] = zipfDraw(cdf, r()); return out; }
+  // LRU 스택 거리: 같은 사진을 지난번에 읽은 뒤 읽은 서로 다른 사진의 수 + 1. 캐시가 C장이면 거리 ≤ C인 요청이 적중한다
+  function stackDistances(refs, warm) {
+    const n = refs.length, bit = new Int32Array(n + 1), last = new Map(), out = [];
+    const add = (i, v) => { for (i++; i <= n; i += i & -i) bit[i] += v; }, sum = (i) => { let s = 0; for (i++; i > 0; i -= i & -i) s += bit[i]; return s; };
+    for (let t = 0; t < n; t++) {
+      const k = refs[t], p = last.get(k), d = p === undefined ? Infinity : sum(t - 1) - sum(p) + 1;
+      if (p !== undefined) add(p, -1);
+      add(t, 1); last.set(k, t);
+      if (t >= warm) out.push(d);
+    }
+    return out;
+  }
+  function hitRate(dist, cap) { let h = 0; for (let i = 0; i < dist.length; i++) if (dist[i] <= cap) h++; return h / dist.length; }
+  // 모아앨범 서버의 사건 단위 시뮬레이션: 스레드 풀 → CPU(코어 cores개, 지수분포 cpuMs) → 확률 miss로 SSD 읽기(창구 하나, 지수분포 readMs)
+  function incidentSim(o) {
+    const r = OS.rng(o.seed || 1), heap = [], lat = [];
+    const push = (t, k, q) => { heap.push([t, k, q]); let i = heap.length - 1; while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const a = 2 * i + 1, b = a + 1; let s = i; if (a < heap.length && heap[a][0] < heap[s][0]) s = a; if (b < heap.length && heap[b][0] < heap[s][0]) s = b; if (s === i) break; [heap[s], heap[i]] = [heap[i], heap[s]]; i = s; } } return top; };
+    let t = 0, freeT = o.threads, freeC = o.cores, ssdBusy = false, R = 0, D = 0, B = 0;
+    const area = { R: 0, D: 0, B: 0, cpu: 0, ssd: 0 }, poolQ = [], cpuQ = [], ssdQ = [];
+    const startCpu = (q) => { if (freeC > 0) { freeC--; push(t + r.exp(o.cpuMs), "cpu", q); } else cpuQ.push(q); };
+    const startSsd = (q) => { if (!ssdBusy) { ssdBusy = true; push(t + r.exp(o.readMs), "ssd", q); } else ssdQ.push(q); };
+    const begin = (q) => { freeT--; B++; R++; startCpu(q); };
+    const finish = (q) => { lat.push([q.arr, t - q.arr]); B--; freeT++; if (poolQ.length) begin(poolQ.shift()); };
+    push(r.exp(1000 / o.lambda), "arr", null);
+    while (heap.length) {
+      const [tn, k, q] = pop(), dt = tn - t;
+      area.R += R * dt; area.D += D * dt; area.B += B * dt; area.cpu += (o.cores - freeC) * dt; area.ssd += (ssdBusy ? 1 : 0) * dt; t = tn;
+      if (k === "arr") { if (t > o.dur) continue; const nq = { arr: t }; if (freeT > 0) begin(nq); else poolQ.push(nq); push(t + r.exp(1000 / o.lambda), "arr", null); }
+      else if (k === "cpu") { R--; if (cpuQ.length) push(t + r.exp(o.cpuMs), "cpu", cpuQ.shift()); else freeC++; if (r() < o.miss) { D++; startSsd(q); } else finish(q); }
+      else { D--; if (ssdQ.length) push(t + r.exp(o.readMs), "ssd", ssdQ.shift()); else ssdBusy = false; finish(q); }
+    }
+    const l = lat.filter(([a]) => a >= (o.warm || 0)).map(([, v]) => v);
+    return { p50: OS.median(l), p99: OS.quantile(l, 0.99), mean: OS.mean(l), cpu: area.cpu / t / o.cores, ssd: area.ssd / t, R: area.R / t, D: area.D / t, B: area.B / t, n: l.length, lat };
+  }
+})();
+</script>
+</body>
+</html>
