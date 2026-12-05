@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>관계 대수 · DatabaseBook</title>
+<meta name="description" content="표를 받아 표를 내놓는 연산으로 질문하기. 선택·투영·이름 바꾸기, 합집합·차집합·교집합, 카티션 곱과 여러 조인, 나눗셈, 연산 트리와 중간 결과 크기를 직접 식을 써서 돌려 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  #cv-ra, #cv-push { touch-action: manipulation; cursor: pointer; }
+  table.mini { font-family: var(--mono); font-size: 12.5px; border-collapse: collapse; white-space: nowrap; }
+  table.mini th, table.mini td { padding: 2px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  table.mini th { color: var(--text-dim); font-weight: 600; background: var(--surface-2); }
+  table.mini th.on, table.mini td.on { background: var(--accent-soft); }
+  table.mini tr.keep td { background: var(--accent-soft); }
+  table.mini tr.gone td { opacity: .45; }
+  table.mini tr.pad td { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  table.mini td.num { text-align: right; }
+  .twocol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .threecol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .twocol h4, .threecol h4 { margin: 0 0 6px; font-size: 13.5px; color: var(--text-dim); font-weight: 600; }
+  @media (max-width: 720px) { .twocol, .threecol { grid-template-columns: 1fr; } }
+  .scrollbox { max-height: 280px; overflow: auto; }
+  .tok { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .tok button { font-family: var(--mono); font-size: 13.5px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .tok button.rel { color: var(--accent); }
+  .ra-input { font-size: 14px; }
+  .sqlbox { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); margin: 8px 0 0; }
+  #dv-code .ln { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .target { padding: 10px 14px; border-top: 1px solid var(--border); }
+  .ctrl input[type="text"].mono { font-family: var(--mono); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="algebra">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 03</div>
+    <h1>관계 대수</h1>
+    <p class="lead">“SQL 분류의 책을 <b>모두</b> 산 회원은 누구인가?” 이 질문을 SQL로 바로 쓰기는 생각보다 어렵다. 그런데 표를 받아 표를 내놓는 연산 몇 개를 조립하면 한 줄로 쓸 수 있다. 이 연산들의 체계가 관계 대수다. SQL을 실행하는 DBMS도 속으로는 질의를 이런 연산의 트리로 바꾸고, 결과가 같은 여러 트리 중에서 중간 결과가 가장 작은 것을 고른다. 이 장에서는 연산을 하나씩 손에 익힌 뒤, 직접 식을 써서 돌리고, 같은 답을 내는 두 트리의 중간 결과 크기가 얼마나 다른지 잰다.</p>
+    <ul class="objectives">
+      <li>선택 σ, 투영 π, 이름 바꾸기 ρ, 합집합·차집합·교집합, 카티션 곱을 정의하고 결과의 크기를 어림한다.</li>
+      <li>세타 조인·동등 조인·자연 조인·외부 조인·세미 조인·안티 조인을 구분하고, 자연 조인이 엉뚱한 열로 잇는 함정을 피한다.</li>
+      <li>“모든 ~을 한” 질문을 나눗셈으로 쓰고, 나눗셈을 기본 연산으로 풀어 계산한다.</li>
+      <li>질문을 관계 대수 식으로 직접 쓰고, 연산 트리에서 선택을 아래로 내려 중간 결과를 줄인다.</li>
+      <li>관계 대수 식과 SQL을 서로 옮기고, 집합 의미와 백(중복 허용) 의미의 차이를 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="closed">
+    <h2>표를 받아 표를 내놓는 연산</h2>
+    <p>초등학교 산수에서 덧셈과 곱셈은 수를 받아 수를 내놓는다. 그래서 (3 + 4) × 5처럼 결과를 다음 연산의 입력으로 이어 붙일 수 있다. 관계 대수도 같다. 모든 연산이 <b>릴레이션을 받아 릴레이션을 내놓는다.</b> 이런 성질을 연산에 대해 <span class="term">닫혀 있다</span><span class="en">(closure)</span>고 한다. 덕분에 작은 연산을 조립해 복잡한 질문을 만들 수 있고, 조립한 식은 그 자체로 하나의 릴레이션이 된다.</p>
+    <p><span class="term">관계 대수</span><span class="en">(relational algebra)</span>는 1970년 코드가 관계형 모델과 함께 제안한 연산 체계다. <a href="relational.html">2장</a>에서 릴레이션을 튜플의 집합으로 정의했으므로, 연산도 집합의 연산에서 출발한다. 꼭 필요한 기본 연산은 여섯 개다. 나머지 연산은 이 여섯으로 쓸 수 있지만 자주 쓰이므로 따로 이름을 붙였다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>연산</th><th>기호</th><th>하는 일</th><th>결과 크기(행 수)</th></tr></thead>
+      <tbody>
+        <tr><td>선택</td><td>σ</td><td>조건에 맞는 행만 남긴다</td><td>0 ~ |R|</td></tr>
+        <tr><td>투영</td><td>π</td><td>고른 열만 남기고 중복을 없앤다</td><td>1 ~ |R| (R이 비면 0)</td></tr>
+        <tr><td>이름 바꾸기</td><td>ρ</td><td>릴레이션이나 열의 이름을 바꾼다</td><td>|R|</td></tr>
+        <tr><td>합집합</td><td>∪</td><td>둘 중 하나에라도 있는 행</td><td>max(|R|, |S|) ~ |R| + |S|</td></tr>
+        <tr><td>차집합</td><td>−</td><td>R에는 있고 S에는 없는 행</td><td>0 ~ |R|</td></tr>
+        <tr><td>카티션 곱</td><td>×</td><td>R의 각 행에 S의 모든 행을 붙인다</td><td>|R| × |S|</td></tr>
+        <tr><td colspan="4" class="scale-note">파생 연산: 교집합 ∩, 조인 ⋈(세타·동등·자연), 외부 조인 ⟕ ⟖ ⟗, 세미 조인 ⋉, 안티 조인 ▷, 나눗셈 ÷</td></tr>
+      </tbody>
+    </table></div>
+    <p>이 장의 식은 이 책의 관계 대수 엔진(<code>DB.ra</code>)이 실제로 돌린다. 엔진의 문법은 교과서 기호를 그대로 쓰고, 조건과 열 목록만 대괄호로 묶는다. 예를 들어 <code>π[name](σ[city = '서울'](members))</code>는 서울에 사는 회원의 이름이다. 조건 안에는 SQL과 같은 비교식과 AND(∧)·OR(∨)·NOT(¬)을 쓴다.</p>
+  </section>
+
+  <section id="unary">
+    <h2>선택, 투영, 이름 바꾸기</h2>
+    <p><span class="term">선택</span><span class="en">(selection)</span> σ<sub>조건</sub>(R)은 R의 튜플 중 조건이 참인 것만 남긴다. 표를 <b>가로로</b> 자른다. 열은 그대로이고 행 수만 준다. 조건은 한 튜플의 값만 보고 판정하는 식이며, <a href="relational.html">2장</a>의 3값 논리에 따라 TRUE인 튜플만 남는다.</p>
+    <div class="formula">\[ \sigma_{c}(R) = \{\, t \in R \mid c(t) \,\} \qquad \pi_{A_1, \dots, A_k}(R) = \{\, t[A_1, \dots, A_k] \mid t \in R \,\} \]<div class="where">선택은 조건 c를 만족하는 튜플의 집합, 투영은 각 튜플에서 고른 속성만 남긴 것들의 <b>집합</b>이다. 결과가 집합이므로 투영 뒤에 같아진 튜플은 하나로 합쳐진다.</div></div>
+    <p><span class="term">투영</span><span class="en">(projection)</span> π<sub>속성 목록</sub>(R)은 고른 열만 남긴다. 표를 <b>세로로</b> 자른다. 결과가 집합이므로 같아진 행은 하나만 남는다. 회원 12명의 도시만 투영하면 12행이 아니라 서로 다른 도시 6개, 6행이 된다. 반면 키를 포함해 투영하면 중복이 생길 수 없으므로 행 수가 그대로다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 310" style="min-width:600px" role="img" aria-label="회원 12명 표에서 선택으로 부산 회원 3명을 고르고, 투영으로 도시 열만 남겨 서로 다른 도시 6개를 얻는 그림"><text x="20" y="26" class="t" style="font-size:12.5px;font-weight:700">members (12행)</text><rect x="20" y="34" width="204" height="20" class="f-acc2-soft s-line"/><text x="26" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="106" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><text x="176" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">city</text><rect x="20" y="54" width="204" height="20" class="f-elev s-line"/><text x="26" y="68" class="t t-mono" style="font-size:11px">1</text><text x="106" y="68" class="t t-mono" style="font-size:11px">김하늘</text><text x="176" y="68" class="t t-mono" style="font-size:11px">서울</text><rect x="20" y="74" width="204" height="20" class="f-acc-soft s-line"/><text x="26" y="88" class="t t-mono" style="font-size:11px">2</text><text x="106" y="88" class="t t-mono" style="font-size:11px">이도윤</text><text x="176" y="88" class="t t-mono" style="font-size:11px">부산</text><rect x="20" y="94" width="204" height="20" class="f-elev s-line"/><text x="26" y="108" class="t t-mono" style="font-size:11px">3</text><text x="106" y="108" class="t t-mono" style="font-size:11px">박서연</text><text x="176" y="108" class="t t-mono" style="font-size:11px">서울</text><rect x="20" y="114" width="204" height="20" class="f-surface s-line"/><text x="26" y="128" class="t t-mono" style="font-size:11px">4</text><text x="106" y="128" class="t t-mono" style="font-size:11px">최민준</text><text x="176" y="128" class="t t-mono" style="font-size:11px">대전</text><rect x="20" y="134" width="204" height="20" class="f-elev s-line"/><text x="26" y="148" class="t t-mono" style="font-size:11px">5</text><text x="106" y="148" class="t t-mono" style="font-size:11px">정유나</text><text x="176" y="148" class="t t-mono" style="font-size:11px">서울</text><rect x="20" y="154" width="204" height="20" class="f-surface s-line"/><text x="26" y="168" class="t t-mono" style="font-size:11px">6</text><text x="106" y="168" class="t t-mono" style="font-size:11px">강지호</text><text x="176" y="168" class="t t-mono" style="font-size:11px">광주</text><rect x="20" y="174" width="204" height="20" class="f-acc-soft s-line"/><text x="26" y="188" class="t t-mono" style="font-size:11px">7</text><text x="106" y="188" class="t t-mono" style="font-size:11px">조은서</text><text x="176" y="188" class="t t-mono" style="font-size:11px">부산</text><rect x="20" y="194" width="204" height="20" class="f-surface s-line"/><text x="26" y="208" class="t t-mono" style="font-size:11px">8</text><text x="106" y="208" class="t t-mono" style="font-size:11px">윤태오</text><text x="176" y="208" class="t t-mono" style="font-size:11px">인천</text><rect x="20" y="214" width="204" height="20" class="f-elev s-line"/><text x="26" y="228" class="t t-mono" style="font-size:11px">9</text><text x="106" y="228" class="t t-mono" style="font-size:11px">장수아</text><text x="176" y="228" class="t t-mono" style="font-size:11px">서울</text><rect x="20" y="234" width="204" height="20" class="f-surface s-line"/><text x="26" y="248" class="t t-mono" style="font-size:11px">10</text><text x="106" y="248" class="t t-mono" style="font-size:11px">임재원</text><text x="176" y="248" class="t t-mono" style="font-size:11px">대구</text><rect x="20" y="254" width="204" height="20" class="f-elev s-line"/><text x="26" y="268" class="t t-mono" style="font-size:11px">11</text><text x="106" y="268" class="t t-mono" style="font-size:11px">한소율</text><text x="176" y="268" class="t t-mono" style="font-size:11px">서울</text><rect x="20" y="274" width="204" height="20" class="f-acc-soft s-line"/><text x="26" y="288" class="t t-mono" style="font-size:11px">12</text><text x="106" y="288" class="t t-mono" style="font-size:11px">오세진</text><text x="176" y="288" class="t t-mono" style="font-size:11px">부산</text><text x="330" y="26" class="t" style="font-size:12.5px;font-weight:700">σ[city = '부산'] → 3행</text><rect x="330" y="34" width="204" height="20" class="f-acc2-soft s-line"/><text x="336" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="416" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><text x="486" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">city</text><rect x="330" y="54" width="204" height="20" class="f-elev s-line"/><text x="336" y="68" class="t t-mono" style="font-size:11px">2</text><text x="416" y="68" class="t t-mono" style="font-size:11px">이도윤</text><text x="486" y="68" class="t t-mono" style="font-size:11px">부산</text><rect x="330" y="74" width="204" height="20" class="f-surface s-line"/><text x="336" y="88" class="t t-mono" style="font-size:11px">7</text><text x="416" y="88" class="t t-mono" style="font-size:11px">조은서</text><text x="486" y="88" class="t t-mono" style="font-size:11px">부산</text><rect x="330" y="94" width="204" height="20" class="f-elev s-line"/><text x="336" y="108" class="t t-mono" style="font-size:11px">12</text><text x="416" y="108" class="t t-mono" style="font-size:11px">오세진</text><text x="486" y="108" class="t t-mono" style="font-size:11px">부산</text><text x="620" y="26" class="t" style="font-size:12.5px;font-weight:700">π[city] → 6행</text><rect x="620" y="34" width="90" height="20" class="f-acc2-soft s-line"/><text x="626" y="48" class="t-mono t-dim" style="font-size:11px;font-weight:700">city</text><rect x="620" y="54" width="90" height="20" class="f-elev s-line"/><text x="626" y="68" class="t t-mono" style="font-size:11px">서울</text><rect x="620" y="74" width="90" height="20" class="f-surface s-line"/><text x="626" y="88" class="t t-mono" style="font-size:11px">부산</text><rect x="620" y="94" width="90" height="20" class="f-elev s-line"/><text x="626" y="108" class="t t-mono" style="font-size:11px">대전</text><rect x="620" y="114" width="90" height="20" class="f-surface s-line"/><text x="626" y="128" class="t t-mono" style="font-size:11px">광주</text><rect x="620" y="134" width="90" height="20" class="f-elev s-line"/><text x="626" y="148" class="t t-mono" style="font-size:11px">인천</text><rect x="620" y="154" width="90" height="20" class="f-surface s-line"/><text x="626" y="168" class="t t-mono" style="font-size:11px">대구</text><path d="M232 44 H316" class="s-acc" stroke-width="1.6" fill="none"/><polygon points="322,44 312,39 312,49" class="f-acc"/><text x="274" y="64" text-anchor="middle" class="t-acc" style="font-size:11.5px">행 고르기</text><path d="M232 154 C 420 194, 520 94, 606 74" class="s-line" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/><polygon points="614,74 603,71 606,81" style="fill:var(--text-dim)"/><text x="620" y="198" class="t-dim" style="font-size:11.5px">열 고르기 · 같은 값은 하나로</text><text x="620" y="216" class="t-dim" style="font-size:11.5px">(12행 → 6행)</text></svg></div>
+      <figcaption><b>그림 3-1.</b> 선택과 투영. 선택은 조건에 맞는 행을 고르고(가로로 자르기), 투영은 열을 고른 뒤 같아진 행을 합친다(세로로 자르기). 회원 12명에서 부산 회원은 3명이고, 도시를 투영하면 서로 다른 도시 6개가 남는다.</figcaption>
+    </figure>
+    <p><span class="term">이름 바꾸기</span><span class="en">(rename)</span> ρ<sub>새 이름(속성들)</sub>(R)은 내용은 그대로 두고 이름만 바꾼다. 쓸모없어 보이지만, 같은 표를 두 번 쓰거나(회원끼리 짝 짓기) 다른 표와 열 이름을 맞출 때 꼭 필요하다. 엔진에서는 <code>ρ[m](members)</code>로 릴레이션 이름을 바꾸면 열을 <code>m.city</code>처럼 가리킬 수 있고, <code>ρ[p(pid, pname, pcity)](publishers)</code>처럼 열 이름도 바꿀 수 있다.</p>
+    <p>선택과 투영은 순서를 바꿀 수 있는 경우가 많다. 조건이 투영 뒤에도 남는 열만 쓴다면 π<sub>name, city</sub>(σ<sub>city='부산'</sub>(R))와 σ<sub>city='부산'</sub>(π<sub>name, city</sub>(R))는 같다. 조건이 투영으로 사라지는 열을 쓴다면 투영을 먼저 할 수 없다. 이런 규칙이 뒤에서 볼 식 변환의 재료가 된다.</p>
+
+    <div class="sim" id="sim-sp">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선택은 가로로, 투영은 세로로</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>표</span><div class="seg" id="sp-table"><button data-value="members" class="on">members</button><button data-value="books">books</button><button data-value="orders">orders</button></div></div>
+        <label class="ctrl"><span>선택 조건 σ[ … ]</span><input type="text" class="mono" id="sp-cond" value="city = '부산'" spellcheck="false"></label>
+        <label class="ctrl"><span>투영 열 π[ … ]</span><input type="text" class="mono" id="sp-cols" value="city" spellcheck="false"></label>
+        <label class="check"><input type="checkbox" id="sp-bag"> 백 의미(투영에서 중복을 남긴다)</label>
+      </div>
+      <div class="vars" id="sp-expr"></div>
+      <div class="sim-panel"><div class="twocol"><div><h4>원래 표(남는 행과 열을 칠한다)</h4><div class="scrollbox" id="sp-base"></div></div><div><h4>결과</h4><div class="scrollbox" id="sp-out"></div></div></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">|R|</span><span class="v" id="sp-o1">—</span></div>
+        <div class="stat"><span class="k">|σ(R)|</span><span class="v" id="sp-o2">—</span></div>
+        <div class="stat"><span class="k">|π(σ(R))|</span><span class="v" id="sp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 조건을 비우면 선택은 아무것도 거르지 않는다. 투영 열을 city로 두고 백 의미를 켜고 꺼 보자. 12행과 6행의 차이가 중복 제거다. ② 투영 열에 기본 키(member_id)를 넣으면 중복이 생길 수 없어 행 수가 그대로다. ③ books에서 <code>price &gt;= 30000</code>, orders에서 <code>status = 'paid'</code> 같은 조건도 써 보자. 투영 열을 비우면 모든 열을 남긴다. <b>모형:</b> <code>DB.ra.eval</code>이 식 <code>π[열](σ[조건](표))</code>을 실제로 계산한다. 틀린 조건이나 없는 열은 오류 위치를 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="setops">
+    <h2>합집합, 차집합, 교집합</h2>
+    <p>릴레이션이 집합이므로 집합 연산을 그대로 쓸 수 있다. 다만 조건이 하나 있다. 두 릴레이션의 차수가 같고, 같은 위치의 속성끼리 도메인이 같아야 한다. 이것을 <span class="term">합병 가능성</span><span class="en">(union compatibility)</span>이라 한다. 회원 이름의 집합과 주문 번호의 집합을 합치는 것은 뜻이 없으므로 엔진도 거절한다.</p>
+    <ul>
+      <li><span class="term">합집합</span><span class="en">(union)</span> R ∪ S: 둘 중 하나에라도 있는 튜플. 회원이 사는 도시 6곳과 출판사가 있는 도시 4곳을 합치면, 겹치는 3곳이 한 번씩만 남아 7곳이다.</li>
+      <li><span class="term">차집합</span><span class="en">(set difference)</span> R − S: R에는 있고 S에는 없는 튜플. 순서를 바꾸면 결과가 다르다. “회원 번호 − 주문한 회원 번호”는 주문이 없는 회원 {10, 11}이다.</li>
+      <li><span class="term">교집합</span><span class="en">(intersection)</span> R ∩ S: 둘 다에 있는 튜플. R − (R − S)와 같으므로 기본 연산은 아니다.</li>
+    </ul>
+    <p>차집합은 관계 대수에서 <b>“없다”를 표현하는 유일한 기본 연산</b>이다. “주문하지 않은 회원”, “리뷰가 없는 책”처럼 부정이 들어간 질문은 결국 차집합(또는 뒤에 나올 안티 조인)으로 쓴다. 선택·투영·곱·합집합만으로는 결과가 입력이 늘면 같이 늘기만 하므로 부정을 표현할 수 없다.</p>
+
+    <div class="sim" id="sim-setops">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>두 릴레이션의 집합 연산</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>A와 B</span><div class="seg" id="so-pre"><button data-value="0" class="on">회원 도시 · 출판사 도시</button><button data-value="1">회원 번호 · 주문한 회원</button><button data-value="2">리뷰된 책 · 주문된 책</button><button data-value="3">합병 불가능</button></div></div>
+        <label class="check"><input type="checkbox" id="so-bag"> 백 의미(UNION ALL처럼 중복을 남긴다)</label>
+      </div>
+      <div class="vars" id="so-expr"></div>
+      <div class="sim-panel"><div class="threecol" id="so-view"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">|A| · |B|</span><span class="v" id="so-o1">—</span></div>
+        <div class="stat"><span class="k">|A ∪ B|</span><span class="v" id="so-o2">—</span></div>
+        <div class="stat"><span class="k">|A ∩ B|</span><span class="v" id="so-o3">—</span></div>
+        <div class="stat"><span class="k">|A − B| · |B − A|</span><span class="v" id="so-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 세 칸은 A에만, 둘 다에, B에만 있는 튜플이다. |A ∪ B| = |A − B| + |A ∩ B| + |B − A|가 늘 성립하는지 보자. ② 차집합은 순서에 따라 결과가 다르다. ③ ‘합병 불가능’은 이름(글자)과 번호(수)를 합치려 해서 거절된다. ④ 백 의미를 켜면 투영에서 중복이 남고, 합집합은 행 수를 그대로 더한다(SQL의 UNION ALL). 백 의미의 교집합과 차집합은 같은 행의 개수를 센다. <b>모형:</b> <code>DB.ra.eval</code>로 A, B와 네 식을 계산한다.</div>
+    </div>
+  </section>
+
+  <section id="joins">
+    <h2>카티션 곱과 조인</h2>
+    <p>표 두 개를 잇는 가장 단순한 방법은 모든 짝을 만드는 것이다. <span class="term">카티션 곱</span><span class="en">(Cartesian product)</span> R × S는 R의 각 튜플 뒤에 S의 각 튜플을 붙인 모든 조합이다. 차수는 더해지고 행 수는 곱해진다. 회원 12명 × 주문 32건 = 384행이다. 두 표에 같은 이름의 열(member_id)이 있으므로 결과에서는 <code>members.member_id</code>, <code>orders.member_id</code>처럼 표 이름을 붙여 구별한다.</p>
+    <p>곱 자체는 쓸모가 적다. 384행 대부분은 회원과 그 회원이 하지 않은 주문의 짝이다. 의미 있는 짝만 남기려면 곱 뒤에 선택을 한다. 이 둘을 합친 연산이 <span class="term">조인</span><span class="en">(join)</span>이다.</p>
+    <div class="formula">\[ R \bowtie_{c} S = \sigma_{c}(R \times S) \qquad R \bowtie S = \pi_{\text{공통 열은 한 번}}\big(\sigma_{R.A = S.A \text{ (모든 공통 열 } A)}(R \times S)\big) \]<div class="where">왼쪽이 세타 조인, 오른쪽이 자연 조인이다. 실제 DBMS는 곱을 만들지 않고 해시나 정렬로 짝을 바로 찾는다(<a href="exec.html">13장</a>). 식은 결과의 <b>정의</b>일 뿐 계산 방법이 아니다.</div></div>
+    <ul>
+      <li><span class="term">세타 조인</span><span class="en">(theta join)</span> R ⋈<sub>c</sub> S: 임의의 조건 c(비교 연산 =, &lt;, ≤ … 의 조합)로 잇는다.</li>
+      <li><span class="term">동등 조인</span><span class="en">(equijoin)</span>: 조건이 등호뿐인 세타 조인. 실무 조인의 대부분이 여기에 속한다.</li>
+      <li><span class="term">자연 조인</span><span class="en">(natural join)</span> R ⋈ S: <b>이름이 같은 모든 열</b>에서 값이 같은 짝을 남기고, 공통 열은 한 번만 둔다. members ⋈ orders는 member_id로 이어져 32행이다.</li>
+    </ul>
+    <div class="callout warn"><strong>자연 조인은 이름만 보고 잇는다</strong><p>members ⋈ publishers는 무엇으로 이어질까? 두 표의 공통 열은 name과 city다. 자연 조인은 “회원 이름이 출판사 이름과 같고 도시도 같은” 짝을 찾으므로 결과는 0행이다. 의도가 “같은 도시”였다면 세타 조인 <code>members ⋈[members.city = publishers.city] publishers</code>를 써야 한다. 표에 열이 하나 더해지는 것만으로 자연 조인의 의미가 바뀔 수 있으므로, SQL에서도 NATURAL JOIN보다 <code>JOIN … ON</code>이나 <code>USING (열)</code>을 쓰는 편이 안전하다.</p></div>
+    <p>조인은 짝이 없는 튜플을 버린다. 주문이 없는 회원 10, 11은 members ⋈ orders에 나오지 않는다. 짝이 없어도 남기고 싶을 때 쓰는 것이 <span class="term">외부 조인</span><span class="en">(outer join)</span>이다. 왼쪽 외부 조인 R ⟕ S는 짝이 없는 R의 튜플도 S 쪽 열을 NULL로 채워 남긴다. members ⟕ orders는 32 + 2 = 34행이다. 오른쪽 외부 조인 ⟖, 양쪽 모두 남기는 완전 외부 조인 ⟗도 있다.</p>
+    <p>반대로 S의 열은 필요 없고 “짝이 있는가”만 알고 싶을 때가 있다. <span class="term">세미 조인</span><span class="en">(semijoin)</span> R ⋉ S는 S에 짝이 하나라도 있는 R의 튜플만 R의 열 그대로 남긴다. 주문한 적이 있는 회원은 members ⋉ orders, 10명이다. <span class="term">안티 조인</span><span class="en">(antijoin)</span> R ▷ S는 그 반대로, 짝이 하나도 없는 튜플만 남긴다. members ▷ orders는 2명이다. SQL의 EXISTS와 NOT EXISTS가 이 둘에 해당한다(<a href="join.html">5장</a>).</p>
+    <div class="formula">\[ R \ltimes S = \pi_{R}(R \bowtie S) \qquad R \mathbin{\triangleright} S = R - (R \ltimes S) \]<div class="where">세미 조인은 자연 조인한 뒤 R의 열만 투영한 것과 같고, 안티 조인은 R에서 세미 조인을 뺀 것이다. 세미 조인의 결과는 |R|을 넘지 않는다. 조인처럼 행이 불어나지 않는다는 점이 실무에서 중요하다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 820 344" style="min-width:600px" role="img" aria-label="회원 다섯 명의 R과 주문 여섯 건의 S로 계산한 자연 조인, 왼쪽 외부 조인, 세미 조인, 안티 조인의 결과"><text x="20" y="22" class="t" style="font-size:12.5px;font-weight:700">R</text><rect x="20" y="30" width="138" height="20" class="f-acc2-soft s-line"/><text x="26" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="102" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><rect x="20" y="50" width="138" height="20" class="f-elev s-line"/><text x="26" y="64" class="t t-mono" style="font-size:11px">8</text><text x="102" y="64" class="t t-mono" style="font-size:11px">윤태오</text><rect x="20" y="70" width="138" height="20" class="f-surface s-line"/><text x="26" y="84" class="t t-mono" style="font-size:11px">9</text><text x="102" y="84" class="t t-mono" style="font-size:11px">장수아</text><rect x="20" y="90" width="138" height="20" class="f-elev s-line"/><text x="26" y="104" class="t t-mono" style="font-size:11px">10</text><text x="102" y="104" class="t t-mono" style="font-size:11px">임재원</text><rect x="20" y="110" width="138" height="20" class="f-surface s-line"/><text x="26" y="124" class="t t-mono" style="font-size:11px">11</text><text x="102" y="124" class="t t-mono" style="font-size:11px">한소율</text><rect x="20" y="130" width="138" height="20" class="f-elev s-line"/><text x="26" y="144" class="t t-mono" style="font-size:11px">12</text><text x="102" y="144" class="t t-mono" style="font-size:11px">오세진</text><text x="200" y="22" class="t" style="font-size:12.5px;font-weight:700">S</text><rect x="200" y="30" width="140" height="20" class="f-acc2-soft s-line"/><text x="206" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">order_id</text><text x="270" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><rect x="200" y="50" width="140" height="20" class="f-elev s-line"/><text x="206" y="64" class="t t-mono" style="font-size:11px">127</text><text x="270" y="64" class="t t-mono" style="font-size:11px">4</text><rect x="200" y="70" width="140" height="20" class="f-surface s-line"/><text x="206" y="84" class="t t-mono" style="font-size:11px">128</text><text x="270" y="84" class="t t-mono" style="font-size:11px">5</text><rect x="200" y="90" width="140" height="20" class="f-elev s-line"/><text x="206" y="104" class="t t-mono" style="font-size:11px">129</text><text x="270" y="104" class="t t-mono" style="font-size:11px">8</text><rect x="200" y="110" width="140" height="20" class="f-surface s-line"/><text x="206" y="124" class="t t-mono" style="font-size:11px">130</text><text x="270" y="124" class="t t-mono" style="font-size:11px">1</text><rect x="200" y="130" width="140" height="20" class="f-elev s-line"/><text x="206" y="144" class="t t-mono" style="font-size:11px">131</text><text x="270" y="144" class="t t-mono" style="font-size:11px">12</text><rect x="200" y="150" width="140" height="20" class="f-surface s-line"/><text x="206" y="164" class="t t-mono" style="font-size:11px">132</text><text x="270" y="164" class="t t-mono" style="font-size:11px">6</text><text x="380" y="22" class="t" style="font-size:12.5px;font-weight:700">R ⋈ S (2행)</text><rect x="380" y="30" width="202" height="20" class="f-acc2-soft s-line"/><text x="386" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="462" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><text x="524" y="44" class="t-mono t-dim" style="font-size:11px;font-weight:700">order_id</text><rect x="380" y="50" width="202" height="20" class="f-elev s-line"/><text x="386" y="64" class="t t-mono" style="font-size:11px">8</text><text x="462" y="64" class="t t-mono" style="font-size:11px">윤태오</text><text x="524" y="64" class="t t-mono" style="font-size:11px">129</text><rect x="380" y="70" width="202" height="20" class="f-surface s-line"/><text x="386" y="84" class="t t-mono" style="font-size:11px">12</text><text x="462" y="84" class="t t-mono" style="font-size:11px">오세진</text><text x="524" y="84" class="t t-mono" style="font-size:11px">131</text><text x="20" y="202" class="t" style="font-size:12.5px;font-weight:700">R ⟕ S (5행)</text><rect x="20" y="210" width="202" height="20" class="f-acc2-soft s-line"/><text x="26" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="102" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><text x="164" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">order_id</text><rect x="20" y="230" width="202" height="20" class="f-elev s-line"/><text x="26" y="244" class="t t-mono" style="font-size:11px">8</text><text x="102" y="244" class="t t-mono" style="font-size:11px">윤태오</text><text x="164" y="244" class="t t-mono" style="font-size:11px">129</text><rect x="20" y="250" width="202" height="20" class="f-warn-soft s-line"/><text x="26" y="264" class="t t-mono" style="font-size:11px">9</text><text x="102" y="264" class="t t-mono" style="font-size:11px">장수아</text><text x="164" y="264" class="t-dim t-mono" style="font-size:11px;font-style:italic">NULL</text><rect x="20" y="270" width="202" height="20" class="f-warn-soft s-line"/><text x="26" y="284" class="t t-mono" style="font-size:11px">10</text><text x="102" y="284" class="t t-mono" style="font-size:11px">임재원</text><text x="164" y="284" class="t-dim t-mono" style="font-size:11px;font-style:italic">NULL</text><rect x="20" y="290" width="202" height="20" class="f-warn-soft s-line"/><text x="26" y="304" class="t t-mono" style="font-size:11px">11</text><text x="102" y="304" class="t t-mono" style="font-size:11px">한소율</text><text x="164" y="304" class="t-dim t-mono" style="font-size:11px;font-style:italic">NULL</text><rect x="20" y="310" width="202" height="20" class="f-elev s-line"/><text x="26" y="324" class="t t-mono" style="font-size:11px">12</text><text x="102" y="324" class="t t-mono" style="font-size:11px">오세진</text><text x="164" y="324" class="t t-mono" style="font-size:11px">131</text><text x="270" y="202" class="t" style="font-size:12.5px;font-weight:700">R ⋉ S (2행)</text><rect x="270" y="210" width="138" height="20" class="f-acc2-soft s-line"/><text x="276" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="352" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><rect x="270" y="230" width="138" height="20" class="f-elev s-line"/><text x="276" y="244" class="t t-mono" style="font-size:11px">8</text><text x="352" y="244" class="t t-mono" style="font-size:11px">윤태오</text><rect x="270" y="250" width="138" height="20" class="f-surface s-line"/><text x="276" y="264" class="t t-mono" style="font-size:11px">12</text><text x="352" y="264" class="t t-mono" style="font-size:11px">오세진</text><text x="450" y="202" class="t" style="font-size:12.5px;font-weight:700">R ▷ S (3행)</text><rect x="450" y="210" width="138" height="20" class="f-acc2-soft s-line"/><text x="456" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">member_id</text><text x="532" y="224" class="t-mono t-dim" style="font-size:11px;font-weight:700">name</text><rect x="450" y="230" width="138" height="20" class="f-elev s-line"/><text x="456" y="244" class="t t-mono" style="font-size:11px">9</text><text x="532" y="244" class="t t-mono" style="font-size:11px">장수아</text><rect x="450" y="250" width="138" height="20" class="f-surface s-line"/><text x="456" y="264" class="t t-mono" style="font-size:11px">10</text><text x="532" y="264" class="t t-mono" style="font-size:11px">임재원</text><rect x="450" y="270" width="138" height="20" class="f-elev s-line"/><text x="456" y="284" class="t t-mono" style="font-size:11px">11</text><text x="532" y="284" class="t t-mono" style="font-size:11px">한소율</text><text x="620" y="60" class="t-dim" style="font-size:11.5px">⋈ 짝이 있는 것만, 열은 합친다</text><text x="620" y="80" class="t-dim" style="font-size:11.5px">⟕ 짝 없는 R도 NULL로 채워 남긴다</text><text x="620" y="100" class="t-dim" style="font-size:11.5px">⋉ 짝이 있는 R, R의 열만</text><text x="620" y="120" class="t-dim" style="font-size:11.5px">▷ 짝이 없는 R, R의 열만</text></svg></div>
+      <figcaption><b>그림 3-2.</b> 조인 가족. 회원 8~12번의 R(member_id, name)과 6월 주문의 S(order_id, member_id)로 계산했다. 자연 조인은 짝이 있는 2행, 왼쪽 외부 조인은 짝 없는 회원 3명을 NULL로 채워 5행, 세미 조인은 짝이 있는 회원 2명, 안티 조인은 짝이 없는 회원 3명이다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">자연 조인 members ⋈ publishers의 결과는 몇 행일까? (회원 12명, 출판사 5곳, 같은 도시에 있는 회원·출판사 짝은 14쌍이다.)</p><p class="wi-hint">아래 시뮬레이터나 뒤의 식 편집기에서 <code>members ⋈ publishers</code>를 돌려 보자.</p><div class="opts">
+      <button class="opt">14행. 같은 도시끼리 이어진다</button><button class="opt">60행. 공통 열이 없으면 곱이 된다</button><button class="opt" data-correct>0행. 이름과 도시가 둘 다 같은 짝이 없다</button>
+    </div><div class="quiz-exp">두 표의 공통 열은 name과 city 둘이다. 자연 조인은 공통 열 <b>모두</b>에서 값이 같아야 하므로, 회원 이름과 출판사 이름이 같은 짝이 없는 한 결과는 비어 있다. 같은 도시 짝 14쌍은 세타 조인으로 구해야 한다. 공통 열이 하나도 없을 때 자연 조인이 곱이 되는 것은 맞지만 여기서는 해당하지 않는다.</div></div>
+
+    <div class="sim" id="sim-join">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>조인 가족을 한 화면에서</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>연산</span><div class="seg" id="jn-op"><button data-value="×">R × S</button><button data-value="⋈" class="on">R ⋈ S</button><button data-value="θ">R ⋈[R.member_id &lt; S.member_id] S</button><button data-value="⟕">R ⟕ S</button><button data-value="⟗">R ⟗ S</button><button data-value="⋉">R ⋉ S</button><button data-value="▷">R ▷ S</button></div></div>
+      </div>
+      <div class="vars" id="jn-expr"></div>
+      <div class="sim-panel"><div class="threecol"><div><h4>R: 회원 8~12번</h4><div id="jn-r"></div></div><div><h4>S: 6월 주문</h4><div id="jn-s"></div></div><div><h4>결과</h4><div class="scrollbox" id="jn-out"></div></div></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">|R| · |S|</span><span class="v" id="jn-o1">—</span></div>
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="jn-o2">—</span></div>
+        <div class="stat"><span class="k">결과 열(차수)</span><span class="v" id="jn-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 곱은 5 × 6 = 30행이고 member_id가 두 번 나온다. 자연 조인은 그중 member_id가 같은 2행만 남기고 열을 하나로 합친다. ② 외부 조인에서 NULL로 채운 행은 노랗게 칠한다. 완전 외부 조인은 R에 없는 회원의 주문(4, 5, 1, 6번 회원)도 남긴다. ③ 세미 조인과 안티 조인의 결과 열은 R의 열 그대로다. 두 결과를 합치면 R이 된다. <b>모형:</b> R과 S는 책다락 미니에서 <code>CREATE TABLE … AS SELECT</code>로 만든 작은 표이고, 연산은 <code>DB.ra.eval</code>이 계산한다.</div>
+    </div>
+  </section>
+
+  <section id="division">
+    <h2>나눗셈: “모든 ~을 한”</h2>
+    <p>이제 머리말의 질문으로 돌아가자. “SQL 분류(번호 5)의 책을 <b>모두</b> 산 회원은 누구인가?” SQL 분류의 책은 1, 3, 12번 세 권이다. 회원마다 산 책의 집합을 만들고, 그 집합이 {1, 3, 12}를 포함하는지 보면 된다. 이 계산이 <span class="term">나눗셈</span><span class="en">(division)</span>이다.</p>
+    <div class="formula">\[ R(A, B) \div S(B) = \{\, a \mid \forall\, b \in S:\; (a, b) \in R \,\} \]<div class="where">R은 (회원, 산 책) 쌍, S는 조건이 되는 책의 집합이다. 결과는 S의 <b>모든</b> b와 짝을 이루는 a들이다. 이름이 나눗셈인 것은 (R ÷ S) × S ⊆ R이 성립하고, 이것을 만족하는 가장 큰 릴레이션이기 때문이다. 정수 나눗셈의 몫과 닮았다.</div></div>
+    <p>책다락 미니에서 식은 이렇다. 주문 표와 주문 상품 표를 이어 (회원, 책) 쌍을 만들고, SQL 분류의 책 번호로 나눈다.</p>
+<pre class="codebox">π[member_id, book_id](orders ⋈ order_items)  ÷  π[book_id](σ[category_id = 5](books))</pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 520 234" style="min-width:420px;max-width:620px" role="img" aria-label="SQL 분류의 책 세 권을 칸으로, 그 책을 산 회원을 줄로 놓고 산 칸에 표시한 격자. 세 칸이 다 찬 회원이 나눗셈의 결과다"><text x="270" y="20" text-anchor="middle" class="t" style="font-size:12.5px;font-weight:700">S: SQL 분류의 책</text><text x="190" y="42" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">책 1</text><text x="270" y="42" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">책 3</text><text x="350" y="42" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">책 12</text><text x="138" y="69" text-anchor="end" class="t-acc t-mono" style="font-size:12px;font-weight:700">회원 1</text><rect x="150" y="50" width="80" height="28" class="f-acc-soft s-line"/><text x="190" y="69" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="230" y="50" width="80" height="28" class="f-acc-soft s-line"/><text x="270" y="69" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="310" y="50" width="80" height="28" class="f-acc-soft s-line"/><text x="350" y="69" text-anchor="middle" class="t" style="font-size:13px">✓</text><text x="404" y="69" class="t-acc" style="font-size:12px;font-weight:700">모두 샀다 → 결과</text><text x="138" y="97" text-anchor="end" class="t t-mono" style="font-size:12px;font-weight:700">회원 3</text><rect x="150" y="78" width="80" height="28" class="f-surface s-line"/><rect x="230" y="78" width="80" height="28" class="f-acc2-soft s-line"/><text x="270" y="97" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="310" y="78" width="80" height="28" class="f-surface s-line"/><text x="404" y="97" class="t-dim" style="font-size:12px">1/3권</text><text x="138" y="125" text-anchor="end" class="t-acc t-mono" style="font-size:12px;font-weight:700">회원 4</text><rect x="150" y="106" width="80" height="28" class="f-acc-soft s-line"/><text x="190" y="125" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="230" y="106" width="80" height="28" class="f-acc-soft s-line"/><text x="270" y="125" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="310" y="106" width="80" height="28" class="f-acc-soft s-line"/><text x="350" y="125" text-anchor="middle" class="t" style="font-size:13px">✓</text><text x="404" y="125" class="t-acc" style="font-size:12px;font-weight:700">모두 샀다 → 결과</text><text x="138" y="153" text-anchor="end" class="t t-mono" style="font-size:12px;font-weight:700">회원 5</text><rect x="150" y="134" width="80" height="28" class="f-surface s-line"/><rect x="230" y="134" width="80" height="28" class="f-acc2-soft s-line"/><text x="270" y="153" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="310" y="134" width="80" height="28" class="f-surface s-line"/><text x="404" y="153" class="t-dim" style="font-size:12px">1/3권</text><text x="138" y="181" text-anchor="end" class="t t-mono" style="font-size:12px;font-weight:700">회원 9</text><rect x="150" y="162" width="80" height="28" class="f-acc2-soft s-line"/><text x="190" y="181" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="230" y="162" width="80" height="28" class="f-surface s-line"/><rect x="310" y="162" width="80" height="28" class="f-surface s-line"/><text x="404" y="181" class="t-dim" style="font-size:12px">1/3권</text><text x="138" y="209" text-anchor="end" class="t t-mono" style="font-size:12px;font-weight:700">회원 12</text><rect x="150" y="190" width="80" height="28" class="f-surface s-line"/><rect x="230" y="190" width="80" height="28" class="f-acc2-soft s-line"/><text x="270" y="209" text-anchor="middle" class="t" style="font-size:13px">✓</text><rect x="310" y="190" width="80" height="28" class="f-surface s-line"/><text x="404" y="209" class="t-dim" style="font-size:12px">1/3권</text></svg></div>
+      <figcaption><b>그림 3-3.</b> 나눗셈을 표로 보기. 줄은 SQL 분류의 책을 하나라도 산 회원, 칸은 SQL 분류의 책 세 권이다. 세 칸이 모두 찬 회원 1과 4가 나눗셈의 결과다. 한 권이라도 빠진 회원은 “모든”을 만족하지 못한다.</figcaption>
+    </figure>
+    <p>나눗셈은 기본 연산이 아니다. “모든”을 “빠진 것이 하나도 없다”로 바꾸면 차집합 두 번으로 쓸 수 있다. 먼저 모든 회원이 S의 모든 책을 샀다고 가정한 쌍(π<sub>A</sub>(R) × S)을 만들고, 거기서 실제로 산 쌍 R을 빼면 “사지 않은 쌍”이 남는다. 사지 않은 쌍이 하나라도 있는 회원을 전체 회원에서 빼면 답이다.</p>
+    <div class="formula">\[ R \div S = \pi_{A}(R) - \pi_{A}\big( (\pi_{A}(R) \times S) - R \big) \]<div class="where">두 번의 차집합이 “모든”을 만든다. SQL에는 나눗셈 연산자가 없어서 보통 이 구조를 NOT EXISTS 두 겹으로 쓴다(뒤의 <a href="#ra-sql">관계 대수와 SQL</a> 절).</div></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">분류 1번(컴퓨터)에 바로 속한 책은 한 권도 없다(모두 하위 분류에 있다). 이 분류의 책을 “모두 산” 회원은 몇 명일까?</p><p class="wi-hint">아래 재생기에서 ‘컴퓨터(1)’를 골라 보자.</p><div class="opts">
+      <button class="opt">0명. 산 책이 없으므로</button><button class="opt" data-correct>주문한 회원 10명 전부. 빠진 책이 하나도 없으므로</button><button class="opt">오류. 빈 릴레이션으로는 나눌 수 없다</button>
+    </div><div class="quiz-exp">S가 비어 있으면 “S의 모든 책을 샀다”는 조건이 공허하게 참이 된다(빠진 책이 없다). 식으로 보면 π(R) × S가 비고, 사지 않은 쌍도 비므로 π(R) − ∅ = π(R)이다. 실무에서 “모든”을 쓸 때는 대상이 빈 경우의 의미를 따로 정해야 한다.</div></div>
+
+    <div class="sim" id="sim-div">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>나눗셈을 기본 연산으로 한 단계씩</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>분류(S의 책)</span><div class="seg" id="dv-cat"><button data-value="5" class="on">SQL(5)</button><button data-value="10">SF(10)</button><button data-value="9">시(9)</button><button data-value="3">데이터베이스(3)</button><button data-value="1">컴퓨터(1)</button></div></div>
+        <div class="stepper" id="dv-step"></div>
+      </div>
+      <div class="sim-body split">
+        <div class="sim-view"><div class="sim-panel" style="border-top:0"><div class="vars" id="dv-now" style="border-top:0;padding:0 0 8px"></div><div class="scrollbox" id="dv-view"></div></div></div>
+        <pre class="codebox trace" id="dv-code"><span class="ln">R ← π[member_id, book_id](orders ⋈ order_items)</span><span class="ln">S ← π[book_id](σ[category_id = k](books))</span><span class="ln">T1 ← π[member_id](R)  -- 후보 회원</span><span class="ln">T2 ← T1 × S  -- 다 샀다면 있을 쌍</span><span class="ln">T3 ← T2 − R  -- 사지 않은 쌍</span><span class="ln">T4 ← π[member_id](T3)  -- 빠진 책이 있는 회원</span><span class="ln">결과 ← T1 − T4</span></pre>
+      </div>
+      <div class="vars" id="dv-vars"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">S의 책</span><span class="v" id="dv-o1">—</span></div>
+        <div class="stat"><span class="k">결과(회원 번호)</span><span class="v" id="dv-o2">—</span></div>
+        <div class="stat"><span class="k">R ÷ S와 같은가</span><span class="v" id="dv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① SQL(5)에서 T2는 후보 회원 10명 × 책 3권 = 30쌍이다. T3에서 실제로 산 쌍을 빼면 사지 않은 쌍만 남는다. ② SF(10)와 시(9)로 바꿔 결과를 보자. 책이 한 권뿐인 분류는 “그 책을 산 회원”과 같다. ③ 컴퓨터(1)처럼 S가 비면 T2·T3·T4가 모두 비고 결과는 T1 전체다. <b>모형:</b> 단계마다 그 줄의 식을 <code>DB.ra.eval</code>로 계산하고, 마지막 결과를 엔진의 나눗셈 <code>R ÷ S</code>와 비교한다.</div>
+    </div>
+  </section>
+
+  <section id="trees">
+    <h2>연산 트리와 같은 결과를 내는 식</h2>
+    <p>관계 대수 식은 트리로 그릴 수 있다. 잎은 표, 안쪽 노드는 연산이고, 데이터는 잎에서 뿌리로 흘러 올라간다. 이것을 <span class="term">연산 트리</span><span class="en">(operator tree)</span>라 한다. DBMS가 SQL을 받으면 먼저 이런 트리로 바꾸고(<a href="exec.html">13장</a>), 결과가 같은 다른 트리로 바꿔 가며 가장 싼 것을 찾는다(<a href="optimizer.html">14장</a>).</p>
+    <p>“부산 회원이 주문한 책의 제목”을 두 가지로 써 보자.</p>
+<pre class="codebox">π[title](σ[city = '부산'](members ⋈ orders ⋈ order_items ⋈ books))       <span class="c">-- 다 잇고 나서 거른다</span>
+π[title](σ[city = '부산'](members) ⋈ orders ⋈ order_items ⋈ books)       <span class="c">-- 회원부터 거르고 잇는다</span></pre>
+    <p>두 식의 결과는 같다. 선택의 조건이 members의 열(city)만 쓰기 때문에, 조인 위에서 거르나 members에서 먼저 거르나 남는 짝은 같다. 그러나 중간 결과의 크기는 크게 다르다. 첫 식은 회원 12명과 주문 32건을 다 이어 32행, 주문 상품까지 55행, 책까지 55행을 만든 뒤에야 14행으로 거른다. 둘째 식은 부산 회원 3명에서 시작해 주문 8건, 주문 상품 14행으로 간다. 이처럼 <b>선택을 가능한 한 아래로 내리는 것</b>을 선택 밀어 내리기라 하며, 옵티마이저가 가장 먼저 하는 재작성이다.</p>
+    <div class="formula">\[ \sigma_{c}(R \bowtie S) = \sigma_{c}(R) \bowtie S \quad (c \text{가 } R \text{의 속성만 쓸 때}) \]<div class="where">같은 결과를 보장하는 변환 규칙의 하나다. 이 밖에 σ<sub>c₁∧c₂</sub>(R) = σ<sub>c₁</sub>(σ<sub>c₂</sub>(R)), 조인의 교환법칙 R ⋈ S = S ⋈ R과 결합법칙, 투영을 아래로 내리는 규칙 등이 있다. 규칙의 전체 목록과 비용 비교는 <a href="optimizer.html">14장</a>에서 다룬다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 780 356" style="min-width:620px" role="img" aria-label="부산 회원이 산 책의 제목을 구하는 두 연산 트리. 선택을 맨 위에 둔 트리와 회원 바로 위로 내린 트리의 노드별 행 수"><text x="190" y="20" text-anchor="middle" class="t" style="font-size:13px;font-weight:700">다 잇고 거르기</text><text x="190" y="38" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">중간 결과 합 165행</text><line x1="247.9" y1="105" x2="247.9" y2="87" class="s-line" stroke-width="1.3"/><line x1="247.9" y1="157" x2="247.9" y2="139" class="s-line" stroke-width="1.3"/><line x1="166.8" y1="209" x2="247.9" y2="191" class="s-line" stroke-width="1.3"/><line x1="97.3" y1="261" x2="166.8" y2="243" class="s-line" stroke-width="1.3"/><line x1="51.0" y1="313" x2="97.3" y2="295" class="s-line" stroke-width="1.3"/><line x1="143.7" y1="313" x2="97.3" y2="295" class="s-line" stroke-width="1.3"/><line x1="236.3" y1="261" x2="166.8" y2="243" class="s-line" stroke-width="1.3"/><line x1="329.0" y1="209" x2="247.9" y2="191" class="s-line" stroke-width="1.3"/><rect x="206.9" y="53" width="82" height="34" rx="7" class="f-elev s-line"/><text x="247.9" y="67" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">π title</text><text x="247.9" y="81" text-anchor="middle" class="t" style="font-size:10.5px">9행</text><rect x="206.9" y="105" width="82" height="34" rx="7" class="f-acc-soft s-acc"/><text x="247.9" y="119" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">σ city</text><text x="247.9" y="133" text-anchor="middle" class="t" style="font-size:10.5px">14행</text><rect x="206.9" y="157" width="82" height="34" rx="7" class="f-elev s-line"/><text x="247.9" y="171" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="247.9" y="185" text-anchor="middle" class="t" style="font-size:10.5px">55행</text><rect x="125.8" y="209" width="82" height="34" rx="7" class="f-elev s-line"/><text x="166.8" y="223" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="166.8" y="237" text-anchor="middle" class="t" style="font-size:10.5px">55행</text><rect x="56.3" y="261" width="82" height="34" rx="7" class="f-elev s-line"/><text x="97.3" y="275" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="97.3" y="289" text-anchor="middle" class="t" style="font-size:10.5px">32행</text><rect x="10.0" y="313" width="82" height="34" rx="7" class="f-surface s-line"/><text x="51.0" y="327" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">members</text><text x="51.0" y="341" text-anchor="middle" class="t-dim" style="font-size:10.5px">12행</text><rect x="102.7" y="313" width="82" height="34" rx="7" class="f-surface s-line"/><text x="143.7" y="327" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">orders</text><text x="143.7" y="341" text-anchor="middle" class="t-dim" style="font-size:10.5px">32행</text><rect x="195.3" y="261" width="82" height="34" rx="7" class="f-surface s-line"/><text x="236.3" y="275" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">order_items</text><text x="236.3" y="289" text-anchor="middle" class="t-dim" style="font-size:10.5px">55행</text><rect x="288.0" y="209" width="82" height="34" rx="7" class="f-surface s-line"/><text x="329.0" y="223" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">books</text><text x="329.0" y="237" text-anchor="middle" class="t-dim" style="font-size:10.5px">16행</text><text x="590" y="20" text-anchor="middle" class="t" style="font-size:13px;font-weight:700">회원부터 거르기</text><text x="590" y="38" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">중간 결과 합 48행</text><line x1="647.9" y1="105" x2="647.9" y2="87" class="s-line" stroke-width="1.3"/><line x1="566.8" y1="157" x2="647.9" y2="139" class="s-line" stroke-width="1.3"/><line x1="497.3" y1="209" x2="566.8" y2="191" class="s-line" stroke-width="1.3"/><line x1="451.0" y1="261" x2="497.3" y2="243" class="s-line" stroke-width="1.3"/><line x1="451.0" y1="313" x2="451.0" y2="295" class="s-line" stroke-width="1.3"/><line x1="543.7" y1="261" x2="497.3" y2="243" class="s-line" stroke-width="1.3"/><line x1="636.3" y1="209" x2="566.8" y2="191" class="s-line" stroke-width="1.3"/><line x1="729.0" y1="157" x2="647.9" y2="139" class="s-line" stroke-width="1.3"/><rect x="606.9" y="53" width="82" height="34" rx="7" class="f-elev s-line"/><text x="647.9" y="67" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">π title</text><text x="647.9" y="81" text-anchor="middle" class="t" style="font-size:10.5px">9행</text><rect x="606.9" y="105" width="82" height="34" rx="7" class="f-elev s-line"/><text x="647.9" y="119" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="647.9" y="133" text-anchor="middle" class="t" style="font-size:10.5px">14행</text><rect x="525.8" y="157" width="82" height="34" rx="7" class="f-elev s-line"/><text x="566.8" y="171" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="566.8" y="185" text-anchor="middle" class="t" style="font-size:10.5px">14행</text><rect x="456.3" y="209" width="82" height="34" rx="7" class="f-elev s-line"/><text x="497.3" y="223" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">⋈</text><text x="497.3" y="237" text-anchor="middle" class="t" style="font-size:10.5px">8행</text><rect x="410.0" y="261" width="82" height="34" rx="7" class="f-acc-soft s-acc"/><text x="451.0" y="275" text-anchor="middle" class="t-mono" style="font-size:11px;font-weight:700">σ city</text><text x="451.0" y="289" text-anchor="middle" class="t" style="font-size:10.5px">3행</text><rect x="410.0" y="313" width="82" height="34" rx="7" class="f-surface s-line"/><text x="451.0" y="327" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">members</text><text x="451.0" y="341" text-anchor="middle" class="t-dim" style="font-size:10.5px">12행</text><rect x="502.7" y="261" width="82" height="34" rx="7" class="f-surface s-line"/><text x="543.7" y="275" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">orders</text><text x="543.7" y="289" text-anchor="middle" class="t-dim" style="font-size:10.5px">32행</text><rect x="595.3" y="209" width="82" height="34" rx="7" class="f-surface s-line"/><text x="636.3" y="223" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">order_items</text><text x="636.3" y="237" text-anchor="middle" class="t-dim" style="font-size:10.5px">55행</text><rect x="688.0" y="157" width="82" height="34" rx="7" class="f-surface s-line"/><text x="729.0" y="171" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">books</text><text x="729.0" y="185" text-anchor="middle" class="t-dim" style="font-size:10.5px">16행</text><line x1="395" y1="10" x2="395" y2="350" class="s-line" stroke-dasharray="3 4"/></svg></div>
+      <figcaption><b>그림 3-4.</b> 같은 결과를 내는 두 연산 트리. 노드 아래 숫자는 그 노드가 만든 행 수로, 책다락 미니에서 실제로 계산했다. 왼쪽은 잎을 뺀 중간 결과의 행 수 합이 165행, 선택을 회원 바로 위로 내린 오른쪽은 48행이다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">회원 2,000명, 주문 5,000건, 주문 상품 약 10,000행인 ‘큰 책다락’에서 같은 두 식을 비교하면, 중간 결과 합의 차이는 책다락 미니(165행 대 48행, 약 3배)보다 어떻게 될까?</p><p class="wi-hint">아래 비교기에서 데이터를 ‘큰 책다락’으로 바꿔 보자.</p><div class="opts">
+      <button class="opt">비슷하게 약 3배다</button><button class="opt" data-correct>훨씬 커진다. 부산 회원은 일부인데 조인 결과는 전체 크기로 불어난다</button><button class="opt">오히려 줄어든다. 큰 표에서는 조인이 더 효율적이다</button>
+    </div><div class="quiz-exp">먼저 거르지 않으면 조인 결과가 주문·주문 상품 전체 크기(5,000행, 10,071행)를 거친다. 먼저 거르면 부산 회원 206명의 주문 491건과 그 주문 상품 995행만 다룬다. 큰 책다락에서 중간 결과 합은 26,458행 대 3,008행으로 약 8.8배 차이다. 데이터가 클수록, 조건이 많이 거를수록 차이가 커진다.</div></div>
+
+    <div class="sim" id="sim-push">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선택을 어디에 두느냐: 중간 결과 크기 비교</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>질문</span><div class="seg" id="ps-q"><button data-value="0" class="on">부산 회원이 산 책</button><button data-value="1">골드 회원의 5점 리뷰 책</button></div></div>
+        <div class="ctrl"><span>계획</span><div class="seg" id="ps-plan"><button data-value="0" class="on">다 잇고 거르기</button><button data-value="1">먼저 거르기</button><button data-value="2">먼저 거르기 + 다른 조인 순서</button></div></div>
+        <div class="ctrl"><span>데이터</span><div class="seg" id="ps-db"><button data-value="mini" class="on">책다락 미니</button><button data-value="big">큰 책다락</button></div></div>
+      </div>
+      <div class="vars" id="ps-expr"></div>
+      <div class="sim-view"><canvas id="cv-push"></canvas></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="mini" id="ps-table"></table></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이 계획의 중간 결과 합</span><span class="v" id="ps-o1">—</span></div>
+        <div class="stat"><span class="k">가장 큰 중간 결과</span><span class="v" id="ps-o2">—</span></div>
+        <div class="stat"><span class="k">결과 행(세 계획 모두 같은가)</span><span class="v" id="ps-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 계획을 바꿔 가며 트리의 숫자를 비교하자. 결과 행 수는 그대로이고 중간 결과만 달라진다. ② 데이터를 큰 책다락으로 바꾸면 차이가 더 벌어진다. ③ 세 번째 계획은 거르기는 먼저 하되 주문 상품과 책을 먼저 잇는다. 조인 순서도 중간 결과를 바꾼다는 것을 보자. 순서 고르기는 <a href="optimizer.html">14장</a>의 주제다. <b>모형:</b> ‘중간 결과 합’은 잎(표 그대로)을 뺀 모든 노드의 행 수 합으로, 실제 비용의 거친 대용이다. 각 식은 <code>DB.ra.eval</code>로 계산한다. 큰 책다락은 <code>DB.sample("big")</code>으로 만든 회원 2,000명 규모의 데이터다.</div>
+    </div>
+
+    <p>이제 직접 식을 써서 트리를 만들어 보자. 아래 편집기는 식을 파싱해 연산 트리를 그리고, 노드마다 결과의 행 수를 단다. 노드를 누르면 그 중간 결과를 보여 주고, 같은 식을 SQL로 옮긴 문장도 보여 준다.</p>
+    <div class="sim" id="sim-ra">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>관계 대수 식 편집기</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="ra-pre"><button data-value="0" class="on">서울 회원 이름</button><button data-value="1">주문 없는 회원</button><button data-value="2">같은 도시 짝</button><button data-value="3">나눗셈</button><button data-value="4">리뷰 없는 책</button><button data-value="5">외부 조인</button></div></div>
+        <label class="check"><input type="checkbox" id="ra-bag"> 백 의미</label>
+      </div>
+      <div class="tok" id="ra-tok">
+        <button data-t="σ[ ](">σ[ ]( )</button>
+        <button data-t="π[ ](">π[ ]( )</button>
+        <button data-t="ρ[ ](">ρ[ ]( )</button>
+        <button data-t=" ⋈ ">⋈</button>
+        <button data-t=" × ">×</button>
+        <button data-t=" ⟕ ">⟕</button>
+        <button data-t=" ⋉ ">⋉</button>
+        <button data-t=" ▷ ">▷</button>
+        <button data-t=" ∪ ">∪</button>
+        <button data-t=" ∩ ">∩</button>
+        <button data-t=" − ">−</button>
+        <button data-t=" ÷ ">÷</button>
+        <button data-t=")">)</button>
+        <button class="rel" data-t="members">members</button>
+        <button class="rel" data-t="orders">orders</button>
+        <button class="rel" data-t="order_items">order_items</button>
+        <button class="rel" data-t="books">books</button>
+        <button class="rel" data-t="reviews">reviews</button>
+        <button class="rel" data-t="publishers">publishers</button>
+      </div>
+      <div class="sim-panel" style="border-top:0">
+        <textarea class="sql-input ra-input" id="ra-text" spellcheck="false" rows="2">π[name](σ[city = '서울'](members))</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="ra-run">계산</button><button class="btn" id="ra-clear">지우기</button></div>
+      </div>
+      <div class="sim-view"><canvas id="cv-ra"></canvas></div>
+      <div class="sim-panel"><div class="vars" id="ra-node" style="border-top:0;padding:0 0 8px"></div><div class="scrollbox" id="ra-out"></div><div class="sqlbox" id="ra-sqltext"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="ra-o1">—</span></div>
+        <div class="stat"><span class="k">연산 수</span><span class="v" id="ra-o2">—</span></div>
+        <div class="stat"><span class="k">중간 결과 합</span><span class="v" id="ra-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 예제를 돌린 뒤 트리의 노드를 눌러 중간 결과를 보자. ② 위의 기호 단추로 식을 조립할 수 있다. 결합 순서는 σ·π·ρ가 가장 강하고, 그다음이 조인·곱·나눗셈, 마지막이 합·교·차집합이다. 헷갈리면 괄호를 쓴다. ③ 틀린 식(닫는 괄호 빠뜨리기, 없는 열 이름)을 넣어 오류 메시지를 보자. ④ 백 의미를 켜면 투영과 합집합에서 중복이 남는다. <b>모형:</b> <code>DB.ra.parse</code>가 식을 트리로 바꾸고 <code>DB.ra.eval</code>이 노드마다 결과를 계산한다. SQL 변환은 <code>DB.ra.toSQL</code>의 결과다.</div>
+    </div>
+
+    <p>식을 쓰는 습관을 들이면 SQL을 쓸 때도 도움이 된다. 원하는 결과의 열과 행을 먼저 정하고, 필요한 표를 잇고, 조건으로 거르고, 마지막에 열을 고르는 순서는 관계 대수 식을 안에서 밖으로 쓰는 순서와 같다. 질문을 식으로 옮길 때는 다음 순서를 따르면 길을 잃지 않는다.</p>
+    <ol class="steps-box">
+      <li><b>결과의 모양을 정한다.</b> 결과에 남을 열(맨 바깥 π)과, 한 행이 무엇을 뜻하는지(회원 한 명? 책 한 권? 회원과 책의 짝?)를 먼저 적는다.</li>
+      <li><b>필요한 표를 모은다.</b> 질문에 나오는 값이 어느 표에 있는지 찾고, 외래 키를 따라 그 표들을 잇는 경로를 정한다. 이름이 같은 열이 의도한 열뿐일 때만 자연 조인 ⋈을 쓰고, 아니면 조건을 붙인 ⋈[…]을 쓴다.</li>
+      <li><b>조건을 가능한 한 아래에 둔다.</b> 한 표의 열만 쓰는 조건은 그 표 바로 위에 σ로 붙인다. 결과는 같고 중간 결과가 작아진다.</li>
+      <li><b>부정과 “모든”을 따로 처리한다.</b> “~하지 않은”은 차집합 −이나 안티 조인 ▷, “모든 ~을 한”은 나눗셈 ÷으로 쓴다. 선택의 조건에 ≠를 넣어서는 “없다”를 표현할 수 없다.</li>
+      <li><b>작은 데이터로 확인한다.</b> 중간 노드의 결과를 하나씩 열어 보고, 행 수가 상식과 맞는지(조인 뒤에 행이 불어났는지, 투영 뒤에 줄었는지) 확인한다.</li>
+    </ol>
+    <p>아래 문제는 책다락 미니에 대한 질문 열 개다. 목표 결과표를 보고 같은 결과를 내는 식을 써 보자.</p>
+    <div class="sim" id="sim-raq">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>목표 결과를 만드는 식을 써라</h3></div>
+      <div class="target" id="rq-target"></div>
+      <div class="tok" id="rq-tok">
+        <button data-t="σ[ ](">σ[ ]( )</button>
+        <button data-t="π[ ](">π[ ]( )</button>
+        <button data-t="ρ[ ](">ρ[ ]( )</button>
+        <button data-t=" ⋈ ">⋈</button>
+        <button data-t=" × ">×</button>
+        <button data-t=" ⋉ ">⋉</button>
+        <button data-t=" ▷ ">▷</button>
+        <button data-t=" ∪ ">∪</button>
+        <button data-t=" ∩ ">∩</button>
+        <button data-t=" − ">−</button>
+        <button data-t=" ÷ ">÷</button>
+        <button data-t=")">)</button>
+        <button class="rel" data-t="members">members</button>
+        <button class="rel" data-t="orders">orders</button>
+        <button class="rel" data-t="order_items">order_items</button>
+        <button class="rel" data-t="books">books</button>
+        <button class="rel" data-t="reviews">reviews</button>
+        <button class="rel" data-t="publishers">publishers</button>
+      </div>
+      <div class="sim-panel" style="border-top:0">
+        <textarea class="sql-input ra-input" id="rq-text" spellcheck="false" rows="2"></textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="rq-check">채점</button><button class="btn" id="rq-hint">힌트</button><button class="btn" id="rq-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="rq-msg">식을 쓰고 채점을 누르자.</div>
+      <div class="sim-panel"><div class="twocol"><div><h4>목표 결과</h4><div class="scrollbox" id="rq-want"></div></div><div><h4>내 식의 결과</h4><div class="scrollbox" id="rq-mine"></div></div></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="rq-o1">—</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="rq-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 문제의 설명과 목표 결과표가 나온다. 같은 결과를 내는 식을 쓰면 정답이다. 결과는 집합으로 비교한다. 열 이름과 행 순서는 보지 않고, 열의 개수와 순서, 행의 집합만 본다. 다른 식이라도 결과가 같으면 맞다. 틀리면 무엇이 다른지(열 수, 빠진 행, 남는 행)를 알려 준다. 힌트는 한 번 누르면 쓸 연산을, 두 번 누르면 정답 식 하나를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="ra-sql">
+    <h2>관계 대수와 SQL, 집합과 백</h2>
+    <p>SQL의 SELECT 문장 하나는 관계 대수 식 하나로 옮길 수 있다. FROM의 표들은 곱(또는 조인), WHERE는 선택, SELECT의 열 목록은 투영이다.</p>
+    <div class="formula">\[ \texttt{SELECT } A_1, \dots, A_k \texttt{ FROM } R_1, \dots, R_n \texttt{ WHERE } c \;\;\approx\;\; \pi_{A_1, \dots, A_k}\big(\sigma_{c}(R_1 \times \cdots \times R_n)\big) \]<div class="where">≈인 이유는 SQL이 기본적으로 중복을 없애지 않기 때문이다. SELECT DISTINCT를 써야 정확히 같아진다.</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>관계 대수</th><th>SQL</th></tr></thead>
+      <tbody>
+        <tr><td>σ<sub>c</sub>(R)</td><td><code>SELECT * FROM R WHERE c</code></td></tr>
+        <tr><td>π<sub>A, B</sub>(R)</td><td><code>SELECT DISTINCT A, B FROM R</code></td></tr>
+        <tr><td>ρ<sub>S</sub>(R)</td><td><code>FROM R AS S</code>, <code>SELECT A AS x</code></td></tr>
+        <tr><td>R × S</td><td><code>FROM R CROSS JOIN S</code> 또는 <code>FROM R, S</code></td></tr>
+        <tr><td>R ⋈<sub>c</sub> S, R ⋈ S</td><td><code>R JOIN S ON c</code>, <code>R NATURAL JOIN S</code></td></tr>
+        <tr><td>R ⟕ S</td><td><code>R LEFT JOIN S ON …</code></td></tr>
+        <tr><td>R ∪ S, R ∩ S, R − S</td><td><code>UNION</code>, <code>INTERSECT</code>, <code>EXCEPT</code>(Oracle은 예전부터 MINUS)</td></tr>
+        <tr><td>R ⋉ S, R ▷ S</td><td><code>WHERE EXISTS (…)</code>, <code>WHERE NOT EXISTS (…)</code></td></tr>
+        <tr><td>R ÷ S</td><td>NOT EXISTS 두 겹(연산자는 없다)</td></tr>
+      </tbody>
+    </table></div>
+    <p>나눗셈을 SQL로 옮기면 “빠진 책이 없는 회원”이라는 이중 부정이 그대로 드러난다.</p>
+<pre class="codebox"><span class="k">SELECT DISTINCT</span> o.member_id
+<span class="k">FROM</span> orders o
+<span class="k">WHERE NOT EXISTS</span> (                            <span class="c">-- 이 회원이 사지 않은</span>
+  <span class="k">SELECT</span> <span class="n">1</span> <span class="k">FROM</span> books b
+  <span class="k">WHERE</span> b.category_id = <span class="n">5</span>                  <span class="c">-- SQL 분류의 책이</span>
+    <span class="k">AND NOT EXISTS</span> (                         <span class="c">-- 하나도 없다</span>
+      <span class="k">SELECT</span> <span class="n">1</span> <span class="k">FROM</span> orders o2 <span class="k">JOIN</span> order_items i <span class="k">ON</span> i.order_id = o2.order_id
+      <span class="k">WHERE</span> o2.member_id = o.member_id <span class="k">AND</span> i.book_id = b.book_id))
+<span class="k">ORDER BY</span> o.member_id;                       <span class="c">-- 결과: 1, 4</span></pre>
+    <p>둘 사이의 가장 큰 차이는 중복이다. 관계 대수는 <b>집합 의미</b>로 정의되어 연산마다 중복을 없앤다. SQL은 <span class="term">백 의미</span><span class="en">(bag semantics)</span>를 기본으로 쓴다. 같은 행이 여러 번 나올 수 있고, 몇 번 나왔는지가 결과의 일부다. 예를 들어 (회원, 산 책) 쌍을 투영하면 집합 의미에서는 44쌍이지만, 백 의미에서는 주문 상품 행 수 그대로 55행이다. 같은 회원이 같은 책을 다른 주문에서 다시 산 경우가 남기 때문이다.</p>
+    <p>SQL이 백을 기본으로 고른 데는 이유가 있다. 중복을 없애려면 정렬하거나 해시해야 해서 비용이 든다. 또 개수가 의미를 가질 때가 많다. 주문 상품의 수량 합을 구하려고 단가 열만 투영했는데 중복이 사라지면 합계가 틀린다. 그래서 SQL은 <code>UNION ALL</code>(백)과 <code>UNION</code>(집합), <code>SELECT</code>(백)와 <code>SELECT DISTINCT</code>(집합)를 따로 둔다. 백 의미에서도 대부분의 변환 규칙은 그대로 성립하지만, 투영과 합집합이 중복 수를 어떻게 다루는지는 따로 따져야 한다. 백 위의 연산은 <a href="sql.html">4장</a>과 <a href="join.html">5장</a>의 SQL에서 계속 만난다.</p>
+    <div class="callout deep"><strong>관계 대수로 쓸 수 없는 것</strong><p>관계 대수에는 집계(합계, 개수)와 정렬이 없다. 또 “상사의 상사의 …”처럼 몇 번 이어질지 모르는 관계를 끝까지 따라가는 질문(추이적 폐포)은 식의 길이가 정해져 있어 표현할 수 없다. SQL은 GROUP BY와 집계 함수, ORDER BY, 그리고 재귀 CTE(<a href="window.html">6장</a>)로 이 한계를 넘는다. 그래서 SQL은 관계 대수보다 표현력이 크고, 관계 대수는 SQL의 핵심 뼈대 역할을 한다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>관계 대수의 연산은 릴레이션을 받아 릴레이션을 내놓으므로(닫혀 있음) 조립할 수 있다. 기본 연산은 σ, π, ρ, ∪, −, × 여섯 개이고, ∩, 조인, 나눗셈은 이들로 쓸 수 있다.</li>
+    <li>선택은 행을, 투영은 열을 고른다. 투영은 같아진 행을 합치므로 키를 빼고 투영하면 행 수가 줄 수 있다.</li>
+    <li>합집합·차집합·교집합은 합병 가능한 릴레이션끼리만 쓴다. 차집합은 “없다”를 표현하는 유일한 기본 연산이다.</li>
+    <li>조인은 곱 뒤의 선택이다. 자연 조인은 이름이 같은 <b>모든</b> 열로 잇기 때문에 의도치 않은 열로 이을 수 있다. 외부 조인은 짝 없는 튜플을 NULL로 채워 남기고, 세미·안티 조인은 짝의 유무만 본다.</li>
+    <li>나눗셈 R ÷ S는 S의 모든 값과 짝을 이루는 값을 찾으며, π<sub>A</sub>(R) − π<sub>A</sub>((π<sub>A</sub>(R) × S) − R)로 풀 수 있다. S가 비면 공허하게 모두가 답이다.</li>
+    <li>같은 결과를 내는 식도 중간 결과 크기는 크게 다르다. 선택을 아래로 내리면 책다락 미니에서 165행이 48행으로, 큰 책다락에서 26,458행이 3,008행으로 준다.</li>
+    <li>SELECT … FROM … WHERE는 π(σ(×))에 해당하지만 SQL은 백 의미를 기본으로 써서 중복을 남긴다. 집계·정렬·재귀는 관계 대수 밖의 기능이다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>|R| = 20, |S| = 30일 때 R × S, R ⋈<sub>c</sub> S, R ⋉ S의 행 수로 가능한 범위를 바르게 짝지은 것은?</p><div class="opts">
+      <button class="opt">600 · 0~20 · 0~600</button><button class="opt" data-correct>600 · 0~600 · 0~20</button><button class="opt">50 · 0~600 · 0~30</button><button class="opt">600 · 0~30 · 0~20</button>
+    </div><div class="quiz-exp">곱은 정확히 20 × 30 = 600행이다. 조인은 곱 뒤의 선택이므로 0~600행이다. 세미 조인은 R의 튜플 중 짝이 있는 것만 남기므로 0~20행이며, 조인처럼 불어나지 않는다.</div></div>
+    <div class="quiz-q"><p>R(A, B)과 S(B, C)가 있다. 다음 중 R ⋈ S(자연 조인)와 결과가 같은 식은?</p><div class="opts">
+      <button class="opt">σ<sub>R.B = S.B</sub>(R × S)</button><button class="opt">R × S</button><button class="opt" data-correct>π<sub>A, R.B, C</sub>(σ<sub>R.B = S.B</sub>(R × S))</button><button class="opt">π<sub>A, C</sub>(R × S)</button>
+    </div><div class="quiz-exp">자연 조인은 공통 열 B가 같은 짝을 고르고(선택) B를 한 번만 남긴다(투영). 첫 보기는 B가 두 번 남아 차수가 4다. 곱은 B가 다른 짝까지 포함하고, 마지막 보기는 B를 버리고 조건도 없다.</div></div>
+    <div class="quiz-q"><p>“리뷰를 하나도 받지 못한 책의 제목”을 구하는 식으로 <b>틀린</b> 것은?</p><div class="opts">
+      <button class="opt">π<sub>title</sub>(books ▷ reviews)</button><button class="opt">π<sub>title</sub>(books ⋈ (π<sub>book_id</sub>(books) − π<sub>book_id</sub>(reviews)))</button><button class="opt">π<sub>title</sub>(books − (books ⋉ reviews))</button><button class="opt" data-correct>π<sub>title</sub>(σ<sub>books.book_id ≠ reviews.book_id</sub>(books × reviews))</button>
+    </div><div class="quiz-exp">마지막 식은 “리뷰 중 하나라도 다른 책의 리뷰인” 책을 고르므로, 리뷰가 있는 책도 거의 다 남는다. “없다”는 조건은 선택으로 쓸 수 없고 차집합이나 안티 조인이 필요하다. 나머지 셋은 모두 책 13, 16의 제목을 돌려준다.</div></div>
+    <div class="quiz-q"><p>R(회원, 책)에 (1, a) (1, b) (2, a) (3, b) (3, a) (3, c)가 있고 S(책) = {a, b}다. R ÷ S는?</p><div class="opts">
+      <button class="opt">{1}</button><button class="opt">{3}</button><button class="opt" data-correct>{1, 3}</button><button class="opt">{1, 2, 3}</button>
+    </div><div class="quiz-exp">S의 모든 책 a와 b를 다 가진 회원은 1(a, b)과 3(a, b, c)이다. 3이 c를 더 가진 것은 상관없다. 2는 b가 없으므로 빠진다.</div></div>
+    <div class="quiz-q"><p>σ<sub>price &gt; 30000</sub>(books ⋈ publishers)를 σ<sub>price &gt; 30000</sub>(books) ⋈ publishers로 바꿔도 되는 이유는?</p><div class="opts">
+      <button class="opt">조인은 언제나 선택보다 먼저 해야 하기 때문이다</button><button class="opt" data-correct>조건이 books의 열만 쓰므로 조인 전후 어디서 걸러도 남는 짝이 같기 때문이다</button><button class="opt">publishers에는 price 열이 없어서 오류가 나기 때문이다</button><button class="opt">두 식의 결과가 다르지만 더 빠르기 때문이다</button>
+    </div><div class="quiz-exp">조건이 한쪽 릴레이션의 속성만 쓰면 그 릴레이션 쪽으로 선택을 내려도 결과가 같다(선택 밀어 내리기). 결과가 같다는 보장이 있어야 옵티마이저가 바꿀 수 있다. 바꾼 식은 조인에 들어가는 행이 줄어 중간 결과가 작아진다.</div></div>
+    <div class="quiz-q"><p>(회원, 산 책) 쌍을 투영하면 집합 의미로 44행, SQL의 <code>SELECT member_id, book_id</code>로 55행이다. 그 차이 11행은 무엇인가?</p><div class="opts">
+      <button class="opt">주문이 취소된 행</button><button class="opt">NULL이 들어 있는 행</button><button class="opt">엔진의 계산 오차</button><button class="opt" data-correct>같은 회원이 같은 책을 다른 주문에서 다시 산 경우의 중복</button>
+    </div><div class="quiz-exp">주문 상품은 55행이고 (주문, 책)이 키이므로 (회원, 책)으로 투영하면 같은 회원이 같은 책을 여러 주문에서 산 만큼 겹친다. 집합 의미의 투영은 이 중복을 합쳐 44행, 백 의미(SQL의 기본)는 그대로 55행이다. SELECT DISTINCT를 쓰면 44행이 된다.</div></div>
+    <div class="quiz-q"><p>다음 중 관계 대수(이 장의 연산)만으로 쓸 수 <b>없는</b> 질문은?</p><div class="opts">
+      <button class="opt">주문이 없는 회원</button><button class="opt">SQL 분류의 책을 모두 산 회원</button><button class="opt" data-correct>회원별 주문 금액 합계</button><button class="opt">같은 도시에 있는 회원과 출판사의 짝</button>
+    </div><div class="quiz-exp">합계는 집계이므로 기본 관계 대수에 없다(SQL의 GROUP BY와 SUM이 필요하다). 주문 없는 회원은 차집합이나 안티 조인, 모두 산 회원은 나눗셈, 같은 도시 짝은 세타 조인으로 쓸 수 있다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const relHtml = (cols, rows, o) => {
+    o = o || {};
+    const max = o.max || 40, cls = o.rowClass || (() => "");
+    return `<table class="mini"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.slice(0, max).map((r, i) => `<tr class="${cls(r, i)}">${r.map((v) => `<td class="${typeof v === "number" ? "num" : ""}">${v === null ? '<span class="null">NULL</span>' : esc(v)}</td>`).join("")}</tr>`).join("")}${rows.length ? "" : `<tr><td colspan="${Math.max(1, cols.length)}" class="null">(빈 릴레이션)</td></tr>`}</tbody></table>${rows.length > max ? `<div class="result-foot">앞 ${max}행만 표시 · 모두 ${rows.length}행</div>` : ""}`;
+  };
+  const insertAt = (ta, t) => { const s = ta.selectionStart == null ? ta.value.length : ta.selectionStart, e = ta.selectionEnd == null ? s : ta.selectionEnd; ta.value = ta.value.slice(0, s) + t + ta.value.slice(e); const p = s + (t.startsWith("σ[") || t.startsWith("π[") || t.startsWith("ρ[") ? 2 : t.length); ta.focus(); ta.setSelectionRange(p, p); };
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function layoutTree(root) {
+    const nodes = [];
+    let leaf = 0, depth = 0;
+    const walk = (n, d, parent) => {
+      const me = { n, d, parent, x: 0 };
+      nodes.push(me); depth = Math.max(depth, d);
+      const kids = (n.children || []).map((c) => walk(c, d + 1, me));
+      me.x = kids.length ? kids.reduce((s, k) => s + k.x, 0) / kids.length : leaf++;
+      return me;
+    };
+    walk(root, 0, null);
+    return { nodes, leaves: leaf, depth };
+  }
+  function interSum(root) {
+    let s = 0;
+    const walk = (n) => { if (n.children && n.children.length) { s += n.size; n.children.forEach(walk); } };
+    walk(root);
+    return s;
+  }
+  function joinDB() {
+    const db = DB.sample();
+    DB.sql("CREATE TABLE r AS SELECT member_id, name, city FROM members WHERE member_id >= 8", db);
+    DB.sql("CREATE TABLE s AS SELECT order_id, member_id, status FROM orders WHERE ordered_at >= '2025-06-01'", db);
+    return db;
+  }
+  function divSteps(cat) {
+    const db = DB.sample();
+    DB.sql("CREATE TABLE bought AS SELECT DISTINCT o.member_id, i.book_id FROM orders o JOIN order_items i ON i.order_id = o.order_id", db);
+    DB.sql(`CREATE TABLE target AS SELECT book_id FROM books WHERE category_id = ${+cat}`, db);
+    const T1 = "π[member_id](bought)", T2 = `${T1} × target`, T3 = `(${T2}) − bought`, T4 = `π[member_id](${T3})`, RES = `${T1} − ${T4}`;
+    const E = ["bought", "target", T1, T2, T3, T4, RES];
+    const steps = E.map((e) => DB.ra.eval(e, db));
+    const direct = DB.ra.eval("bought ÷ target", db);
+    return { steps, exprs: E, direct, same: steps[6].ok && direct.ok && DB.sameResult({ ok: true, columns: steps[6].cols, rows: steps[6].rows, rowCount: steps[6].size }, { ok: true, columns: direct.cols, rows: direct.rows, rowCount: direct.size }).ok };
+  }
+  function pushPlans() {
+    return [
+      { title: "부산 회원이 산 책", plans: [
+        "π[title](σ[city = '부산'](members ⋈ orders ⋈ order_items ⋈ books))",
+        "π[title](σ[city = '부산'](members) ⋈ orders ⋈ order_items ⋈ books)",
+        "π[title]((σ[city = '부산'](members) ⋈ orders) ⋈ (order_items ⋈ books))",
+      ] },
+      { title: "골드 회원의 5점 리뷰 책", plans: [
+        "π[title](σ[grade = '골드' ∧ rating = 5](members ⋈ reviews ⋈ books))",
+        "π[title](σ[grade = '골드'](members) ⋈ σ[rating = 5](reviews) ⋈ books)",
+        "π[title](σ[grade = '골드'](members) ⋈ (σ[rating = 5](reviews) ⋈ books))",
+      ] },
+    ];
+  }
+  function raProblems() {
+    return [
+      { q: "부산에 사는 회원의 이름", a: "π[name](σ[city = '부산'](members))", hint: "σ로 행을 고르고 π로 열을 고른다" },
+      { q: "가격이 30,000원 이상인 책의 제목과 가격", a: "π[title, price](σ[price >= 30000](books))", hint: "σ와 π. 열 순서는 (제목, 가격)" },
+      { q: "한 번도 주문하지 않은 회원의 번호", a: "π[member_id](members) − π[member_id](orders)", hint: "차집합 −(또는 안티 조인 ▷)" },
+      { q: "리뷰를 쓴 적이 있는 회원의 이름", a: "π[name](members ⋉ reviews)", hint: "세미 조인 ⋉(또는 조인 후 투영)" },
+      { q: "출판사 ‘다락출판’에서 낸 책의 제목", a: "π[title](books ⋈ σ[name = '다락출판'](publishers))", hint: "publishers를 먼저 거르고 books와 자연 조인 ⋈" },
+      { q: "같은 도시에 있는 (회원 이름, 출판사 이름) 짝", a: "π[m.name, p.name](σ[m.city = p.city](ρ[m](members) × ρ[p](publishers)))", hint: "ρ로 두 표에 이름을 붙이고 곱 ×와 σ(또는 세타 조인)" },
+      { q: "SQL 분류(category_id = 5)의 책을 모두 주문한 회원의 번호", a: "π[member_id, book_id](orders ⋈ order_items) ÷ π[book_id](σ[category_id = 5](books))", hint: "나눗셈 ÷. 나뉘는 쪽은 (회원, 책) 쌍" },
+      { q: "회원이 사는 도시와 출판사가 있는 도시를 모두 모은 목록", a: "π[city](members) ∪ π[city](publishers)", hint: "합집합 ∪" },
+      { q: "회원은 살지만 출판사는 없는 도시", a: "π[city](members) − π[city](publishers)", hint: "차집합 −. 순서에 주의" },
+      { q: "리뷰가 하나도 없는 책의 제목", a: "π[title](books ▷ reviews)", hint: "안티 조인 ▷(또는 차집합)" },
+    ];
+  }
+  function judgeRA(text, answer, db) {
+    if (!String(text || "").trim()) return { ok: false, why: "식을 먼저 써야 한다." };
+    const mine = DB.ra.eval(text, db), want = DB.ra.eval(answer, db);
+    if (!mine.ok) return { ok: false, why: "식을 계산하지 못했다: " + mine.error, mine };
+    const A = { ok: true, columns: mine.cols, rows: mine.rows, rowCount: mine.size }, B = { ok: true, columns: want.cols, rows: want.rows, rowCount: want.size };
+    const s = DB.sameResult(A, B, { ordered: false });
+    if (s.ok) return { ok: true, why: `맞다. 결과 ${mine.size}행이 목표와 같다.`, mine };
+    if (mine.cols.length !== want.cols.length) return { ok: false, why: `열이 ${mine.cols.length}개다. 목표는 ${want.cols.length}개(${want.cols.join(", ")})다.`, mine };
+    const key = (r) => JSON.stringify(r), ws = new Set(want.rows.map(key)), ms = new Set(mine.rows.map(key));
+    const missing = want.rows.filter((r) => !ms.has(key(r))).length, extra = mine.rows.filter((r) => !ws.has(key(r))).length;
+    return { ok: false, why: `행이 다르다. 목표에 있는데 빠진 행 ${missing}개, 목표에 없는데 나온 행 ${extra}개.${extra && !missing ? " 조건이 너무 느슨하다." : missing && !extra ? " 조건이 너무 빡빡하다." : ""}`, mine };
+  }
+
+  /* ---------- 트리 그리기(캔버스) ---------- */
+  function drawTree(ctx, w, h, L, sel, o) {
+    const P = ST.palette(), small = w < 480, bw = Math.min(small ? 104 : 150, (w - 16) / Math.max(1, L.leaves) - 6), bh = small ? 34 : 38;
+    const X = (x) => (L.leaves <= 1 ? w / 2 : 8 + bw / 2 + (x / (L.leaves - 1)) * (w - 16 - bw));
+    const Y = (d) => 10 + bh / 2 + (L.depth ? (d / L.depth) * (h - 20 - bh) : 0);
+    L.nodes.forEach((m) => { if (m.parent) { ctx.strokeStyle = P.faint; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(m.x), Y(m.d) - bh / 2); ctx.lineTo(X(m.parent.x), Y(m.parent.d) + bh / 2); ctx.stroke(); } });
+    const maxSize = Math.max(1, ...L.nodes.map((m) => m.n.size));
+    L.nodes.forEach((m, i) => {
+      const x = X(m.x), y = Y(m.d), leaf = !(m.n.children && m.n.children.length), on = i === sel;
+      const fill = on ? P.accent : leaf ? P.surface : P.bg;
+      ST.box(ctx, x - bw / 2, y - bh / 2, bw, bh, { fill, stroke: on ? P.accent : leaf ? P.border : P.accent2, r: 7 });
+      const fs = small ? 10 : 11.5, maxCh = Math.floor(bw / (fs * 0.62));
+      let lab = m.n.label; if (lab.length > maxCh) lab = lab.slice(0, Math.max(1, maxCh - 1)) + "…";
+      ST.text(ctx, lab, x, y - (small ? 6 : 7), { align: "center", size: fs, mono: true, bold: !leaf, color: on ? P.onAccent : P.text });
+      ST.text(ctx, ST.num(m.n.size) + "행", x, y + (small ? 9 : 10), { align: "center", size: fs, color: on ? P.onAccent : P.dim });
+      if (o && o.bar && !leaf) { const bwid = (bw - 10) * (m.n.size / maxSize); ctx.fillStyle = on ? P.onAccent : P.c2; ctx.globalAlpha = 0.35; ctx.fillRect(x - bw / 2 + 5, y + bh / 2 - 5, Math.max(1, bwid), 3); ctx.globalAlpha = 1; }
+    });
+    return { X, Y, bw, bh };
+  }
+
+  /* ---------- 선택·투영 ---------- */
+  {
+    const db = DB.sample();
+    let table = "members";
+    const DEF = { members: ["city = '부산'", "city"], books: ["price >= 30000", "title, price"], orders: ["status = 'paid'", "member_id"] };
+    const run = () => {
+      const cond = $("sp-cond").value.trim(), cols = $("sp-cols").value.trim(), bag = $("sp-bag").checked;
+      const inner = cond ? `σ[${cond}](${table})` : table, expr = cols ? `π[${cols}](${inner})` : inner;
+      $("sp-expr").innerHTML = `<span>식: <b>${esc(expr)}</b></span>`;
+      const base = DB.ra.eval(table, db), sel = DB.ra.eval(inner, db), out = DB.ra.eval(expr, db, { bag });
+      if (!out.ok || !sel.ok) {
+        $("sp-out").innerHTML = `<div class="sql-error">${esc((out.ok ? sel : out).error)}</div>`;
+        $("sp-base").innerHTML = relHtml(base.cols, base.rows, { max: 20 });
+        ST.stat("sp-o1", base.size + "<small>행</small>"); ST.stat("sp-o2", "—"); ST.stat("sp-o3", "—"); return;
+      }
+      const keep = new Set(sel.rows.map((r) => JSON.stringify(r))), pcols = new Set(out.cols);
+      $("sp-base").innerHTML = `<table class="mini"><thead><tr>${base.cols.map((c) => `<th class="${pcols.has(c) ? "on" : ""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${base.rows.map((r) => `<tr class="${keep.has(JSON.stringify(r)) ? "keep" : "gone"}">${r.map((v) => `<td>${v === null ? '<span class="null">NULL</span>' : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      $("sp-out").innerHTML = relHtml(out.cols, out.rows);
+      ST.stat("sp-o1", base.size + "<small>행</small>"); ST.stat("sp-o2", sel.size + "<small>행</small>"); ST.stat("sp-o3", out.size + `<small>행 ${bag ? "(백)" : "(집합)"}</small>`);
+    };
+    ST.seg("sp-table", (v) => { table = v; $("sp-cond").value = DEF[v][0]; $("sp-cols").value = DEF[v][1]; run(); });
+    ["sp-cond", "sp-cols"].forEach((id) => $(id).addEventListener("input", run));
+    $("sp-bag").addEventListener("change", run);
+    run();
+  }
+
+  /* ---------- 집합 연산 ---------- */
+  {
+    const db = DB.sample();
+    const PRE = [["π[city](members)", "π[city](publishers)"], ["π[member_id](members)", "π[member_id](orders)"], ["π[book_id](reviews)", "π[book_id](order_items)"], ["π[name](members)", "π[member_id](orders)"]];
+    let cur = 0;
+    const run = () => {
+      const [a, b] = PRE[cur], bag = $("so-bag").checked, o = { bag };
+      $("so-expr").innerHTML = `<span>A = <b>${esc(a)}</b></span><span>B = <b>${esc(b)}</b></span>`;
+      const A = DB.ra.eval(a, db, o), B = DB.ra.eval(b, db, o), U = DB.ra.eval(`${a} ∪ ${b}`, db, o), I = DB.ra.eval(`${a} ∩ ${b}`, db, o), D1 = DB.ra.eval(`${a} − ${b}`, db, o), D2 = DB.ra.eval(`${b} − ${a}`, db, o);
+      ST.stat("so-o1", A.ok && B.ok ? `${A.size} · ${B.size}` : "—");
+      if (!U.ok) {
+        $("so-view").innerHTML = `<div style="grid-column:1/-1"><div class="sql-error">${esc(U.error)}</div></div>`;
+        ["so-o2", "so-o3", "so-o4"].forEach((id) => ST.stat(id, "—")); return;
+      }
+      const list = (R) => (R.rows.length ? R.rows.map((r) => esc(r.join(", "))).join(" · ") : "(없음)");
+      $("so-view").innerHTML = `<div><h4>A − B (A에만)</h4><div class="cells" style="display:block">${list(D1)}</div></div><div><h4>A ∩ B (둘 다)</h4><div class="cells" style="display:block">${list(I)}</div></div><div><h4>B − A (B에만)</h4><div class="cells" style="display:block">${list(D2)}</div></div>`;
+      ST.stat("so-o2", U.size + "<small>행</small>"); ST.stat("so-o3", I.size + "<small>행</small>"); ST.stat("so-o4", `${D1.size} · ${D2.size}`);
+    };
+    ST.seg("so-pre", (v) => { cur = +v; run(); });
+    $("so-bag").addEventListener("change", run);
+    run();
+  }
+
+  /* ---------- 조인 가족 ---------- */
+  {
+    const db = joinDB(), R = DB.ra.eval("r", db), S = DB.ra.eval("s", db);
+    const EXPR = { "×": "r × s", "⋈": "r ⋈ s", "θ": "r ⋈[r.member_id < s.member_id] s", "⟕": "r ⟕ s", "⟗": "r ⟗ s", "⋉": "r ⋉ s", "▷": "r ▷ s" };
+    const run = (op) => {
+      const e = EXPR[op], out = DB.ra.eval(e, db);
+      $("jn-expr").innerHTML = `<span>식: <b>${esc(e)}</b></span>`;
+      const matched = new Set((DB.ra.eval("r ⋉ s", db).rows || []).map((r) => r[0]));
+      $("jn-r").innerHTML = relHtml(R.cols, R.rows, { rowClass: (r) => (matched.has(r[0]) ? "keep" : "") });
+      const sm = new Set((DB.ra.eval("s ⋉ r", db).rows || []).map((r) => r[0]));
+      $("jn-s").innerHTML = relHtml(S.cols, S.rows, { rowClass: (r) => (sm.has(r[0]) ? "keep" : "") });
+      $("jn-out").innerHTML = out.ok ? relHtml(out.cols, out.rows, { max: 40, rowClass: (r) => (r.some((v) => v === null) ? "pad" : "") }) : `<div class="sql-error">${esc(out.error)}</div>`;
+      ST.stat("jn-o1", `${R.size} · ${S.size}`); ST.stat("jn-o2", out.ok ? out.size + "<small>행</small>" : "—"); ST.stat("jn-o3", out.ok ? out.cols.length + "<small>열</small>" : "—");
+    };
+    ST.seg("jn-op", run);
+    run("⋈");
+  }
+
+  /* ---------- 나눗셈 단계 ---------- */
+  {
+    const NAMES = ["R(회원, 책)", "S(책)", "T1 후보 회원", "T2 = T1 × S", "T3 = T2 − R", "T4 빠진 책이 있는 회원", "결과 T1 − T4"];
+    let D = divSteps(5), sp = null;
+    const show = (k) => {
+      const st = D.steps[k];
+      [...$("dv-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === k));
+      $("dv-now").innerHTML = `<span>${NAMES[k]}: <b>${st.ok ? st.size + "행" : "오류"}</b></span>`;
+      $("dv-view").innerHTML = st.ok ? relHtml(st.cols, st.rows, { max: 60 }) : `<div class="sql-error">${esc(st.error)}</div>`;
+      $("dv-vars").innerHTML = D.steps.slice(0, k + 1).map((s, i) => `<span>${["|R|", "|S|", "|T1|", "|T2|", "|T3|", "|T4|", "|결과|"][i]} = <b>${s.ok ? s.size : "—"}</b></span>`).join("");
+      ST.stat("dv-o1", D.steps[1].ok ? (D.steps[1].rows.map((r) => r[0]).join(", ") || "없음") : "—");
+      ST.stat("dv-o2", k === 6 && st.ok ? (st.rows.map((r) => r[0]).join(", ") || "없음") : "…");
+      ST.stat("dv-o3", k === 6 ? (D.same ? `<span style="color:var(--ok)">같다 ✓</span>` : `<span style="color:var(--bad)">다르다</span>`) : "…");
+    };
+    sp = ST.stepper("dv-step", { total: () => D.steps.length - 1, onStep: show, speed: 1.2 });
+    ST.seg("dv-cat", (v) => { D = divSteps(+v); sp.reset(); });
+  }
+
+  /* ---------- 선택 위치 비교 ---------- */
+  {
+    const PL = pushPlans(), DBS = { mini: DB.sample(), big: null };
+    let qi = 0, pi = 0, dbk = "mini", cache = {};
+    const evalAll = () => {
+      const key = qi + ":" + dbk;
+      if (!cache[key]) {
+        if (!DBS[dbk]) DBS[dbk] = DB.sample("big");
+        cache[key] = PL[qi].plans.map((p) => DB.ra.eval(p, DBS[dbk], { trace: true }));
+      }
+      return cache[key];
+    };
+    let L = null, view = null;
+    const draw = () => {
+      const all = evalAll(), cur = all[pi];
+      $("ps-expr").innerHTML = `<span>${esc(PL[qi].plans[pi])}</span>`;
+      if (!cur.ok) { L = null; view && view.redraw(); return; }
+      L = layoutTree(cur.trace);
+      const sums = all.map((r) => (r.ok ? interSum(r.trace) : 0)), mx = Math.max(...L.nodes.filter((m) => m.n.children && m.n.children.length).map((m) => m.n.size));
+      ST.stat("ps-o1", ST.num(sums[pi]) + "<small>행</small>");
+      ST.stat("ps-o2", ST.num(mx) + "<small>행</small>");
+      const sizes = all.map((r) => r.size), same = sizes.every((x) => x === sizes[0]) && all.every((r) => DB.sameResult({ ok: true, columns: r.cols, rows: r.rows, rowCount: r.size }, { ok: true, columns: all[0].cols, rows: all[0].rows, rowCount: all[0].size }).ok);
+      ST.stat("ps-o3", `${ST.num(cur.size)}<small>행 · ${same ? "모두 같다 ✓" : "다르다"}</small>`);
+      $("ps-table").innerHTML = `<thead><tr><th>계획</th><th>중간 결과 합</th><th>가장 큰 중간 결과</th><th>결과</th></tr></thead><tbody>${all.map((r, i) => `<tr class="${i === pi ? "keep" : ""}"><td>${["다 잇고 거르기", "먼저 거르기", "먼저 거르기 + 다른 순서"][i]}</td><td class="num">${ST.num(sums[i])}</td><td class="num">${ST.num(Math.max(...layoutTree(r.trace).nodes.filter((m) => m.n.children && m.n.children.length).map((m) => m.n.size)))}</td><td class="num">${ST.num(r.size)}</td></tr>`).join("")}</tbody>`;
+      view && view.redraw();
+    };
+    view = ST.canvas("#cv-push", (ctx, w, h) => { if (L) drawTree(ctx, w, h, L, -1, { bar: true }); }, { height: 330 });
+    ST.seg("ps-q", (v) => { qi = +v; draw(); });
+    ST.seg("ps-plan", (v) => { pi = +v; draw(); });
+    ST.seg("ps-db", (v) => { dbk = v; draw(); });
+    draw();
+  }
+
+  /* ---------- 식 편집기 ---------- */
+  {
+    const db = DB.sample();
+    const PRE = ["π[name](σ[city = '서울'](members))", "π[member_id](members) − π[member_id](orders)", "π[m.name, p.name](σ[m.city = p.city](ρ[m](members) × ρ[p](publishers)))", "π[member_id, book_id](orders ⋈ order_items) ÷ π[book_id](σ[category_id = 5](books))", "π[title](books ▷ reviews)", "π[name, order_id](members ⟕ orders)"];
+    let res = null, L = null, sel = 0, geo = null, view = null;
+    const showNode = () => {
+      if (!L) return;
+      const m = L.nodes[sel], n = m.n;
+      $("ra-node").innerHTML = `<span>노드: <b>${esc(n.label)}</b></span><span>${n.size}행 · ${n.cols.length}열</span>`;
+      $("ra-out").innerHTML = relHtml(n.cols, n.rows, { max: 30 });
+    };
+    const run = () => {
+      const text = $("ra-text").value, bag = $("ra-bag").checked;
+      res = DB.ra.eval(text, db, { trace: true, bag });
+      if (!res.ok) {
+        L = null; $("ra-node").innerHTML = ""; $("ra-out").innerHTML = `<div class="sql-error">${esc(res.error)}</div>`; $("ra-sqltext").textContent = "";
+        ["ra-o1", "ra-o2", "ra-o3"].forEach((id) => ST.stat(id, "—")); view && view.redraw(); return;
+      }
+      L = layoutTree(res.trace); sel = 0;
+      showNode();
+      const sql = DB.ra.toSQL(text, db);
+      const sr = sql ? DB.sql(sql, db) : null;
+      $("ra-sqltext").textContent = !sql ? "" : "SQL로 옮기면: " + sql + (!sr.ok ? "  (주의: 이 변환은 그대로 실행되지 않는다. " + sr.error + ")" : bag ? "  (백 의미에서는 DISTINCT를 빼야 한다)" : "");
+      ST.stat("ra-o1", res.size + "<small>행</small>");
+      ST.stat("ra-o2", L.nodes.filter((m) => m.n.children && m.n.children.length).length + "<small>개</small>");
+      ST.stat("ra-o3", ST.num(interSum(res.trace)) + "<small>행</small>");
+      view && view.redraw();
+    };
+    view = ST.canvas("#cv-ra", (ctx, w, h) => {
+      if (!L) { ST.text(ctx, "식을 계산하면 연산 트리가 여기에 그려진다", w / 2, h / 2, { align: "center", size: 13, color: ST.palette().dim }); geo = null; return; }
+      geo = drawTree(ctx, w, h, L, sel);
+    }, { height: 300 });
+    $("cv-ra").addEventListener("pointerdown", (e) => {
+      if (!L || !geo) return;
+      const rc = e.currentTarget.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
+      const hit = L.nodes.findIndex((m) => Math.abs(x - geo.X(m.x)) <= geo.bw / 2 && Math.abs(y - geo.Y(m.d)) <= geo.bh / 2);
+      if (hit >= 0) { sel = hit; showNode(); view.redraw(); }
+    });
+    $("ra-tok").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) insertAt($("ra-text"), b.dataset.t); });
+    ST.seg("ra-pre", (v) => { $("ra-text").value = PRE[+v]; run(); });
+    $("ra-run").onclick = run;
+    $("ra-clear").onclick = () => { $("ra-text").value = ""; run(); };
+    $("ra-bag").addEventListener("change", run);
+    run();
+  }
+
+  /* ---------- 직접 해보기: 목표 결과를 만드는 식 ---------- */
+  {
+    const db = DB.sample(), PB = raProblems();
+    let k = 0, right = 0, tries = 0, hints = 0, solved = false;
+    const show = () => {
+      const p = PB[k], want = DB.ra.eval(p.a, db);
+      $("rq-target").innerHTML = `<b>문제 ${k + 1}.</b> ${esc(p.q)}`;
+      $("rq-want").innerHTML = relHtml(want.cols, want.rows, { max: 20 });
+      $("rq-mine").innerHTML = ""; $("rq-text").value = ""; hints = 0; solved = false;
+      $("rq-msg").className = "practice-msg"; $("rq-msg").textContent = "식을 쓰고 채점을 누르자.";
+      ST.stat("rq-o1", `${right} / ${tries}`); ST.stat("rq-o2", `${k + 1} / ${PB.length}`);
+    };
+    $("rq-check").onclick = () => {
+      const j = judgeRA($("rq-text").value, PB[k].a, db);
+      tries++; if (j.ok && !solved) { right++; solved = true; }
+      $("rq-msg").className = "practice-msg " + (j.ok ? "ok" : "bad"); $("rq-msg").textContent = j.why;
+      $("rq-mine").innerHTML = j.mine && j.mine.ok ? relHtml(j.mine.cols, j.mine.rows, { max: 20 }) : "";
+      ST.stat("rq-o1", `${right} / ${tries}`);
+    };
+    $("rq-hint").onclick = () => {
+      hints++;
+      $("rq-msg").className = "practice-msg";
+      $("rq-msg").textContent = hints === 1 ? "힌트: " + PB[k].hint : "정답 식의 하나: " + PB[k].a;
+    };
+    $("rq-new").onclick = () => { k = (k + 1) % PB.length; show(); };
+    $("rq-tok").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) insertAt($("rq-text"), b.dataset.t); });
+    show();
+  }
+})();
+</script>
+</body>
+</html>

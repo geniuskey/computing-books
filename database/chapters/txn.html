@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>트랜잭션과 격리 수준 · DatabaseBook</title>
+<meta name="description" content="계좌 이체를 중간에 끊어 보며 트랜잭션과 ACID를 익히고, 두 트랜잭션의 순서를 직접 바꿔 갱신 손실·더티 읽기·반복 불가능 읽기·팬텀을 만든 뒤 격리 수준과 애플리케이션 대처법으로 막는다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .t1 { color: var(--c1); font-weight: 700; }
+  .t2 { color: var(--c2); font-weight: 700; }
+  .tl { border-collapse: collapse; font-family: var(--mono); font-size: 13px; width: 100%; }
+  .tl th, .tl td { border-bottom: 1px solid var(--border); padding: 4px 8px; text-align: center; white-space: nowrap; }
+  .tl th { color: var(--text-dim); font-weight: 600; }
+  .tl td.n { color: var(--text-faint); width: 2.5em; }
+  .tl td.wait { color: var(--warn); }
+  .tl td.ab { color: var(--bad); }
+  .tl td.dirty { background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .tl td.mv { width: 5.6em; }
+  .tl .mv button { font: inherit; font-size: 12px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .tl .mv button:disabled { opacity: .35; cursor: default; }
+  .ttwo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 720px) { .ttwo { grid-template-columns: 1fr; } }
+  .mx td { text-align: center; font-family: var(--mono); cursor: pointer; }
+  .mx td.yes { background: color-mix(in srgb, var(--bad) 13%, transparent); }
+  .mx td.no { background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .mx td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .ans-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .steps-list div { padding: 2px 0; }
+  .steps-list .okc { color: var(--ok); }
+  .steps-list .bad { color: var(--bad); }
+  .steps-list .cut { color: var(--warn); font-weight: 700; }
+  #cv-tp, #cv-fix { touch-action: manipulation; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="txn">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 15</div>
+    <h1>트랜잭션과 격리 수준</h1>
+    <p class="lead">김하늘이 박서연에게 30,000원을 보낸다. 데이터베이스가 하는 일은 UPDATE 두 번이다. 한 계좌에서 빼고, 다른 계좌에 더한다. 첫 UPDATE가 끝난 순간 서버 전원이 나가면 30,000원은 어디에도 없다. 같은 순간 다른 손님이 같은 계좌를 읽거나 고치고 있었다면 더 이상한 일도 생긴다. 이 장은 여러 문장을 “전부 아니면 전무”로 묶는 트랜잭션에서 출발해, 동시에 도는 트랜잭션이 서로를 방해하는 네 가지 모습을 직접 만들어 보고, SQL이 그것을 어디까지 막아 주는지 격리 수준으로 정리한다.</p>
+    <ul class="objectives">
+      <li>BEGIN·COMMIT·ROLLBACK으로 여러 문장을 묶고, 장애나 제약 위반이 났을 때 무엇이 남는지 예측한다.</li>
+      <li>ACID의 네 성질을 정확히 말하고, 각각을 DBMS의 어느 부품이 보장하는지 설명한다.</li>
+      <li>두 트랜잭션의 연산 순서를 보고 갱신 손실, 더티 읽기, 반복 불가능 읽기, 팬텀을 가려낸다.</li>
+      <li>SQL 표준의 네 격리 수준이 무엇을 막고 무엇을 허용하는지, 잠금으로는 어떻게 구현되는지 설명한다.</li>
+      <li>SELECT … FOR UPDATE, 원자적 UPDATE, 낙관적 버전 열 가운데 상황에 맞는 대처를 고른다.</li>
+    </ul>
+  </header>
+
+  <section id="transfer">
+    <h2>이체 한 번이 문장 두 개일 때</h2>
+    <p>이 장의 예제는 은행 계좌 표 하나로 충분하다. <code>DB.sample("bank")</code>의 accounts에는 계좌 네 개가 있고, 잔액은 김하늘 100,000원, 이도윤 50,000원, 박서연 0원, 최민준 250,000원이다. 합계는 400,000원이다. 잔액에는 <code>CHECK (balance &gt;= 0)</code> 제약이 걸려 있다.</p>
+<pre class="codebox"><span class="k">UPDATE</span> accounts <span class="k">SET</span> balance = balance - <span class="n">30000</span> <span class="k">WHERE</span> account_id = <span class="n">1</span>;   <span class="c">-- 김하늘에게서 뺀다</span>
+<span class="c">-- ← 여기서 서버가 꺼지면?</span>
+<span class="k">UPDATE</span> accounts <span class="k">SET</span> balance = balance + <span class="n">30000</span> <span class="k">WHERE</span> account_id = <span class="n">3</span>;   <span class="c">-- 박서연에게 더한다</span></pre>
+    <p>두 문장이 따로따로 확정된다면 첫 문장 뒤의 장애는 김하늘 70,000원, 박서연 0원을 남긴다. 합계는 400,000원에서 370,000원으로 줄어든다. 프로그램 어디에도 버그는 없었다. 문제는 “이체”라는 한 가지 일을 데이터베이스가 두 개의 독립된 일로 보았다는 데 있다.</p>
+    <p><span class="term">트랜잭션</span><span class="en">(transaction)</span>은 데이터베이스가 하나의 단위로 다루는 연산의 묶음이다. 묶음 안의 변경은 <b>모두 반영되거나 하나도 반영되지 않는다.</b> SQL에서는 <code>BEGIN</code>으로 열고, <code>COMMIT</code>으로 확정하거나 <code>ROLLBACK</code>으로 처음 상태로 되돌린다.</p>
+<pre class="codebox"><span class="k">BEGIN</span>;
+<span class="k">UPDATE</span> accounts <span class="k">SET</span> balance = balance - <span class="n">30000</span> <span class="k">WHERE</span> account_id = <span class="n">1</span>;
+<span class="k">UPDATE</span> accounts <span class="k">SET</span> balance = balance + <span class="n">30000</span> <span class="k">WHERE</span> account_id = <span class="n">3</span>;
+<span class="k">COMMIT</span>;        <span class="c">-- 이 줄이 성공해야 비로소 두 변경이 함께 확정된다</span></pre>
+    <p>이제 첫 UPDATE 뒤에 장애가 나도 커밋하지 않은 트랜잭션이므로, DBMS가 다시 켜질 때 그 변경을 취소한다(취소에 필요한 기록을 남기는 방법은 <a href="recovery.html">18장</a>에서 본다). 합계는 400,000원 그대로다. BEGIN 없이 문장을 하나씩 보내면 대부분의 DBMS는 문장마다 트랜잭션을 하나씩 열고 바로 커밋한다. 이것을 <span class="term">자동 커밋</span><span class="en">(autocommit)</span>이라고 한다.</p>
+    <p>장애만 문제가 아니다. 김하늘이 잔액보다 많은 120,000원을 보내려 하고, 프로그램이 받는 쪽을 먼저 더한다고 하자. 첫 문장은 성공하고 둘째 문장이 김하늘의 잔액을 −20,000원으로 만들려다 CHECK 제약에 걸린다. 제약 위반이 난 문장은 그 문장 전체가 없던 일이 된다(<span class="term">문장 원자성</span><span class="en">(statement atomicity)</span>). 그런데 앞 문장은? 자동 커밋이었다면 이미 확정되어 박서연에게만 120,000원이 생기고 합계는 520,000원이 된다. 트랜잭션 안이었다면 PostgreSQL은 그 트랜잭션을 실패 상태로 만들어 ROLLBACK 전까지 다른 문장을 받지 않고, COMMIT을 보내도 ROLLBACK으로 처리한다. MySQL(InnoDB)은 대부분의 오류에서 그 문장만 되돌리고 트랜잭션은 열어 두므로, 이어서 ROLLBACK을 보낼지는 애플리케이션이 정해야 한다.</p>
+    <p>트랜잭션이 거치는 상태는 다섯 가지로 정리된다. 문장을 실행하는 동안은 <b>활동</b>, 마지막 문장을 마치고 커밋을 기다리는 동안은 <b>부분 커밋</b>, 커밋 기록이 안전하게 남으면 <b>커밋</b>이다. 도중에 오류·장애·ROLLBACK을 만나면 <b>실패</b>로 가고, 변경을 모두 되돌리면 <b>철회</b>(abort)로 끝난다. 부분 커밋은 아직 커밋이 아니다. 마지막 문장까지 실행했어도 커밋 기록이 디스크에 닿기 전에 장애가 나면 실패로 간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 220" style="min-width:520px" role="img" aria-label="트랜잭션 상태 다섯 가지와 그 사이의 전이: 활동, 부분 커밋, 커밋, 실패, 철회">
+<defs><marker id="ar15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--text-dim)"/></marker></defs>
+<rect x="20" y="85" width="170" height="50" rx="10" class="f-acc-soft s-acc"/><text x="105" y="115" text-anchor="middle" class="t" style="font-weight:700">활동 (active)</text>
+<rect x="270" y="25" width="190" height="50" rx="10" class="f-surface s-line"/><text x="365" y="55" text-anchor="middle" class="t" style="font-weight:700">부분 커밋</text>
+<rect x="560" y="25" width="170" height="50" rx="10" class="f-ok-soft s-line"/><text x="645" y="55" text-anchor="middle" class="t" style="font-weight:700">커밋 (committed)</text>
+<rect x="270" y="145" width="190" height="50" rx="10" class="f-warn-soft s-line"/><text x="365" y="175" text-anchor="middle" class="t" style="font-weight:700">실패 (failed)</text>
+<rect x="560" y="145" width="170" height="50" rx="10" class="f-bad-soft s-line"/><text x="645" y="175" text-anchor="middle" class="t" style="font-weight:700">철회 (aborted)</text>
+<line x1="190" y1="100" x2="268" y2="58" class="s-line" stroke-width="1.6" marker-end="url(#ar15a)"/><text x="214" y="66" text-anchor="middle" class="t-dim" style="font-size:12px">마지막 문장</text>
+<line x1="460" y1="50" x2="558" y2="50" class="s-line" stroke-width="1.6" marker-end="url(#ar15a)"/><text x="510" y="40" text-anchor="middle" class="t-dim" style="font-size:12px">커밋 기록 저장</text>
+<line x1="190" y1="120" x2="268" y2="165" class="s-line" stroke-width="1.6" marker-end="url(#ar15a)"/><text x="210" y="160" text-anchor="middle" class="t-dim" style="font-size:12px">오류·ROLLBACK</text>
+<line x1="365" y1="75" x2="365" y2="143" class="s-line" stroke-width="1.6" marker-end="url(#ar15a)"/><text x="372" y="113" class="t-dim" style="font-size:12px">기록 전 장애</text>
+<line x1="460" y1="170" x2="558" y2="170" class="s-line" stroke-width="1.6" marker-end="url(#ar15a)"/><text x="510" y="160" text-anchor="middle" class="t-dim" style="font-size:12px">변경 취소</text>
+      </svg></div>
+      <figcaption><b>그림 15-1.</b> 트랜잭션의 상태. 커밋과 철회가 끝 상태이고, 둘 중 어디로 가든 중간은 남지 않는다. 부분 커밋에서 커밋으로 넘어가는 조건은 “커밋 기록이 저장 장치에 남았다”이다.</figcaption>
+    </figure>
+    <p>애플리케이션 코드에서도 같은 구조를 쓴다. 파이썬의 sqlite3 모듈은 연결 객체를 <code>with</code> 블록으로 쓰면 블록이 정상으로 끝날 때 커밋하고, 예외가 나면 롤백한다.</p>
+<pre class="codebox"><span class="k">import</span> sqlite3
+
+con = sqlite3.connect(<span class="s">"bank.db"</span>)
+<span class="k">try</span>:
+    <span class="k">with</span> con:                            <span class="c"># 정상 종료면 COMMIT, 예외면 ROLLBACK</span>
+        con.execute(<span class="s">"UPDATE accounts SET balance = balance - ? WHERE account_id = ?"</span>, (<span class="n">30000</span>, <span class="n">1</span>))
+        con.execute(<span class="s">"UPDATE accounts SET balance = balance + ? WHERE account_id = ?"</span>, (<span class="n">30000</span>, <span class="n">3</span>))
+<span class="k">except</span> sqlite3.IntegrityError <span class="k">as</span> e:      <span class="c"># CHECK 위반 등</span>
+    print(<span class="s">"이체 실패:"</span>, e)</pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">BEGIN 없이 두 UPDATE로 30,000원을 보내다가 첫 문장 뒤에 서버가 꺼졌다. 다시 켠 뒤 네 계좌 잔액의 합계는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘트랜잭션 없이’를 고르고 장애 시점을 1번째 문장 뒤로 두자.</p><div class="opts">
+      <button class="opt">400,000원. DBMS가 알아서 둘째 문장까지 마친다</button><button class="opt" data-correct>370,000원. 첫 문장은 이미 커밋되었다</button><button class="opt">430,000원. 받는 쪽만 반영된다</button>
+    </div><div class="quiz-exp">자동 커밋에서는 문장 하나가 트랜잭션 하나다. 첫 UPDATE는 끝나는 순간 커밋되어 장애 뒤에도 남고, 둘째 UPDATE는 실행된 적이 없다. 김하늘의 30,000원만 빠져 합계가 370,000원이 된다. BEGIN으로 묶었다면 재시작 때 첫 UPDATE도 취소되어 400,000원이 남는다.</div></div>
+
+    <div class="sim" id="sim-atom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이체를 중간에 끊어 보기: 원자성</h3></div>
+      <div class="sim-panel">
+        <div class="btn-row" style="margin-bottom:8px"><button class="btn" id="at-p1">트랜잭션으로 이체</button><button class="btn" id="at-p2">트랜잭션 없이</button><button class="btn" id="at-p3">잔액 부족 · 트랜잭션</button><button class="btn" id="at-p4">잔액 부족 · 트랜잭션 없이</button></div>
+        <textarea class="sql-input" id="at-sql" spellcheck="false" rows="5">BEGIN;
+UPDATE accounts SET balance = balance - 30000 WHERE account_id = 1;
+UPDATE accounts SET balance = balance + 30000 WHERE account_id = 3;
+COMMIT;</textarea>
+      </div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>장애 시점 <output id="at-k-out"></output></span><input type="range" id="at-k" min="0" max="4" value="2"></label>
+        <div class="btn-row"><button class="btn primary" id="at-run">실행하고 재시작</button></div>
+      </div>
+      <div class="sim-panel"><div class="ttwo"><div><b>실행한 문장</b><div class="steps-list mono" id="at-steps"></div></div><div><b>재시작 뒤 잔액</b><div id="at-bal"></div></div></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">잔액 합계 (전 → 후)</span><span class="v" id="at-o1">—</span></div>
+        <div class="stat"><span class="k">재시작 때 한 일</span><span class="v" id="at-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘트랜잭션으로 이체’에서 장애 시점을 1, 2, 3번째 문장 뒤로 옮겨 보자. COMMIT 전이면 어디서 끊겨도 합계가 그대로다. ② ‘트랜잭션 없이’를 1번째 문장 뒤에서 끊으면 30,000원이 사라진다. ③ 잔액 부족 두 예제에서 둘째 문장이 CHECK에 걸린 뒤 무엇이 남는지 비교하자. SQL은 고쳐 써도 된다(틀리면 오류 위치를 알려 준다). <b>모형:</b> 계좌 표는 매번 처음 상태(<code>DB.sample("bank")</code>)에서 시작한다. ‘장애’는 그 시점까지만 실행하고, ‘재시작’은 열려 있던 트랜잭션을 ROLLBACK하는 것으로 흉내 낸다. 실제 DBMS가 로그로 이 일을 하는 방법은 18장에서 다룬다.</div>
+    </div>
+  </section>
+
+  <section id="acid">
+    <h2>ACID: 네 가지 약속과 그것을 지키는 부품</h2>
+    <p>트랜잭션이 지키는 성질은 흔히 네 글자로 줄여 부른다. ACID라는 말은 하더와 로이터가 1983년 논문에서 붙였다. 네 성질은 서로 다른 위협을 막고, DBMS 안에서도 서로 다른 부품이 맡는다. 이 구분을 해 두면 “트랜잭션을 썼는데 왜 이런 일이 생기지?”라는 질문에 어느 부품을 의심할지 알 수 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>성질</th><th>뜻</th><th>막는 위협</th><th>맡는 쪽</th></tr></thead>
+      <tbody>
+        <tr><td><b>원자성</b>(atomicity)</td><td>트랜잭션의 변경은 모두 반영되거나 하나도 반영되지 않는다</td><td>도중의 오류·장애·ROLLBACK</td><td>회복 관리자: 취소 로그로 되돌린다(<a href="recovery.html">18장</a>)</td></tr>
+        <tr><td><b>일관성</b>(consistency)</td><td>일관된 상태에서 시작한 트랜잭션은 일관된 상태로 끝난다</td><td>규칙을 어기는 변경</td><td>애플리케이션과 무결성 제약: DBMS는 선언된 제약(키·외래 키·CHECK)만 검사한다</td></tr>
+        <tr><td><b>격리성</b>(isolation)</td><td>동시에 실행되는 트랜잭션이 서로의 중간 상태를 보지 않는다(어디까지 지킬지는 격리 수준이 정한다)</td><td>끼워 넣어 실행할 때의 간섭</td><td>동시성 제어: 잠금(<a href="locking.html">16장</a>), MVCC(<a href="mvcc.html">17장</a>)</td></tr>
+        <tr><td><b>지속성</b>(durability)</td><td>커밋이 성공하면 그 뒤의 장애에도 변경이 사라지지 않는다</td><td>전원 꺼짐·운영체제 장애</td><td>로그를 커밋 전에 저장 장치로 내려 쓰기(<a href="recovery.html">18장</a>)</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 250" style="min-width:520px" role="img" aria-label="ACID의 네 성질과 그것을 보장하는 DBMS 부품을 잇는 그림">
+<defs><marker id="ar15b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--text-dim)"/></marker></defs>
+<rect x="20" y="15" width="52" height="44" rx="8" class="f-acc"/><text x="46" y="44" text-anchor="middle" style="fill:var(--on-accent);font-size:20px;font-weight:800">A</text><text x="88" y="42" class="t">전부 아니면 전무</text>
+<rect x="20" y="73" width="52" height="44" rx="8" class="f-acc"/><text x="46" y="102" text-anchor="middle" style="fill:var(--on-accent);font-size:20px;font-weight:800">C</text><text x="88" y="100" class="t">규칙을 지킨 채 끝난다</text>
+<rect x="20" y="131" width="52" height="44" rx="8" class="f-acc"/><text x="46" y="160" text-anchor="middle" style="fill:var(--on-accent);font-size:20px;font-weight:800">I</text><text x="88" y="158" class="t">혼자 도는 것처럼</text>
+<rect x="20" y="189" width="52" height="44" rx="8" class="f-acc"/><text x="46" y="218" text-anchor="middle" style="fill:var(--on-accent);font-size:20px;font-weight:800">D</text><text x="88" y="216" class="t">커밋은 사라지지 않는다</text>
+<rect x="450" y="15" width="290" height="44" rx="8" class="f-surface s-line"/><text x="595" y="42" text-anchor="middle" class="t">회복 관리자 · 취소(undo) 로그</text>
+<rect x="450" y="73" width="290" height="44" rx="8" class="f-surface s-line"/><text x="595" y="100" text-anchor="middle" class="t">애플리케이션 + 제약 검사</text>
+<rect x="450" y="131" width="290" height="44" rx="8" class="f-surface s-line"/><text x="595" y="158" text-anchor="middle" class="t">동시성 제어 · 잠금, MVCC</text>
+<rect x="450" y="189" width="290" height="44" rx="8" class="f-surface s-line"/><text x="595" y="216" text-anchor="middle" class="t">로그 기록(WAL) · 커밋 때 fsync</text>
+<line x1="290" y1="37" x2="446" y2="37" class="s-line" stroke-width="1.6" marker-end="url(#ar15b)"/><line x1="290" y1="95" x2="446" y2="95" class="s-line" stroke-width="1.6" marker-end="url(#ar15b)"/><line x1="290" y1="153" x2="446" y2="153" class="s-line" stroke-width="1.6" marker-end="url(#ar15b)"/><line x1="290" y1="211" x2="446" y2="211" class="s-line" stroke-width="1.6" marker-end="url(#ar15b)"/>
+<line x1="290" y1="47" x2="446" y2="201" class="s-line" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#ar15b)"/><text x="335" y="128" class="t-dim" style="font-size:11.5px">같은 로그</text>
+      </svg></div>
+      <figcaption><b>그림 15-2.</b> ACID와 그것을 맡는 부품. 원자성과 지속성은 같은 로그로 함께 지키고(점선), 격리성은 동시성 제어가 따로 맡는다. 일관성의 대부분은 애플리케이션의 몫이며, DBMS는 선언된 제약만 검사한다.</figcaption>
+    </figure>
+    <p>네 글자 가운데 C는 성격이 다르다. 원자성·격리성·지속성은 DBMS가 혼자 지키는 성질이지만, “이체 뒤에도 잔액 합계가 같다” 같은 규칙은 이체 코드를 옳게 짜야 지켜진다. DBMS가 돕는 범위는 CHECK·외래 키처럼 <b>선언한</b> 제약을 검사해 어기는 트랜잭션을 실패시키는 데까지다. 그리고 이 C는 분산 시스템의 CAP 정리에서 말하는 C(모든 읽기가 가장 최근 쓰기를 보는 것)와 이름만 같은 다른 개념이다(<a href="sharding.html">20장</a>).</p>
+    <p>지속성의 “커밋이 성공하면”도 정확히 읽어야 한다. 커밋 순간 바뀐 데이터 페이지가 디스크에 쓰이는 것이 아니다. 커밋 때 저장 장치로 가는 것은 변경을 적은 <b>로그</b>이고, 데이터 페이지는 나중에 버퍼 풀에서 내려간다. 장애가 나면 로그로 커밋된 변경을 다시 만들고 커밋되지 않은 변경을 취소한다. 그래서 원자성과 지속성은 한 부품(로그와 회복 관리자)이 함께 지킨다.</p>
+    <div class="callout warn"><strong>흔한 오해: “트랜잭션 안에 넣으면 동시성 문제가 사라진다”</strong><p>트랜잭션은 원자성과 지속성은 확실히 주지만, 격리성은 <b>격리 수준</b>이 정하는 만큼만 준다. PostgreSQL의 기본 수준에서 BEGIN … COMMIT으로 감싼 “재고를 읽고 1 줄여 쓰기”도 두 손님이 동시에 하면 한 번의 판매가 사라질 수 있다. 4절과 5절에서 직접 만들어 본다.</p></div>
+  </section>
+
+  <section id="concurrency">
+    <h2>왜 동시에 실행하는가</h2>
+    <p>트랜잭션을 한 번에 하나씩만 실행하면 격리성 문제는 처음부터 없다. 그런데도 모든 DBMS가 여러 트랜잭션을 동시에 돌리는 이유는 트랜잭션의 시간 대부분이 CPU가 아니라 <b>기다림</b>이기 때문이다. 페이지가 버퍼 풀에 없으면 저장 장치를 읽어야 하고, 커밋하려면 로그를 저장 장치에 써야 하고, 애플리케이션이 다음 문장을 보낼 때까지 네트워크 왕복을 기다린다.</p>
+    <p>간단한 모형으로 세어 보자. 트랜잭션 하나가 CPU 작업 0.1 ms를 세 번 하고, 그 사이에 저장 장치 접근을 두 번 기다린다고 가정한다. 이 책의 가정대로 SSD 임의 읽기가 0.1 ms라면 트랜잭션 하나가 0.5 ms이고, 하나씩 실행하면 초당 2,000건이다. 여럿을 끼워 넣으면 한 트랜잭션이 기다리는 동안 다른 트랜잭션이 CPU를 쓴다. CPU 시간 0.3 ms가 한계가 되어 초당 3,333건까지 오른다. HDD(임의 읽기 10 ms)라면 차이가 훨씬 크다. 하나씩이면 트랜잭션 하나가 20.3 ms라 초당 49건이고 CPU는 1%만 일한다. 8개를 동시에 돌리면 초당 381건이 된다.</p>
+    <p>처리량만의 문제도 아니다. 몇 초 걸리는 매출 집계가 먼저 시작했다고 해서 0.5 ms짜리 주문들이 그 뒤에 줄을 서면 사용자가 기다리는 시간이 터무니없이 길어진다. 동시 실행은 짧은 트랜잭션이 긴 트랜잭션 뒤에 갇히지 않게 해 준다.</p>
+    <div class="sim" id="sim-tput">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>하나씩 vs 끼워 넣기: 기다리는 동안 CPU를 쓰게 하기</h3></div>
+      <div class="sim-view"><canvas id="cv-tp"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>CPU 사용</span><span><i style="background:var(--c2)"></i>저장 장치 기다림</span><span><i style="background:var(--surface);border:1px solid var(--border)"></i>CPU 차례 또는 입장 기다림</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>동시에 실행할 수 <output id="tp-k-out"></output></span><input type="range" id="tp-k" min="1" max="8" value="1"></label>
+        <label class="ctrl"><span>CPU 작업 한 번 <output id="tp-c-out"></output></span><input type="range" id="tp-c" min="1" max="20" value="2"></label>
+        <div class="ctrl"><span>저장 장치(가정)</span><div class="seg" id="tp-io"><button data-value="0.1" class="on">SSD 0.1 ms</button><button data-value="10">HDD 10 ms</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">8건을 모두 마친 시각</span><span class="v" id="tp-o1">—</span></div>
+        <div class="stat"><span class="k">처리량</span><span class="v" id="tp-o2">—</span></div>
+        <div class="stat"><span class="k">평균 응답 시간</span><span class="v" id="tp-o3">—</span></div>
+        <div class="stat"><span class="k">CPU 사용률</span><span class="v" id="tp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> SSD에서 동시 실행 수를 1에서 2로 올리면 처리량이 늘지만 3 이상에서는 더 늘지 않는다. CPU가 꽉 찼기 때문이다(평균 응답 시간은 오히려 는다). HDD로 바꾸면 8까지 거의 비례해 는다. <b>모형:</b> 트랜잭션 8개가 모두 0초에 도착하고, 각각 CPU 작업 3번과 저장 장치 기다림 2번을 번갈아 한다. CPU는 하나(먼저 온 순서), 저장 장치는 요청을 몇 개든 동시에 처리한다고 가정했다. 잠금 대기는 없다. 그것이 이 장의 나머지 절이 다룰 대가다.</div>
+    </div>
+  </section>
+
+  <section id="anomalies">
+    <h2>끼워 넣으면 생기는 네 가지 이상 현상</h2>
+    <p>동시 실행의 대가를 보려면 트랜잭션을 연산 단위로 적는 것이 편하다. R1(A)는 T1이 항목 A를 읽는 것, W2(A)는 T2가 A를 쓰는 것, C1과 A1은 T1의 커밋과 철회다. 여러 트랜잭션의 연산을 실행된 순서대로 늘어놓은 것을 <span class="term">스케줄</span><span class="en">(schedule)</span>이라고 한다(정확한 정의와 판정법은 <a href="locking.html">16장</a>). 아래 예에서 A는 책다락의 어떤 책 재고이고 처음 값은 10권이다. W1(A ← a − 1)은 “T1이 앞서 읽은 값 a에서 1을 뺀 값을 쓴다”는 뜻이고, W1(A ← A + 5)는 쓰는 순간의 값에 5를 더한다는 뜻이다. Q1(P)는 조건 P(예: 재고가 5권 미만인 책)에 맞는 행을 세는 질의, I2(P)는 그 조건에 맞는 행을 새로 넣는 것이다.</p>
+    <p><b>1. 갱신 손실</b><span class="en">(lost update)</span>. 두 손님이 같은 책을 산다. T1과 T2가 모두 재고 10을 읽고, T1은 9를, T2는 8을 쓴다. 한 권과 두 권이 팔렸으니 7이어야 하는데 최종 값은 8이다. T1의 갱신이 T2의 쓰기에 덮여 사라졌다. 패턴은 R1(A) … W2(A) … W1(A)(또는 역할을 바꾼 것)이다. 읽은 뒤 쓰기 전에 다른 트랜잭션이 끼어들어 쓴 값이 무시된다.</p>
+    <p><b>2. 더티 읽기</b><span class="en">(dirty read)</span>. 관리자 T1이 입고 5권을 등록하다가 취소한다. 그 사이 T2가 재고를 읽어 15를 보았다. T1이 철회되면 15라는 값은 한 번도 커밋된 적이 없는 값이다. 커밋되지 않은 쓰기를 읽는 것이 더티 읽기이고, 이 값을 바탕으로 T2가 다른 결정을 내리면(“재고가 넉넉하니 할인 행사”) 잘못이 데이터베이스 밖으로 번진다.</p>
+    <p><b>3. 반복 불가능 읽기</b><span class="en">(non-repeatable read)</span>. 보고서 T1이 재고를 두 번 읽는 사이 T2가 한 권을 팔고 커밋한다. T1은 같은 항목을 읽었는데 10과 9를 본다. T2의 값은 커밋된 값이므로 더티 읽기는 아니다. 그러나 T1 안에서 보면 세상이 중간에 바뀌었다. 첫 읽기로 계산한 합계와 둘째 읽기로 만든 상세 목록이 서로 맞지 않는 보고서가 이렇게 생긴다.</p>
+    <p><b>4. 팬텀</b><span class="en">(phantom)</span>. T1이 “재고 5권 미만인 책”을 세어 2행을 얻고, T2가 재고 0권인 신간을 넣고 커밋한 뒤, T1이 같은 조건으로 다시 세면 3행이 나온다. 반복 불가능 읽기와 달리 T1이 읽었던 행은 하나도 바뀌지 않았다. <b>새 행</b>이 조건에 들어왔을 뿐이다. 이 차이 때문에 이미 읽은 행에 잠금을 거는 것만으로는 팬텀을 막지 못한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 432" style="min-width:560px" role="img" aria-label="네 가지 이상 현상의 스케줄: 갱신 손실, 더티 읽기, 반복 불가능 읽기, 팬텀. 각각 T1과 T2의 연산을 시간 순서로 두 열에 나눠 적고 읽은 값을 표시했다">
+<rect x="10" y="8" width="380" height="200" rx="10" class="f-elev s-line"/><text x="24" y="32" class="t" style="font-weight:700">1. 갱신 손실</text><text x="130" y="56" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c1)">T1</text><text x="290" y="56" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c2)">T2</text><line x1="210" y1="44" x2="210" y2="180" class="s-line" stroke-dasharray="3 3"/><text x="130" y="76" text-anchor="middle" class="t-mono" style="font-size:12px">R1(A) → 10</text><text x="290" y="93" text-anchor="middle" class="t-mono" style="font-size:12px">R2(A) → 10</text><text x="130" y="110" text-anchor="middle" class="t-mono" style="font-size:12px">W1(A ← a − 1)</text><text x="290" y="127" text-anchor="middle" class="t-mono" style="font-size:12px">W2(A ← a − 2)</text><text x="130" y="144" text-anchor="middle" class="t-mono" style="font-size:12px">C1</text><text x="290" y="161" text-anchor="middle" class="t-mono" style="font-size:12px">C2</text><text x="24" y="198" class="t-acc" style="font-size:12.5px;font-weight:700">최종 A = 8 (직렬이면 7)</text><rect x="410" y="8" width="380" height="200" rx="10" class="f-elev s-line"/><text x="424" y="32" class="t" style="font-weight:700">2. 더티 읽기</text><text x="530" y="56" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c1)">T1</text><text x="690" y="56" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c2)">T2</text><line x1="610" y1="44" x2="610" y2="180" class="s-line" stroke-dasharray="3 3"/><text x="530" y="76" text-anchor="middle" class="t-mono" style="font-size:12px">W1(A ← A + 5)</text><text x="690" y="93" text-anchor="middle" class="t-mono" style="font-size:12px">R2(A) → 15</text><text x="530" y="110" text-anchor="middle" class="t-mono" style="font-size:12px">A1</text><text x="690" y="127" text-anchor="middle" class="t-mono" style="font-size:12px">C2</text><text x="424" y="198" class="t-acc" style="font-size:12.5px;font-weight:700">T2는 없던 값 15를 읽었다 · 철회 뒤 A = 10</text><rect x="10" y="223" width="380" height="200" rx="10" class="f-elev s-line"/><text x="24" y="247" class="t" style="font-weight:700">3. 반복 불가능 읽기</text><text x="130" y="271" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c1)">T1</text><text x="290" y="271" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c2)">T2</text><line x1="210" y1="259" x2="210" y2="395" class="s-line" stroke-dasharray="3 3"/><text x="130" y="291" text-anchor="middle" class="t-mono" style="font-size:12px">R1(A) → 10</text><text x="290" y="308" text-anchor="middle" class="t-mono" style="font-size:12px">R2(A) → 10</text><text x="290" y="325" text-anchor="middle" class="t-mono" style="font-size:12px">W2(A ← a − 1)</text><text x="290" y="342" text-anchor="middle" class="t-mono" style="font-size:12px">C2</text><text x="130" y="359" text-anchor="middle" class="t-mono" style="font-size:12px">R1(A) → 9</text><text x="130" y="376" text-anchor="middle" class="t-mono" style="font-size:12px">C1</text><text x="24" y="413" class="t-acc" style="font-size:12.5px;font-weight:700">T1이 같은 A를 읽어 10, 9</text><rect x="410" y="223" width="380" height="200" rx="10" class="f-elev s-line"/><text x="424" y="247" class="t" style="font-weight:700">4. 팬텀</text><text x="530" y="271" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c1)">T1</text><text x="690" y="271" text-anchor="middle" class="t" style="font-weight:700;fill:var(--c2)">T2</text><line x1="610" y1="259" x2="610" y2="395" class="s-line" stroke-dasharray="3 3"/><text x="530" y="291" text-anchor="middle" class="t-mono" style="font-size:12px">Q1(P) → 2</text><text x="690" y="308" text-anchor="middle" class="t-mono" style="font-size:12px">I2(P) (3행째)</text><text x="690" y="325" text-anchor="middle" class="t-mono" style="font-size:12px">C2</text><text x="530" y="342" text-anchor="middle" class="t-mono" style="font-size:12px">Q1(P) → 3</text><text x="530" y="359" text-anchor="middle" class="t-mono" style="font-size:12px">C1</text><text x="424" y="413" class="t-acc" style="font-size:12.5px;font-weight:700">T1이 같은 조건으로 세어 2행, 3행</text>
+      </svg></div>
+      <figcaption><b>그림 15-3.</b> 네 가지 이상 현상. 위에서 아래가 시간이고, 왼쪽 열이 T1, 오른쪽 열이 T2의 연산이다. 화살표 뒤의 숫자는 읽은 값이다. 어느 경우든 T1과 T2를 하나씩 차례로 실행했다면 나올 수 없는 결과다.</figcaption>
+    </figure>
+    <p>네 이상 현상 모두 “하나씩 차례로 실행했다면 나올 수 없는 결과”라는 점이 같다. 갱신 손실 예에서 T1 다음 T2면 7, T2 다음 T1이어도 7이다. 8은 어떤 직렬 순서로도 나오지 않는다. 이 기준, 곧 결과가 어떤 직렬 실행과 같은가가 <a href="locking.html">16장</a>의 직렬 가능성이다. 아래 놀이터에서 연산 순서를 직접 바꿔 보자. 격리 수준은 다음 절에서 다루니 지금은 ‘제어 없음’으로 두고, 어떤 순서에서 이상 현상이 생기고 어떤 순서에서 사라지는지 본다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">갱신 손실 예에서 순서를 R1(A) W1(A) R2(A) W2(A) C1 C2로 바꾸면(제어 없음) 최종 재고는?</p><p class="wi-hint">아래 놀이터에서 ‘갱신 손실’을 고르고 행을 위아래로 옮겨 이 순서를 만들어 보자.</p><div class="opts">
+      <button class="opt">8. 여전히 T1의 판매가 사라진다</button><button class="opt">9. T2의 판매가 사라진다</button><button class="opt" data-correct>7. T2가 T1이 쓴 9를 읽고 7을 쓴다</button>
+    </div><div class="quiz-exp">T2의 읽기가 T1의 쓰기 뒤로 갔으므로 T2는 9를 읽고 9 − 2 = 7을 쓴다. 이 순서는 T1을 먼저 실행한 직렬 순서와 결과가 같다. 다만 T2가 읽은 9는 T1이 아직 커밋하지 않은 값이라 더티 읽기다. T1이 C1 대신 철회했다면 T2는 없던 값을 바탕으로 썼을 것이다.</div></div>
+
+    <div class="sim" id="sim-anom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이상 현상 놀이터: 순서와 격리 수준을 바꿔 보기</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="an-s"><button data-value="lost" class="on">갱신 손실</button><button data-value="dirty">더티 읽기</button><button data-value="nonrep">반복 불가능 읽기</button><button data-value="phantom">팬텀</button></div></div>
+        <div class="ctrl"><span>격리 수준</span><div class="seg" id="an-l"><button data-value="NONE" class="on">제어 없음</button><button data-value="RU">READ UNCOMMITTED</button><button data-value="RC">READ COMMITTED</button><button data-value="RR">REPEATABLE READ</button><button data-value="SER">SERIALIZABLE</button></div></div>
+        <div class="btn-row"><button class="btn" id="an-def">기본 순서</button><button class="btn" id="an-ser">직렬: T1 → T2</button><button class="btn" id="an-rnd">다른 순서 뽑기</button></div>
+      </div>
+      <div class="sim-panel"><div class="ttwo">
+        <div><b>요청 순서</b> <small class="mono">(↑↓로 옮긴다)</small><table class="tl" id="an-req"></table></div>
+        <div><b>실제 실행</b> <small class="mono">(값 = 읽거나 쓴 값)</small><table class="tl" id="an-run"></table></div>
+      </div></div>
+      <div class="vars" id="an-vars"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">나타난 이상 현상</span><span class="v" id="an-o1">—</span></div>
+        <div class="stat"><span class="k">어떤 직렬 실행과 같은가</span><span class="v" id="an-o2">—</span></div>
+        <div class="stat"><span class="k">대기 / 철회</span><span class="v" id="an-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 제어 없음에서 갱신 손실 예의 R2(A)를 W1 아래로 내리면 손실이 사라진다. ② 같은 기본 순서로 격리 수준을 하나씩 올려 보자. 어느 수준부터 W2가 기다리고, 어디서 교착 상태로 T2가 철회되는가? ③ 팬텀은 REPEATABLE READ에서도 남는다. <b>모형:</b> 베렌슨 등(1995)이 잠금으로 정의한 격리 수준을 그대로 따른다. 쓰기는 모든 수준에서 커밋까지 유지하는 배타 잠금을 얻는다(제어 없음만 잠금을 전혀 쓰지 않는다). 읽기 잠금은 READ UNCOMMITTED는 없음, READ COMMITTED는 읽는 순간에만, REPEATABLE READ는 읽은 항목을 커밋까지(조건 P는 순간만), SERIALIZABLE은 항목과 조건 모두 커밋까지 유지한다. 막히면 그 트랜잭션이 기다리고, 둘이 서로 기다리면 번호가 큰 트랜잭션을 철회한다. 값은 한 벌만 있고 제자리에서 고친다. 실제 PostgreSQL·MySQL은 이 수준들을 MVCC로 구현해 읽기가 기다리지 않으므로 결과가 다를 수 있다(<a href="mvcc.html">17장</a>).</div>
+    </div>
+
+    <p>이상 현상의 이름을 붙이는 연습을 해 보자. 아래 문제는 동시성 제어 없이 주어진 순서 그대로 실행한 스케줄이다. 이상 현상은 많아야 하나만 나오게 골랐다.</p>
+    <div class="sim" id="sim-name">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 스케줄에 나타난 이상 현상은?</h3></div>
+      <div class="sim-panel"><table class="tl" id="nm-tab"></table><div class="vars" id="nm-vars" style="border-top:0;padding-left:0"></div></div>
+      <div class="ans-row" id="nm-ans"><button class="btn" data-a="lost">갱신 손실</button><button class="btn" data-a="dirty">더티 읽기</button><button class="btn" data-a="nonrep">반복 불가능 읽기</button><button class="btn" data-a="phantom">팬텀</button><button class="btn" data-a="none">이상 없음</button></div>
+      <div class="practice-msg" id="nm-msg">스케줄을 위에서 아래로 읽고 답을 고르자.</div>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="nm-hint">힌트</button><button class="btn primary" id="nm-new">새 문제</button></div></div>
+      <div class="sim-readout"><div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="nm-o1">0 / 0</span></div><div class="stat"><span class="k">문제 번호</span><span class="v" id="nm-o2">—</span></div></div>
+      <div class="sim-note"><b>규칙:</b> 처음 값은 A = 10, B = 7이고, 조건 P에 맞는 행은 처음에 2행이다. 판정 기준은 본문의 정의다. 커밋되지 않은 쓰기를 읽으면 더티 읽기, 한 트랜잭션이 같은 항목을 두 번 읽어 다른 값을 얻으면 반복 불가능 읽기, 같은 조건으로 두 번 세어 다른 행 수를 얻으면 팬텀, R<sub>i</sub>(X) … W<sub>j</sub>(X) … W<sub>i</sub>(X)로 커밋한 T<sub>i</sub>가 T<sub>j</sub>의 쓰기를 덮으면 갱신 손실이다. 힌트는 정답과 근거가 되는 연산을 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="levels">
+    <h2>SQL 표준의 격리 수준</h2>
+    <p>모든 트랜잭션을 직렬 실행과 같게 만들면 이상 현상은 하나도 없지만, 그만큼 기다림과 철회가 는다. 그래서 SQL 표준(SQL-92)은 “어느 정도의 간섭까지 참을 것인가”를 고르는 <span class="term">격리 수준</span><span class="en">(isolation level)</span> 네 가지를 정했다. 표준은 각 수준을 막아야 할 현상으로 정의한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>격리 수준</th><th>더티 읽기</th><th>반복 불가능 읽기</th><th>팬텀</th></tr></thead>
+      <tbody>
+        <tr><td>READ UNCOMMITTED</td><td>가능</td><td>가능</td><td>가능</td></tr>
+        <tr><td>READ COMMITTED</td><td>막음</td><td>가능</td><td>가능</td></tr>
+        <tr><td>REPEATABLE READ</td><td>막음</td><td>막음</td><td>가능</td></tr>
+        <tr><td>SERIALIZABLE</td><td>막음</td><td>막음</td><td>막음</td></tr>
+      </tbody>
+    </table></div>
+<pre class="codebox"><span class="k">BEGIN</span> <span class="k">ISOLATION LEVEL REPEATABLE READ</span>;          <span class="c">-- PostgreSQL: 이 트랜잭션만</span>
+<span class="k">SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</span>;      <span class="c">-- 표준: 트랜잭션의 첫 문장 전에</span></pre>
+    <p>표준의 SERIALIZABLE은 세 현상을 막는 것에 그치지 않고, 결과가 어떤 직렬 실행과 같기를 요구한다. 이 표에는 갱신 손실이 없다는 점도 눈여겨보자. 1995년 베렌슨 등은 이 표를 비판하는 논문에서 같은 수준들을 <b>잠금 규칙</b>으로 다시 정의했다. 놀이터의 모형이 바로 그것이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>격리 수준(잠금 정의)</th><th>쓰기 잠금</th><th>항목 읽기 잠금</th><th>조건(술어) 읽기 잠금</th></tr></thead>
+      <tbody>
+        <tr><td>READ UNCOMMITTED</td><td>커밋까지</td><td>없음</td><td>없음</td></tr>
+        <tr><td>READ COMMITTED</td><td>커밋까지</td><td>읽는 순간만</td><td>읽는 순간만</td></tr>
+        <tr><td>REPEATABLE READ</td><td>커밋까지</td><td>커밋까지</td><td>읽는 순간만</td></tr>
+        <tr><td>SERIALIZABLE</td><td>커밋까지</td><td>커밋까지</td><td>커밋까지</td></tr>
+      </tbody>
+    </table></div>
+    <p>표를 읽으면 각 수준이 왜 그 현상을 막는지 보인다. 쓰기 잠금을 커밋까지 쥐고 있으니, 읽기 전에 잠깐이라도 공유 잠금을 얻으려는 READ COMMITTED는 커밋되지 않은 값을 볼 수 없다(더티 읽기를 막는다). 하지만 읽은 직후 잠금을 놓으므로 그 사이 다른 트랜잭션이 고치고 커밋할 수 있다(반복 불가능 읽기). REPEATABLE READ는 읽은 항목의 잠금을 커밋까지 쥐어 그 항목을 아무도 못 고치게 한다. 하지만 아직 없는 행에는 잠금을 걸 수 없으니 새 행이 조건에 들어오는 것은 막지 못한다(팬텀). SERIALIZABLE은 조건 자체를 잠가 그 조건에 맞는 삽입까지 막는다. 실제 DBMS가 조건을 잠그는 방법(다음 키 잠금)은 <a href="locking.html">16장</a>에서 본다.</p>
+    <p>이 정의로 갱신 손실도 따져 볼 수 있다. READ COMMITTED에서 R1(A) R2(A) W1(A) W2(A) C1 C2를 요청하면, 두 읽기는 순간 잠금이라 둘 다 10을 읽고, W2는 T1의 쓰기 잠금 때문에 C1까지 기다렸다가 자기가 읽은 10에서 2를 빼 8을 쓴다. 갱신 손실이 그대로다. REPEATABLE READ에서는 두 트랜잭션이 A의 읽기 잠금을 쥔 채 서로의 쓰기를 막아 교착 상태가 되고, 하나가 철회된다. 손실은 없지만 철회된 손님은 다시 시도해야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">팬텀 예(T1이 같은 조건으로 두 번 세고, T2가 그 조건에 맞는 행을 넣는다)에서 두 트랜잭션의 연산 순서는 모두 10가지다. 잠금 모형의 REPEATABLE READ에서 팬텀이 나타나는 순서는 몇 가지일까?</p><p class="wi-hint">아래 표에서 ‘모든 끼워 넣기’를 고르면 놀이터의 모형으로 모든 순서를 실제로 돌려 센다.</p><div class="opts">
+      <button class="opt">0가지. 읽은 행을 커밋까지 잠그니까</button><button class="opt" data-correct>3가지. READ COMMITTED와 같다</button><button class="opt">10가지. 언제나 나타난다</button>
+    </div><div class="quiz-exp">REPEATABLE READ의 긴 잠금은 이미 읽은 행에만 걸린다. T2가 넣는 행은 처음 셀 때 없던 행이라 잠금이 없고, 조건 잠금은 순간만 쥐므로 삽입이 두 번의 Q1 사이에 들어와 커밋하는 순서(3가지)에서는 팬텀이 READ COMMITTED와 똑같이 나타난다. 조건 잠금을 커밋까지 쥐는 SERIALIZABLE에서만 0이 된다.</div></div>
+
+    <div class="sim" id="sim-mx">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>격리 수준 × 이상 현상 표를 직접 채우기</h3></div>
+      <div class="sim-controls"><div class="ctrl"><span>무엇을 세나</span><div class="seg" id="mx-m"><button data-value="def">대표 순서 하나</button><button data-value="all" class="on">모든 끼워 넣기</button></div></div></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="mx" id="mx-tab"></table></div></div>
+      <div class="sim-readout"><div class="stat"><span class="k">돌린 실행 수</span><span class="v" id="mx-o1">—</span></div><div class="stat"><span class="k">교착 상태로 철회된 실행</span><span class="v" id="mx-o2">—</span></div></div>
+      <div class="sim-note"><b>해볼 것:</b> 칸의 k/n은 가능한 n가지 연산 순서 가운데 그 이상 현상이 나타난 순서가 k가지라는 뜻이다. 칸을 누르면 위 놀이터에 그 예제와 격리 수준이 들어간다. 갱신 손실 줄을 보자. 표준 표에는 없는 현상이지만 READ COMMITTED까지는 20가지 중 12가지 순서에서 나타나고, REPEATABLE READ부터는 0이 되는 대신 같은 12가지 순서가 교착 상태로 끝난다. <b>모형:</b> 놀이터와 같은 잠금 모형이다(각 예제는 트랜잭션 두 개).</div>
+    </div>
+
+    <h3>DBMS마다 다른 기본값</h3>
+    <p>격리 수준을 지정하지 않으면 DBMS의 기본값을 쓴다. PostgreSQL과 Oracle, SQL Server의 기본은 READ COMMITTED이고, MySQL InnoDB의 기본은 REPEATABLE READ다. Oracle에는 READ UNCOMMITTED가 없고, PostgreSQL은 READ UNCOMMITTED를 요청받으면 READ COMMITTED로 동작한다. SQLite의 트랜잭션은 직렬 가능하다(쓰는 트랜잭션을 한 번에 하나만 허용한다). 같은 이름이라도 구현은 다르다. PostgreSQL의 REPEATABLE READ는 스냅숏 격리로 구현되어 표준 표가 허용하는 팬텀도 나타나지 않지만, 대신 동시에 같은 행을 고친 트랜잭션 하나를 직렬화 오류(SQLSTATE 40001)로 실패시킨다. PostgreSQL의 SERIALIZABLE은 9.1(2011)부터 직렬 가능 스냅숏 격리로 구현된다. 이 차이는 <a href="mvcc.html">17장</a>에서 자세히 본다.</p>
+    <h3>표준 정의의 구멍: 베렌슨 등(1995)</h3>
+    <p>베렌슨 등의 비판은 세 가지로 요약된다. 첫째, 표준은 현상을 영어 문장으로 적어 두 가지로 읽힌다. 예컨대 더티 읽기를 “철회된 트랜잭션의 값을 읽는 것”으로 좁게 읽으면 막아야 할 스케줄을 놓친다. 그래서 좁은 해석(이상 현상, A1~A3)과 넓은 해석(현상, P1~P3)을 구분하고 넓은 쪽을 써야 한다고 했다. 둘째, 두 트랜잭션이 커밋되지 않은 같은 항목을 덮어쓰는 <b>더티 쓰기</b>(P0)가 표에 없다. 이것을 허용하면 철회 자체가 불가능해질 수 있으므로 모든 수준이 막아야 한다. 셋째, 갱신 손실과 <b>쓰기 치우침</b>(write skew) 같은 현상이 표에 없어서, 표의 세 현상을 모두 막으면서도 직렬 가능하지 않은 방식이 있다. 그 대표가 같은 논문이 정의한 스냅숏 격리이고, 쓰기 치우침은 17장의 주제다.</p>
+    <ol class="steps-box">
+      <li><b>먼저 기본값을 확인한다.</b> 쓰는 DBMS와 버전의 기본 격리 수준과 그 구현(잠금인지 MVCC인지)을 문서에서 확인한다. 같은 이름이 다른 동작을 뜻할 수 있다.</li>
+      <li><b>위험한 패턴을 찾는다.</b> “읽고 계산해서 쓰기”(재고·잔액·좌석), “조건을 확인하고 넣기”(중복 예약, 정원), “두 번 읽어 비교하기”(보고서)가 있는 트랜잭션을 표시한다.</li>
+      <li><b>한 문장으로 바꿀 수 있으면 바꾼다.</b> <code>UPDATE … SET stock = stock - 1 WHERE … AND stock &gt;= 1</code>처럼 읽기와 쓰기를 한 문장에 넣으면 대부분의 기본 수준에서 안전하다(다음 절).</li>
+      <li><b>필요한 곳만 수준을 올리거나 잠근다.</b> 전체 기본값을 SERIALIZABLE로 올리기보다 그 트랜잭션만 올리거나 SELECT … FOR UPDATE로 필요한 행을 잠근다.</li>
+      <li><b>재시도를 준비한다.</b> 높은 수준에서는 교착 상태나 직렬화 오류로 트랜잭션이 실패한다. 실패는 오류가 아니라 정상 동작이므로, 트랜잭션 전체를 처음부터 다시 실행하는 코드를 둔다.</li>
+    </ol>
+  </section>
+
+  <section id="appfix">
+    <h2>애플리케이션에서 막는 세 가지 방법</h2>
+    <p>격리 수준을 바꾸지 않고도 갱신 손실을 막을 수 있다. 책다락의 한정판 재고를 줄이는 코드를 세 가지로 고쳐 보자. 처음 코드는 SELECT로 재고를 읽고, 애플리케이션에서 계산한 뒤, UPDATE로 쓴다. 읽기와 쓰기 사이의 틈이 문제의 원인이다.</p>
+<pre class="codebox"><span class="c">-- 방법 1: 비관적 잠금. 읽을 때 그 행에 쓰기 잠금을 건다</span>
+<span class="k">BEGIN</span>;
+<span class="k">SELECT</span> stock <span class="k">FROM</span> books <span class="k">WHERE</span> book_id = <span class="n">42</span> <span class="k">FOR UPDATE</span>;   <span class="c">-- 다른 FOR UPDATE·UPDATE는 커밋까지 기다린다</span>
+<span class="k">UPDATE</span> books <span class="k">SET</span> stock = <span class="n">9</span> <span class="k">WHERE</span> book_id = <span class="n">42</span>;            <span class="c">-- 애플리케이션이 계산한 값</span>
+<span class="k">COMMIT</span>;
+
+<span class="c">-- 방법 2: 원자적 UPDATE. 읽기와 쓰기를 한 문장에 넣는다</span>
+<span class="k">UPDATE</span> books <span class="k">SET</span> stock = stock - <span class="n">1</span> <span class="k">WHERE</span> book_id = <span class="n">42</span> <span class="k">AND</span> stock &gt;= <span class="n">1</span>;
+
+<span class="c">-- 방법 3: 낙관적 동시성 제어. 버전 열로 “내가 읽은 뒤 바뀌지 않았으면” 쓴다</span>
+<span class="k">SELECT</span> stock, version <span class="k">FROM</span> books <span class="k">WHERE</span> book_id = <span class="n">42</span>;          <span class="c">-- 10, 7</span>
+<span class="k">UPDATE</span> books <span class="k">SET</span> stock = <span class="n">9</span>, version = <span class="n">8</span> <span class="k">WHERE</span> book_id = <span class="n">42</span> <span class="k">AND</span> version = <span class="n">7</span>;
+<span class="c">-- 바뀐 행이 0개면 누군가 먼저 고쳤다 → 다시 읽고 다시 시도</span></pre>
+    <p>방법 1의 FOR UPDATE는 PostgreSQL·MySQL·Oracle이 모두 지원한다. 잠근 행은 트랜잭션이 끝날 때까지 다른 트랜잭션의 쓰기와 FOR UPDATE를 막으므로, 둘째 손님은 첫 손님이 커밋한 뒤의 값을 읽는다. 대가는 기다림이다. 잠금을 쥔 채 애플리케이션이 계산하고 네트워크를 왕복하는 동안 같은 행을 원하는 모든 손님이 줄을 선다.</p>
+    <p>방법 2는 가장 단순하고 대개 가장 빠르다. 두 UPDATE가 동시에 오면 행 잠금 때문에 하나가 잠깐 기다리고, PostgreSQL의 READ COMMITTED에서도 기다린 쪽은 커밋된 새 값을 다시 읽어 조건을 다시 평가한다. 그래서 1씩 두 번 빼면 정확히 2가 줄어든다. <code>stock &gt;= 1</code> 조건은 재고가 음수가 되는 것까지 막는다. 다만 계산이 SQL 한 문장으로 표현될 때만 쓸 수 있다.</p>
+    <p>방법 3은 잠금을 쥐지 않는다. 충돌이 드물면 기다림이 없어 좋지만, 충돌이 잦으면 실패와 재시도가 쌓인다. 파이썬 sqlite3로 쓰면 다음과 같다. 재시도 횟수에 상한을 두고, 매번 처음부터 다시 읽는 것이 핵심이다.</p>
+<pre class="codebox"><span class="k">def</span> sell_one(con, book_id, tries=<span class="n">5</span>):
+    <span class="k">for</span> _ <span class="k">in</span> range(tries):
+        stock, version = con.execute(
+            <span class="s">"SELECT stock, version FROM books WHERE book_id = ?"</span>, (book_id,)).fetchone()
+        <span class="k">if</span> stock &lt; <span class="n">1</span>:
+            <span class="k">return</span> <span class="k">False</span>                              <span class="c"># 품절</span>
+        <span class="k">with</span> con:
+            cur = con.execute(
+                <span class="s">"UPDATE books SET stock = ?, version = ? WHERE book_id = ? AND version = ?"</span>,
+                (stock - <span class="n">1</span>, version + <span class="n">1</span>, book_id, version))
+        <span class="k">if</span> cur.rowcount == <span class="n">1</span>:
+            <span class="k">return</span> <span class="k">True</span>                               <span class="c"># 내가 읽은 뒤 아무도 안 바꿨다</span>
+    <span class="k">raise</span> RuntimeError(<span class="s">"충돌이 계속된다"</span>)</pre>
+    <p>세 방법을 같은 조건에서 비교해 보자. 손님 20명이 20 ms 사이에 무작위로 도착하고, 읽은 뒤 쓰기까지 애플리케이션이 5 ms를 쓰며, 문장 하나의 왕복은 이 책의 가정대로 0.5 ms라고 하자(시드 1). 아무 대책이 없으면 20번 판매 가운데 갱신 손실이 16건이라 재고가 80이 아니라 96으로 남는다. FOR UPDATE는 손실이 없지만 손님이 줄을 서서 평균 53 ms가 걸리고, 버전 열은 같은 이유로 재시도가 159번 일어난다. 원자적 UPDATE는 5.25 ms로 끝난다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">손님 수를 그대로 두고 애플리케이션 지연(읽은 뒤 쓰기까지)을 0 ms로 줄이면 버전 열 방식의 재시도 수는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘읽기 → 쓰기 지연’ 슬라이더를 0으로 내려 보자.</p><div class="opts">
+      <button class="opt" data-correct>크게 준다. 읽기와 쓰기 사이의 틈이 왕복 한 번으로 좁아진다</button><button class="opt">그대로다. 손님 수가 같으니까</button><button class="opt">는다. 더 빨리 다시 시도하니까</button>
+    </div><div class="quiz-exp">버전 열 방식이 실패하는 것은 내가 읽은 뒤 쓰기 전에 다른 손님이 쓴 경우다. 그 틈이 짧을수록 겹칠 확률이 준다. 지연 0 ms에서도 왕복 시간만큼의 틈은 남으므로 손님이 몰리면 재시도가 0이 되지는 않는다.</div></div>
+
+    <div class="sim" id="sim-fix">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>재고 줄이기 네 가지: 손실, 기다림, 재시도</h3></div>
+      <div class="sim-view"><canvas id="cv-fix"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>대책 없음</span><span><i style="background:var(--c2)"></i>SELECT … FOR UPDATE</span><span><i style="background:var(--c3)"></i>원자적 UPDATE</span><span><i style="background:var(--c4)"></i>버전 열(낙관적)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>동시 손님 수 <output id="fx-n-out"></output></span><input type="range" id="fx-n" min="1" max="50" value="20"></label>
+        <label class="ctrl"><span>읽기 → 쓰기 지연 <output id="fx-d-out"></output></span><input type="range" id="fx-d" min="0" max="20" value="5"></label>
+        <div class="btn-row"><button class="btn" id="fx-seed">도착 시각 다시 뽑기</button></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap"><table id="fx-tab"></table></div></div>
+      <div class="sim-readout"><div class="stat"><span class="k">시드</span><span class="v" id="fx-o1">1</span></div><div class="stat"><span class="k">기대한 최종 재고</span><span class="v" id="fx-o2">—</span></div></div>
+      <div class="sim-note"><b>해볼 것:</b> 손님을 1명으로 줄이면 네 방법이 모두 옳다. 손님을 늘리면 대책 없음의 손실이, 지연을 늘리면 FOR UPDATE의 기다림과 버전 열의 재시도가 함께 커진다. <b>모형:</b> 재고 100에서 손님마다 1씩 줄인다. 손님은 20 ms 안에 균등하게 무작위로 도착한다. 문장 하나의 왕복은 0.5 ms(가정)이고, DB 안의 실행 시간은 0으로 본다. FOR UPDATE는 먼저 요청한 순서로 잠금을 주고 COMMIT까지 쥔다. 버전 열은 실패하면 왕복 한 번 뒤 다시 읽는다. 막대는 손님이 첫 문장을 보낸 때부터 끝날 때까지의 평균 시간이다.</div>
+    </div>
+    <p>트랜잭션 전체를 버리지 않고 일부만 되돌리고 싶을 때는 <span class="term">저장점</span><span class="en">(savepoint)</span>을 쓴다. <code>SAVEPOINT s1</code>로 지점을 표시하고, 그 뒤의 변경만 <code>ROLLBACK TO SAVEPOINT s1</code>로 되돌린 다음 트랜잭션을 이어 간다. 여러 상품을 담은 주문에서 한 상품의 재고가 부족할 때 그 상품만 빼고 나머지를 커밋하는 식이다. 이 책의 SQL 엔진은 저장점을 지원하지 않는다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>트랜잭션은 여러 연산을 하나로 묶어 모두 반영하거나 하나도 반영하지 않는다. 자동 커밋에서는 문장 하나가 트랜잭션 하나라, 이체 중간의 장애가 400,000원을 370,000원으로 만든다.</li>
+    <li>제약을 어긴 문장은 문장 전체가 취소된다. 트랜잭션 안의 오류를 어떻게 처리하는지는 DBMS마다 다르다(PostgreSQL은 트랜잭션 전체를 실패 상태로 만든다).</li>
+    <li>원자성과 지속성은 로그와 회복 관리자가, 격리성은 동시성 제어가, 일관성은 애플리케이션과 선언된 제약이 함께 지킨다. ACID의 C는 CAP의 C와 다르다.</li>
+    <li>동시 실행은 기다리는 동안 CPU를 쓰게 해 처리량을 높인다. 그 대가가 갱신 손실, 더티 읽기, 반복 불가능 읽기, 팬텀이다.</li>
+    <li>네 이상 현상은 모두 어떤 직렬 실행으로도 나올 수 없는 결과다. 팬텀은 이미 읽은 행이 아니라 새 행 때문에 생기므로 행 잠금으로는 막을 수 없다.</li>
+    <li>SQL 표준의 네 격리 수준은 막는 현상으로 정의되고, 잠금으로는 읽기 잠금을 얼마나 오래 쥐느냐로 구현된다. 표준 표에는 더티 쓰기·갱신 손실·쓰기 치우침이 빠져 있다(베렌슨 등 1995).</li>
+    <li>기본값은 PostgreSQL READ COMMITTED, MySQL InnoDB REPEATABLE READ처럼 DBMS마다 다르고, 같은 이름도 구현이 다르다.</li>
+    <li>갱신 손실은 원자적 UPDATE, SELECT … FOR UPDATE, 버전 열로 막을 수 있다. 한 문장으로 쓸 수 있으면 원자적 UPDATE가 가장 싸고, 실패할 수 있는 방법에는 재시도 코드가 필요하다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>PostgreSQL에서 BEGIN 뒤 UPDATE 두 개를 보냈는데 둘째가 CHECK 제약에 걸렸다. 이어서 COMMIT을 보내면 어떻게 되나?</p><div class="opts">
+      <button class="opt">첫 UPDATE만 커밋된다</button><button class="opt">두 UPDATE가 모두 커밋되고 제약은 무시된다</button><button class="opt" data-correct>트랜잭션 전체가 롤백된다</button><button class="opt">COMMIT이 무시되고 트랜잭션이 계속 열려 있다</button>
+    </div><div class="quiz-exp">PostgreSQL은 트랜잭션 안에서 오류가 나면 그 트랜잭션을 실패 상태로 만들고, ROLLBACK 전까지 다른 명령을 받지 않는다. 이때 COMMIT을 보내면 ROLLBACK으로 처리한다. 첫 UPDATE만 남는 것은 자동 커밋일 때의 결과이고, 제약을 무시하는 DBMS는 없다.</div></div>
+    <div class="quiz-q"><p>다음 스케줄에서 T2가 겪은 이상 현상은? <code>R2(A)=10 · R1(A)=10 · W1(A ← 9) · C1 · R2(A)=9 · C2</code></p><div class="opts">
+      <button class="opt">더티 읽기</button><button class="opt" data-correct>반복 불가능 읽기</button><button class="opt">갱신 손실</button><button class="opt">팬텀</button>
+    </div><div class="quiz-exp">T2가 같은 항목 A를 두 번 읽어 10과 9를 얻었고, 그 사이 T1이 고치고 커밋했다. 읽은 9는 커밋된 값이므로 더티 읽기는 아니다. T2는 쓰지 않았으니 갱신 손실도 아니고, 조건으로 행을 센 것이 아니니 팬텀도 아니다.</div></div>
+    <div class="quiz-q"><p>“재고가 5권 미만인 책 수”를 두 번 세는 보고서가 두 번째에 1행 더 많이 셌다. 그 사이 다른 트랜잭션이 재고 0권인 신간을 넣고 커밋했다. 이것을 막을 수 있는 가장 낮은 표준 격리 수준은?</p><div class="opts">
+      <button class="opt">READ COMMITTED</button><button class="opt">REPEATABLE READ</button><button class="opt">READ UNCOMMITTED</button><button class="opt" data-correct>SERIALIZABLE</button>
+    </div><div class="quiz-exp">새 행이 조건에 들어온 팬텀이다. 표준 표에서 팬텀을 막는 것은 SERIALIZABLE뿐이다. REPEATABLE READ는 이미 읽은 행의 변경만 막는다. (PostgreSQL의 REPEATABLE READ는 스냅숏 격리라 실제로는 이 팬텀을 보이지 않지만, 표준이 보장하는 것은 아니다.)</div></div>
+    <div class="quiz-q"><p>ACID의 각 성질과 그것을 주로 맡는 쪽을 잘못 짝지은 것은?</p><div class="opts">
+      <button class="opt">원자성 — 회복 관리자와 로그</button><button class="opt">격리성 — 잠금이나 MVCC 같은 동시성 제어</button><button class="opt">지속성 — 커밋 때 로그를 저장 장치에 쓰기</button><button class="opt" data-correct>일관성 — DBMS가 모든 업무 규칙을 자동으로 검사</button>
+    </div><div class="quiz-exp">DBMS가 검사하는 것은 키·외래 키·CHECK처럼 선언된 제약뿐이다. “이체 전후 합계가 같다” 같은 업무 규칙은 트랜잭션 코드가 옳아야 지켜진다. 나머지 세 짝은 옳다.</div></div>
+    <div class="quiz-q"><p>READ COMMITTED(잠금으로 구현)에서 두 트랜잭션이 R1(A) R2(A) W1(A ← a − 1) W2(A ← a − 2) 순서로 요청했다. A는 처음 10이다. 둘 다 커밋한 뒤 A는?</p><div class="opts">
+      <button class="opt" data-correct>8. W2가 C1까지 기다렸다가 자기가 읽은 10에서 2를 뺀다</button><button class="opt">7. W2가 기다린 덕에 T1의 결과를 반영한다</button><button class="opt">9. T2가 교착 상태로 철회된다</button><button class="opt">10. 두 쓰기가 모두 취소된다</button>
+    </div><div class="quiz-exp">READ COMMITTED의 읽기 잠금은 순간만 쥐므로 두 읽기가 모두 10을 본다. W2는 쓰기 잠금 때문에 C1까지 기다리지만, 쓰는 값은 이미 읽어 둔 10에서 계산한 8이다. 갱신 손실이다. 교착 상태로 하나가 철회되는 것은 읽기 잠금을 커밋까지 쥐는 REPEATABLE READ의 결과다.</div></div>
+    <div class="quiz-q"><p>좋아요 수를 늘리는 코드가 <code>SELECT likes …</code>로 읽고 애플리케이션에서 1을 더해 <code>UPDATE … SET likes = ?</code>로 쓴다. 트래픽이 몰릴 때 좋아요가 덜 세진다. 가장 간단하고 비용이 적은 고침은?</p><div class="opts">
+      <button class="opt">데이터베이스 전체의 기본 격리 수준을 SERIALIZABLE로 올린다</button><button class="opt">SELECT와 UPDATE를 BEGIN … COMMIT으로 감싼다</button><button class="opt" data-correct><code>UPDATE … SET likes = likes + 1</code> 한 문장으로 바꾼다</button><button class="opt">읽기 전에 100 ms를 쉰다</button>
+    </div><div class="quiz-exp">읽기와 쓰기를 한 문장으로 합치면 행 잠금이 두 증가를 차례로 처리해 손실이 없다. 기본 READ COMMITTED에서 BEGIN … COMMIT으로 감싸기만 해서는 갱신 손실이 그대로이고, 전체를 SERIALIZABLE로 올리면 막을 수는 있지만 모든 트랜잭션에 철회와 재시도 비용을 지운다. 쉬는 것은 경쟁 창을 옮길 뿐이다.</div></div>
+    <div class="quiz-q"><p>베렌슨 등(1995)이 SQL 표준의 격리 수준 정의에 대해 지적한 것이 <b>아닌</b> 것은?</p><div class="opts">
+      <button class="opt">현상을 적은 문장이 좁게도 넓게도 읽힌다</button><button class="opt">더티 쓰기를 모든 수준에서 막아야 하는데 표에 없다</button><button class="opt">표의 세 현상을 모두 막아도 직렬 가능하지 않은 방식(스냅숏 격리)이 있다</button><button class="opt" data-correct>READ COMMITTED가 더티 읽기를 막지 못한다</button>
+    </div><div class="quiz-exp">READ COMMITTED는 정의상 더티 읽기를 막는다(쓰기 잠금을 커밋까지 쥐고 읽기 전에 공유 잠금을 얻으므로). 나머지 셋은 논문의 핵심 지적이다. 같은 논문이 스냅숏 격리를 정의하고 쓰기 치우침을 보였다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const LV = { NONE: "제어 없음", RU: "READ UNCOMMITTED", RC: "READ COMMITTED", RR: "REPEATABLE READ", SER: "SERIALIZABLE" };
+  const ANAME = { lost: "갱신 손실", dirty: "더티 읽기", nonrep: "반복 불가능 읽기", phantom: "팬텀", none: "이상 없음" };
+  const won = (v) => Math.round(v).toLocaleString("en-US");
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function josa(word, pair) {
+    const s = String(word), ch = s.charCodeAt(s.length - 1), [a, b] = pair.split("/");
+    let has;
+    if (ch >= 0xac00 && ch <= 0xd7a3) has = (ch - 0xac00) % 28 !== 0;
+    else if (/[0-9]$/.test(s)) has = "013678".includes(s[s.length - 1]);
+    else has = /[lmnr]$/i.test(s);
+    return s + (has ? a : b);
+  }
+  function splitSql(text) {
+    const out = [], s = String(text == null ? "" : text);
+    let cur = "", q = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "'") q = !q;
+      if (ch === ";" && !q) { if (cur.trim()) out.push(cur.trim()); cur = ""; } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  function runTransfer(text, crashAfter) {
+    const db = DB.sample("bank"), stmts = splitSql(text), steps = [];
+    const bal = () => DB.sql("SELECT account_id, balance FROM accounts ORDER BY account_id", db).rows.map((r) => r[1]);
+    const before = bal(), n = crashAfter == null ? stmts.length : Math.max(0, Math.min(stmts.length, crashAfter));
+    let inTx = false;
+    for (let i = 0; i < n; i++) {
+      const res = DB.sql(stmts[i], db), k = res.ok ? res.statement : "error";
+      if (res.ok && k === "begin") inTx = true;
+      if (res.ok && (k === "commit" || k === "rollback")) inTx = false;
+      steps.push({ sql: stmts[i], ok: res.ok, msg: res.ok ? (res.message || `${res.rowCount}행`) : res.error, kind: k });
+    }
+    const crashed = n < stmts.length, open = inTx;
+    if (open) DB.sql("ROLLBACK", db);
+    const after = bal();
+    return { steps, crashed, rolledBack: open, before, after, totalBefore: DB.sum(before), totalAfter: DB.sum(after), n: stmts.length };
+  }
+  function isoScenarios() {
+    return {
+      lost: { name: "갱신 손실", init: { A: 10 }, rows: 2, tx: { 1: [{ op: "R", item: "A" }, { op: "W", item: "A", local: -1 }, { op: "C" }], 2: [{ op: "R", item: "A" }, { op: "W", item: "A", local: -2 }, { op: "C" }] }, order: [1, 2, 1, 2, 1, 2] },
+      dirty: { name: "더티 읽기", init: { A: 10 }, rows: 2, tx: { 1: [{ op: "W", item: "A", cur: 5 }, { op: "A" }], 2: [{ op: "R", item: "A" }, { op: "C" }] }, order: [1, 2, 1, 2] },
+      nonrep: { name: "반복 불가능 읽기", init: { A: 10 }, rows: 2, tx: { 1: [{ op: "R", item: "A" }, { op: "R", item: "A" }, { op: "C" }], 2: [{ op: "R", item: "A" }, { op: "W", item: "A", local: -1 }, { op: "C" }] }, order: [1, 2, 2, 2, 1, 1] },
+      phantom: { name: "팬텀", init: { A: 10 }, rows: 2, tx: { 1: [{ op: "Q" }, { op: "Q" }, { op: "C" }], 2: [{ op: "I" }, { op: "C" }] }, order: [1, 2, 2, 1, 1] },
+    };
+  }
+  function isoOpText(o, t) {
+    if (o.op === "R") return `R${t}(${o.item})`;
+    if (o.op === "W") {
+      const v = o.item.toLowerCase(), sg = (d) => (d < 0 ? "−" : "+") + " " + Math.abs(d);
+      return o.set != null ? `W${t}(${o.item} ← ${o.set})` : o.local != null ? `W${t}(${o.item} ← ${v} ${sg(o.local)})` : `W${t}(${o.item} ← ${o.item} ${sg(o.cur)})`;
+    }
+    if (o.op === "Q") return `Q${t}(P)`;
+    if (o.op === "I") return `I${t}(P)`;
+    return o.op + t;
+  }
+  function isoRun(scn, order, level) {
+    const lv = { NONE: -1, RU: 0, RC: 1, RR: 2, SER: 3 }[level], store = Object.assign({}, scn.init), rows = { base: scn.rows || 0, ins: [] };
+    const txs = Object.keys(scn.tx).map(Number).sort((a, b) => a - b), pos = {}, local = {}, undo = {}, locks = {}, status = {};
+    txs.forEach((t) => { pos[t] = 0; local[t] = {}; undo[t] = []; status[t] = "active"; });
+    const req = [], cnt = {};
+    order.forEach((t) => { cnt[t] = cnt[t] || 0; if (scn.tx[t] && cnt[t] < scn.tx[t].length) { req.push([t, cnt[t]]); cnt[t]++; } });
+    txs.forEach((t) => { for (let k = cnt[t] || 0; k < scn.tx[t].length; k++) req.push([t, k]); });
+    const hist = [], waitingOn = {};
+    let waits = 0, deadlocks = 0;
+    const holders = (key) => locks[key] || (locks[key] = {});
+    const blockers = (t, key, mode) => Object.keys(holders(key)).map(Number).filter((u) => u !== t && (mode === "X" || holders(key)[u] === "X"));
+    const grant = (t, key, mode) => { const h = holders(key); if (h[t] !== "X") h[t] = mode; };
+    const release = (t) => { Object.keys(locks).forEach((k) => { delete locks[k][t]; }); };
+    const count = () => rows.base + rows.ins.length;
+    const need = (o) => {
+      if (lv < 0) return [];
+      if (o.op === "R") return lv === 0 ? [] : [[o.item, "S", lv >= 2]];
+      if (o.op === "Q") return lv === 0 ? [] : [["P", "S", lv >= 3]];
+      if (o.op === "W") return [[o.item, "X", true]];
+      if (o.op === "I") return [["P", "X", true]];
+      return [];
+    };
+    const dirtyOf = (t, o) => {
+      if (o.op === "R") return txs.filter((u) => u !== t && status[u] === "active" && undo[u].some((x) => x.item === o.item));
+      return txs.filter((u) => u !== t && status[u] === "active" && rows.ins.includes(u));
+    };
+    const abort = (t, why, e) => {
+      for (let k = undo[t].length - 1; k >= 0; k--) { const u = undo[t][k]; if (u.ins) rows.ins.splice(rows.ins.lastIndexOf(t), 1); else store[u.item] = u.old; }
+      status[t] = "aborted"; release(t); delete waitingOn[t];
+      e.why = why; e.after = Object.assign({}, store);
+    };
+    const exec = (t, o) => {
+      const e = { t, op: o.op, item: o.item || (o.op === "Q" || o.op === "I" ? "P" : null), text: isoOpText(o, t) };
+      if (o.op === "R") { e.from = dirtyOf(t, o); e.val = store[o.item]; local[t][o.item] = e.val; }
+      if (o.op === "Q") { e.from = dirtyOf(t, o); e.val = count(); }
+      if (o.op === "W") {
+        const base = o.set != null ? 0 : o.local != null && local[t][o.item] != null ? local[t][o.item] : store[o.item];
+        const nv = o.set != null ? o.set : base + (o.local != null ? o.local : o.cur);
+        undo[t].push({ item: o.item, old: store[o.item] }); store[o.item] = nv; e.val = nv; e.dep = o.local != null;
+      }
+      if (o.op === "I") { rows.ins.push(t); undo[t].push({ ins: true }); e.val = count(); }
+      if (o.op === "C") { status[t] = "committed"; release(t); }
+      if (o.op === "A") abort(t, "requested", e);
+      hist.push(e);
+    };
+    let guard = 0;
+    while (guard++ < 1000) {
+      if (!txs.some((t) => status[t] === "active" && pos[t] < scn.tx[t].length)) break;
+      let done = false;
+      const seen = new Set();
+      for (const [t, k] of req) {
+        if (seen.has(t) || status[t] !== "active" || k !== pos[t]) continue;
+        seen.add(t);
+        const o = scn.tx[t][k], nd = need(o), bl = [...new Set(nd.flatMap(([key, mode]) => blockers(t, key, mode)))];
+        if (bl.length) {
+          if (!waitingOn[t] || waitingOn[t].k !== k) { waitingOn[t] = { k, on: bl }; waits++; hist.push({ t, op: "wait", text: isoOpText(o, t), on: bl, item: o.item || "P" }); }
+          continue;
+        }
+        nd.forEach(([key, mode, long]) => { if (long) grant(t, key, mode); });
+        delete waitingOn[t];
+        exec(t, o); pos[t]++; done = true; break;
+      }
+      if (!done) {
+        const ws = Object.keys(waitingOn).map(Number);
+        if (!ws.length) break;
+        const victim = Math.max(...ws), e = { t: victim, op: "A", text: `A${victim}` };
+        deadlocks++; abort(victim, "deadlock", e); hist.push(e);
+      }
+    }
+    return { hist, store: Object.assign({}, store), count: count(), committed: txs.filter((t) => status[t] === "committed"), aborted: txs.filter((t) => status[t] === "aborted"), waits, deadlocks, anomalies: isoAnomalies(hist, status) };
+  }
+  function isoAnomalies(hist, status) {
+    const ex = hist.filter((e) => e.op !== "wait"), found = { lost: [], dirty: [], nonrep: [], phantom: [] }, st = status || {};
+    ex.forEach((e, i) => { if ((e.op === "R" || e.op === "Q") && e.from && e.from.length) found.dirty.push({ i, t: e.t, from: e.from[0], item: e.item }); });
+    for (let i = 0; i < ex.length; i++) for (let j = i + 1; j < ex.length; j++) {
+      const a = ex[i], b = ex[j];
+      if (a.t !== b.t || a.item !== b.item || a.op !== b.op || (a.op !== "R" && a.op !== "Q")) continue;
+      const between = ex.slice(i + 1, j);
+      if (between.some((e) => e.t === a.t && (e.op === "W" || e.op === "I" || e.op === a.op) && e.item === a.item)) continue;
+      if (a.val !== b.val) found[a.op === "R" ? "nonrep" : "phantom"].push({ i, j, t: a.t, item: a.item, v1: a.val, v2: b.val });
+    }
+    for (let i = 0; i < ex.length; i++) {
+      const r = ex[i];
+      if (r.op !== "R") continue;
+      for (let j = i + 1; j < ex.length; j++) {
+        const w2 = ex[j];
+        if (w2.op !== "W" || w2.t === r.t || w2.item !== r.item || st[w2.t] === "aborted") continue;
+        const k = ex.findIndex((e, x) => x > j && e.op === "W" && e.t === r.t && e.item === r.item);
+        if (k > 0 && ex[k].dep && st[r.t] === "committed" && !ex.slice(i + 1, k).some((e) => e.t === r.t && e.op === "R" && e.item === r.item)) found.lost.push({ i, j, k, t: r.t, by: w2.t, item: r.item });
+      }
+    }
+    return found;
+  }
+  function isoSerialMatch(scn, run) {
+    const txs = run.committed, sub = { init: scn.init, rows: scn.rows, tx: {} };
+    txs.forEach((t) => { sub.tx[t] = scn.tx[t]; });
+    const reads = (r, t) => r.hist.filter((e) => e.t === t && (e.op === "R" || e.op === "Q")).map((e) => e.val).join(",");
+    const orders = txs.length === 2 ? [[txs[0], txs[1]], [txs[1], txs[0]]] : [txs];
+    for (const o of orders) {
+      const s = isoRun(sub, o.flatMap((t) => scn.tx[t].map(() => t)), "NONE");
+      if (JSON.stringify(s.store) === JSON.stringify(run.store) && s.count === run.count && txs.every((t) => reads(s, t) === reads(run, t))) return { ok: true, order: o };
+    }
+    return { ok: false, order: null };
+  }
+  function interleavings(n1, n2) {
+    const out = [], cur = [];
+    const go = (a, b) => {
+      if (!a && !b) { out.push(cur.slice()); return; }
+      if (a) { cur.push(1); go(a - 1, b); cur.pop(); }
+      if (b) { cur.push(2); go(a, b - 1); cur.pop(); }
+    };
+    go(n1, n2);
+    return out;
+  }
+  function isoMatrix() {
+    const S = isoScenarios(), out = {};
+    for (const key of Object.keys(S)) {
+      const scn = S[key], all = interleavings(scn.tx[1].length, scn.tx[2].length);
+      out[key] = {};
+      for (const lv of ["RU", "RC", "RR", "SER"]) {
+        const d = isoRun(scn, scn.order, lv);
+        let k = 0, dl = 0;
+        all.forEach((o) => { const r = isoRun(scn, o, lv); if (r.anomalies[key].length) k++; if (r.deadlocks) dl++; });
+        out[key][lv] = { def: d.anomalies[key].length > 0, defDeadlock: d.deadlocks > 0, k, n: all.length, dl };
+      }
+    }
+    return out;
+  }
+  function anomPool() {
+    return {
+      sell1: [{ op: "R", item: "A" }, { op: "W", item: "A", local: -1 }, { op: "C" }],
+      sell2: [{ op: "R", item: "A" }, { op: "W", item: "A", local: -2 }, { op: "C" }],
+      look2: [{ op: "R", item: "A" }, { op: "R", item: "A" }, { op: "C" }],
+      undoIn: [{ op: "W", item: "A", cur: 5 }, { op: "A" }],
+      look1: [{ op: "R", item: "A" }, { op: "C" }],
+      count2: [{ op: "Q" }, { op: "Q" }, { op: "C" }],
+      addBook: [{ op: "I" }, { op: "C" }],
+      sellB: [{ op: "R", item: "B" }, { op: "W", item: "B", local: -1 }, { op: "C" }],
+      lookB2: [{ op: "R", item: "B" }, { op: "R", item: "B" }, { op: "C" }],
+    };
+  }
+  function anomProblem(seed) {
+    const P = anomPool(), kinds = ["lost", "dirty", "nonrep", "phantom", "none"], r = DB.rng(seed), want = kinds[r.int(kinds.length)];
+    const pairs = { lost: [["sell1", "sell2"]], dirty: [["undoIn", "look1"], ["undoIn", "look2"]], nonrep: [["look2", "sell1"], ["look2", "sell2"], ["lookB2", "sellB"]], phantom: [["count2", "addBook"]], none: [["look1", "sellB"], ["look2", "sellB"], ["count2", "sell1"], ["sell1", "lookB2"], ["sell1", "sell2"], ["look2", "sell1"], ["count2", "addBook"]] }[want];
+    for (let tries = 0; tries < 400; tries++) {
+      const [a, b] = pairs[r.int(pairs.length)], sw = r() < 0.5, t1 = sw ? b : a, t2 = sw ? a : b;
+      const scn = { init: { A: 10, B: 7 }, rows: 2, tx: { 1: P[t1], 2: P[t2] } };
+      const all = interleavings(P[t1].length, P[t2].length), order = all[r.int(all.length)], run = isoRun(scn, order, "NONE");
+      const found = Object.keys(run.anomalies).filter((k) => run.anomalies[k].length), ans = found.length ? found[0] : "none";
+      if (found.length <= 1 && ans === want) return { scn, order, run, answer: ans, seed };
+    }
+    return null;
+  }
+  function judgeAnom(prob, choice) {
+    const names = { lost: "갱신 손실", dirty: "더티 읽기", nonrep: "반복 불가능 읽기", phantom: "팬텀", none: "이상 없음" }, a = prob.answer, an = prob.run.anomalies;
+    const ex = prob.run.hist.filter((e) => e.op !== "wait"), at = (i) => ex[i].text, T = (t) => "T" + t;
+    let why;
+    if (a === "lost") { const x = an.lost[0]; why = `${josa(T(x.t), "이/가")} ${at(x.i)}로 읽은 뒤 ${josa(T(x.by), "이/가")} ${at(x.j)}로 고쳤는데, ${josa(T(x.t), "이/가")} 옛 값으로 ${josa(at(x.k), "을/를")} 써서 ${T(x.by)}의 갱신을 덮었다.`; }
+    else if (a === "dirty") { const x = an.dirty[0]; why = `${T(x.t)}의 ${josa(at(x.i), "이/가")} 아직 커밋하지 않은 ${T(x.from)}의 쓰기를 읽었다.`; }
+    else if (a === "nonrep") { const x = an.nonrep[0]; why = `${josa(T(x.t), "이/가")} ${josa(x.item, "을/를")} 두 번 읽어 ${josa(x.v1, "과/와")} ${josa(x.v2, "을/를")} 얻었다. 그 사이 다른 트랜잭션이 고치고 커밋했다.`; }
+    else if (a === "phantom") { const x = an.phantom[0]; why = `${josa(T(x.t), "이/가")} 같은 조건으로 두 번 세어 ${x.v1}행과 ${x.v2}행을 얻었다. 그 사이 조건에 맞는 행이 새로 들어왔다.`; }
+    else why = "어느 트랜잭션도 커밋되지 않은 쓰기를 읽거나 남의 갱신을 덮지 않았고, 같은 읽기의 결과도 바뀌지 않았다.";
+    if (choice === a) return { ok: true, answer: a, why };
+    return { ok: false, answer: a, why: (a === "none" ? `${josa(names[choice], "이/가")} 아니다. ` : choice === "none" ? "이상 현상이 있다. " : `${josa(names[choice], "이/가")} 아니라 ${names[a]}이다. `) + why };
+  }
+  function tputSim(n, k, cpu, io, bursts) {
+    const B = Math.max(1, bursts | 0), segs = [], phase = [], start = [], fin = [];
+    for (let i = 0; i < n; i++) { phase.push(0); start.push(null); fin.push(null); }
+    let t = 0, cpuFree = 0, admitted = 0, busy = 0, guard = 0;
+    const ready = [], pend = [];
+    const admit = () => { while (admitted < n && admitted - fin.filter((f) => f != null && f <= t).length < k) { start[admitted] = 0; ready.push(admitted); admitted++; } };
+    admit();
+    while (fin.some((f) => f == null || f > t) && guard++ < 100000) {
+      if (ready.length && cpuFree <= t) {
+        const i = ready.shift(), e = t + cpu;
+        segs.push({ i, kind: "cpu", a: t, b: e }); busy += cpu; phase[i]++; cpuFree = e;
+        if (phase[i] >= 2 * B - 1) { fin[i] = e; pend.push({ i, at: e, done: true }); }
+        else { segs.push({ i, kind: "io", a: e, b: e + io }); phase[i]++; pend.push({ i, at: e + io }); }
+        continue;
+      }
+      const cand = pend.map((x) => x.at).concat(cpuFree > t ? [cpuFree] : []);
+      if (!cand.length) break;
+      t = Math.max(t, Math.min(...cand));
+      const fired = pend.filter((x) => x.at <= t).sort((a, b) => a.at - b.at || a.i - b.i);
+      for (let x = pend.length - 1; x >= 0; x--) if (pend[x].at <= t) pend.splice(x, 1);
+      fired.forEach((ev) => { if (!ev.done) ready.push(ev.i); });
+      admit();
+    }
+    const end = n ? Math.max(...fin) : 0;
+    return { segs, end, fin, throughput: end > 0 ? (n / end) * 1000 : 0, meanResp: n ? DB.mean(fin) : 0, util: end > 0 ? busy / end : 0 };
+  }
+  function fixSim(method, n, delay, seed, opts) {
+    const o = Object.assign({ rtt: 0.5, window: 20, stock: 100 }, opts || {}), r = DB.rng(seed), arr = DB.range(n, () => r() * o.window).sort((a, b) => a - b);
+    let stock = o.stock, ver = 0, retries = 0, waitSum = 0, maxWait = 0, holder = null;
+    const done = new Array(n).fill(null), ev = [], queue = [];
+    const push = (time, i, kind, data) => { ev.push({ time, i, kind, data }); ev.sort((a, b) => a.time - b.time || a.i - b.i); };
+    arr.forEach((a, i) => push(a, i, "start"));
+    while (ev.length) {
+      const e = ev.shift(), i = e.i, t = e.time;
+      if (method === "naive") {
+        if (e.kind === "start") push(t + o.rtt + delay, i, "write", stock);
+        else { stock = e.data - 1; done[i] = t + o.rtt / 2; }
+      } else if (method === "lock") {
+        if (e.kind === "start") { if (holder == null) { holder = i; push(t + o.rtt + delay, i, "write", stock); } else queue.push([i, t]); }
+        else if (e.kind === "write") { stock = e.data - 1; push(t + o.rtt, i, "commit"); }
+        else {
+          done[i] = t + o.rtt / 2; holder = null;
+          if (queue.length) { const [j, at] = queue.shift(), w = t - at; waitSum += w; maxWait = Math.max(maxWait, w); holder = j; push(t + o.rtt + delay, j, "write", stock); }
+        }
+      } else if (method === "atomic") {
+        if (e.kind === "start") push(t + delay, i, "write");
+        else { stock -= 1; done[i] = t + o.rtt / 2; }
+      } else {
+        if (e.kind === "start" || e.kind === "reread") push(t + o.rtt + delay, i, "write", [stock, ver]);
+        else if (e.data[1] === ver) { stock = e.data[0] - 1; ver++; done[i] = t + o.rtt / 2; }
+        else { retries++; push(t + o.rtt, i, "reread"); }
+      }
+    }
+    const lat = done.map((d, i) => d - arr[i]);
+    return { final: stock, lost: n - (o.stock - stock), retries, meanLat: n ? DB.mean(lat) : 0, maxLat: n ? DB.max(lat) : 0, meanWait: n ? waitSum / n : 0, maxWait };
+  }
+
+  /* ---------- 원자성: 이체를 끊어 보기 ---------- */
+  {
+    const PRE = {
+      "at-p1": "BEGIN;\nUPDATE accounts SET balance = balance - 30000 WHERE account_id = 1;\nUPDATE accounts SET balance = balance + 30000 WHERE account_id = 3;\nCOMMIT;",
+      "at-p2": "UPDATE accounts SET balance = balance - 30000 WHERE account_id = 1;\nUPDATE accounts SET balance = balance + 30000 WHERE account_id = 3;",
+      "at-p3": "BEGIN;\nUPDATE accounts SET balance = balance + 120000 WHERE account_id = 3;\nUPDATE accounts SET balance = balance - 120000 WHERE account_id = 1;\nCOMMIT;",
+      "at-p4": "UPDATE accounts SET balance = balance + 120000 WHERE account_id = 3;\nUPDATE accounts SET balance = balance - 120000 WHERE account_id = 1;",
+    };
+    const owners = DB.sql("SELECT owner FROM accounts ORDER BY account_id", DB.sample("bank")).rows.map((r) => r[0]);
+    const kEl = $("at-k");
+    let nStmt = splitSql($("at-sql").value).length;
+    const kGet = ST.range("at-k", (v) => (v >= nStmt ? "장애 없음" : v === 0 ? "첫 문장 전" : `${v}번째 문장 뒤`), () => run());
+    const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const syncMax = () => { nStmt = splitSql($("at-sql").value).length; kEl.max = String(Math.max(1, nStmt)); if (+kEl.value > nStmt) kEl.value = String(nStmt); kGet.set(+kEl.value); };
+    function run() {
+      const k = kGet(), R = runTransfer($("at-sql").value, k >= R0() ? null : k);
+      if (!R.n) { $("at-steps").innerHTML = `<div class="bad">실행할 문장이 없다. SQL을 입력하자.</div>`; }
+      else {
+        let h = R.steps.map((s, i) => `<div class="${s.ok ? "okc" : "bad"}">${i + 1}. ${s.ok ? "✓" : "✗"} ${esc(s.sql.length > 60 ? s.sql.slice(0, 58) + "…" : s.sql)}<br><small>${esc(s.msg)}</small></div>`).join("");
+        if (R.crashed) h += `<div class="cut">⚡ 여기서 장애 — 남은 ${R.n - R.steps.length}개 문장은 실행되지 않았다</div>`;
+        $("at-steps").innerHTML = h;
+      }
+      $("at-bal").innerHTML = `<div class="table-wrap"><table class="result"><thead><tr><th>계좌</th><th>예금주</th><th class="num">잔액</th><th class="num">변화</th></tr></thead><tbody>` +
+        R.after.map((b, i) => { const d = b - R.before[i]; return `<tr${d ? ' class="hl"' : ""}><td class="num">${i + 1}</td><td>${owners[i]}</td><td class="num">${won(b)}</td><td class="num">${d ? (d > 0 ? "+" : "−") + won(Math.abs(d)) : "0"}</td></tr>`; }).join("") +
+        `<tr><td></td><td><b>합계</b></td><td class="num"><b>${won(R.totalAfter)}</b></td><td class="num">${R.totalAfter === R.totalBefore ? "0" : (R.totalAfter > R.totalBefore ? "+" : "−") + won(Math.abs(R.totalAfter - R.totalBefore))}</td></tr></tbody></table></div>`;
+      const diff = R.totalAfter - R.totalBefore;
+      ST.stat("at-o1", `${won(R.totalBefore)} → ${won(R.totalAfter)}${diff ? ` <small style="color:var(--bad)">(${diff > 0 ? "+" : "−"}${won(Math.abs(diff))})</small>` : ""}`);
+      ST.stat("at-o2", R.rolledBack ? (R.crashed ? "커밋 안 된 트랜잭션 취소" : "열린 트랜잭션 취소") : R.crashed ? "취소할 것 없음(이미 커밋)" : "없음(정상 종료)");
+    }
+    const R0 = () => nStmt;
+    Object.keys(PRE).forEach((id) => { $(id).onclick = () => { $("at-sql").value = PRE[id]; nStmt = splitSql(PRE[id]).length; kEl.max = String(Math.max(1, nStmt)); kEl.value = String(id === "at-p1" ? 2 : id === "at-p2" ? 1 : nStmt); kGet.set(+kEl.value); }; });
+    $("at-sql").addEventListener("input", syncMax);
+    $("at-run").onclick = run;
+    run();
+  }
+
+  /* ---------- 동시 실행과 처리량 ---------- */
+  {
+    let R = null, view = null;
+    const N = 8, B = 3;
+    const ioSeg = ST.seg("tp-io", () => calc());
+    const kGet = ST.range("tp-k", (v) => v + "개", () => calc());
+    const cGet = ST.range("tp-c", (v) => (v * 0.05).toFixed(2) + " ms", () => calc());
+    function calc() {
+      R = tputSim(N, kGet(), cGet() * 0.05, Number(ioSeg()), B);
+      ST.stat("tp-o1", DB.dur(R.end / 1000)); ST.stat("tp-o2", ST.num(R.throughput, 0) + "<small>건/초</small>");
+      ST.stat("tp-o3", DB.dur(R.meanResp / 1000)); ST.stat("tp-o4", ST.pct(R.util, 0));
+      if (view) view.redraw();
+    }
+    calc();
+    view = ST.canvas("#cv-tp", (ctx, w, h) => {
+      if (!R) return;
+      const P = ST.palette(), left = w < 480 ? 34 : 44, right = 12, top = 10, rowH = (h - top - 34) / N, X = (v) => left + (v / (R.end || 1)) * (w - left - right);
+      for (let i = 0; i < N; i++) {
+        const y = top + i * rowH;
+        ctx.fillStyle = P.surface; ctx.fillRect(left, y + 3, X(R.fin[i]) - left, rowH - 6);
+        ST.text(ctx, "#" + (i + 1), left - 6, y + rowH / 2, { align: "right", size: 11, color: P.dim, mono: true });
+      }
+      R.segs.forEach((s) => { const y = top + s.i * rowH; ctx.fillStyle = s.kind === "cpu" ? P.accent : P.c2; ctx.globalAlpha = s.kind === "cpu" ? 1 : 0.55; ctx.fillRect(X(s.a), y + 3, Math.max(1, X(s.b) - X(s.a)), rowH - 6); ctx.globalAlpha = 1; });
+      ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(left, h - 24); ctx.lineTo(w - right, h - 24); ctx.stroke();
+      ST.text(ctx, "0", left, h - 12, { align: "center", size: 11, color: P.dim, mono: true });
+      ST.text(ctx, "시간 → " + DB.dur(R.end / 1000), w - right, h - 12, { align: "right", size: 11, color: P.dim });
+    }, { aspect: 0.42, minHeight: 230, maxHeight: 320 });
+  }
+
+  /* ---------- 이상 현상 놀이터 ---------- */
+  const playground = {};
+  {
+    const SC = isoScenarios();
+    let key = "lost", level = "NONE", order = SC.lost.order.slice(), seed = 1;
+    const sSeg = ST.seg("an-s", (v) => { key = v; order = SC[v].order.slice(); draw(); });
+    const lSeg = ST.seg("an-l", (v) => { level = v; draw(); });
+    const tcls = (t) => (t === 1 ? "t1" : "t2");
+    function draw() {
+      const scn = SC[key], cnt = { 1: 0, 2: 0 }, ops = order.map((t) => { const o = scn.tx[t][cnt[t]]; cnt[t]++; return [t, isoOpText(o, t)]; });
+      $("an-req").innerHTML = `<tr><th>#</th><th class="t1">T1</th><th class="t2">T2</th><th>옮기기</th></tr>` + ops.map(([t, s], i) =>
+        `<tr><td class="n">${i + 1}</td><td class="${t === 1 ? "t1" : ""}">${t === 1 ? s : ""}</td><td class="${t === 2 ? "t2" : ""}">${t === 2 ? s : ""}</td><td class="mv"><button data-i="${i}" data-d="-1" ${i === 0 || order[i - 1] === t ? "disabled" : ""} aria-label="위로">↑</button> <button data-i="${i}" data-d="1" ${i === ops.length - 1 || order[i + 1] === t ? "disabled" : ""} aria-label="아래로">↓</button></td></tr>`).join("");
+      const R = isoRun(scn, order, level), dirtyI = new Set(R.anomalies.dirty.map((d) => d.i)), ex = R.hist.filter((e) => e.op !== "wait");
+      let xi = -1;
+      $("an-run").innerHTML = `<tr><th>#</th><th class="t1">T1</th><th class="t2">T2</th></tr>` + R.hist.map((e, i) => {
+        let txt = e.text, cls = "";
+        if (e.op === "wait") { txt = `⏳ ${e.text} 대기 (T${e.on.join(",")}의 잠금)`; cls = "wait"; }
+        else {
+          xi++;
+          if (e.op === "R" || e.op === "Q") txt += ` → ${e.val}`;
+          if (e.op === "W") txt += ` = ${e.val}`;
+          if (e.op === "I") txt += ` (${e.val}행)`;
+          if (e.op === "A") { txt += e.why === "deadlock" ? " (교착 상태 희생자)" : " (취소)"; cls = "ab"; }
+          if (dirtyI.has(xi)) cls = "dirty";
+        }
+        return `<tr><td class="n">${i + 1}</td><td class="${e.t === 1 ? "t1 " + cls : ""}">${e.t === 1 ? txt : ""}</td><td class="${e.t === 2 ? "t2 " + cls : ""}">${e.t === 2 ? txt : ""}</td></tr>`;
+      }).join("");
+      const kinds = Object.keys(R.anomalies).filter((k) => R.anomalies[k].length), m = isoSerialMatch(scn, R);
+      $("an-vars").innerHTML = `처음 <b>A = ${scn.init.A}</b>, 조건 P에 맞는 행 <b>${scn.rows}행</b> &nbsp; → 끝 <b>A = ${R.store.A}</b>, P <b>${R.count}행</b> &nbsp; 커밋 <b>${R.committed.map((t) => "T" + t).join(", ") || "없음"}</b>`;
+      ST.stat("an-o1", kinds.length ? `<span style="color:var(--bad)">✗ ${kinds.map((k) => ANAME[k]).join(", ")}</span>` : `<span style="color:var(--ok)">✓ 없음</span>`);
+      ST.stat("an-o2", m.ok ? `✓ ${m.order.map((t) => "T" + t).join(" → ")}` : "✗ 어느 것과도 다르다");
+      ST.stat("an-o3", `${R.waits}번 / ${R.aborted.length ? R.aborted.map((t) => "T" + t + (R.hist.some((e) => e.op === "A" && e.t === t && e.why === "deadlock") ? "(교착)" : "(요청)")).join(", ") : "없음"}`);
+    }
+    $("an-req").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button"); if (!b || b.disabled) return;
+      const i = +b.dataset.i, j = i + +b.dataset.d; [order[i], order[j]] = [order[j], order[i]]; draw();
+    });
+    $("an-def").onclick = () => { order = SC[key].order.slice(); draw(); };
+    $("an-ser").onclick = () => { order = SC[key].tx[1].map(() => 1).concat(SC[key].tx[2].map(() => 2)); draw(); };
+    $("an-rnd").onclick = () => { const all = interleavings(SC[key].tx[1].length, SC[key].tx[2].length), r = DB.rng(seed++); order = all[r.int(all.length)].slice(); draw(); };
+    playground.set = (k, lv) => { key = k; level = lv; sSeg.set(k, false); lSeg.set(lv, false); order = SC[k].order.slice(); draw(); };
+    draw();
+  }
+
+  /* ---------- 이름 붙이기(직접 해보기) ---------- */
+  {
+    let seed = 1, prob = null, tries = 0, right = 0, answered = false;
+    function show() {
+      prob = anomProblem(seed); answered = false;
+      const ex = prob.run.hist;
+      $("nm-tab").innerHTML = `<tr><th>#</th><th class="t1">T1</th><th class="t2">T2</th></tr>` + ex.map((e, i) => {
+        let txt = e.text;
+        if (e.op === "R" || e.op === "Q") txt += ` → ${e.val}${e.op === "Q" ? "행" : ""}`;
+        if (e.op === "W") txt += ` = ${e.val}`;
+        if (e.op === "I") txt += " (새 행)";
+        return `<tr><td class="n">${i + 1}</td><td class="${e.t === 1 ? "t1" : ""}">${e.t === 1 ? txt : ""}</td><td class="${e.t === 2 ? "t2" : ""}">${e.t === 2 ? txt : ""}</td></tr>`;
+      }).join("");
+      $("nm-vars").innerHTML = `처음 <b>A = 10</b>, <b>B = 7</b>, 조건 P에 맞는 행 <b>2행</b>`;
+      $("nm-msg").className = "practice-msg"; $("nm-msg").textContent = "스케줄을 위에서 아래로 읽고 답을 고르자.";
+      ST.stat("nm-o2", "#" + seed);
+    }
+    $("nm-ans").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button"); if (!b) return;
+      const j = judgeAnom(prob, b.dataset.a);
+      if (!answered) { tries++; if (j.ok) right++; }
+      answered = answered || j.ok;
+      $("nm-msg").className = "practice-msg " + (j.ok ? "ok" : "bad");
+      $("nm-msg").textContent = j.ok ? `맞다. ${j.why} ‘새 문제’로 넘어가자.` : j.why;
+      ST.stat("nm-o1", `${right} / ${tries}`);
+    });
+    $("nm-hint").onclick = () => { const j = judgeAnom(prob, prob.answer); $("nm-msg").className = "practice-msg"; $("nm-msg").textContent = `정답은 ${ANAME[prob.answer]}. ${j.why}`; answered = true; };
+    $("nm-new").onclick = () => { seed++; show(); };
+    show();
+  }
+
+  /* ---------- 격리 수준 × 이상 현상 표 ---------- */
+  {
+    const M = isoMatrix(), keys = ["lost", "dirty", "nonrep", "phantom"], lvs = ["RU", "RC", "RR", "SER"];
+    let mode = "all", sel = null;
+    const mSeg = ST.seg("mx-m", (v) => { mode = v; draw(); });
+    function draw() {
+      let runs = 0, dls = 0;
+      $("mx-tab").innerHTML = `<thead><tr><th>예제</th>${lvs.map((l) => `<th>${LV[l]}</th>`).join("")}</tr></thead><tbody>` + keys.map((k) => `<tr><th>${ANAME[k]}</th>` + lvs.map((l) => {
+        const c = M[k][l], yes = mode === "all" ? c.k > 0 : c.def;
+        runs += mode === "all" ? c.n : 1; dls += mode === "all" ? c.dl : c.defDeadlock ? 1 : 0;
+        const txt = mode === "all" ? `${c.k}/${c.n}${c.dl ? ` <small>(교착 ${c.dl})</small>` : ""}` : yes ? "나타남" : c.defDeadlock ? "막힘 <small>(교착)</small>" : "막힘";
+        return `<td class="${yes ? "yes" : "no"}${sel === k + l ? " sel" : ""}" data-k="${k}" data-l="${l}">${txt}</td>`;
+      }).join("") + "</tr>").join("") + "</tbody>";
+      ST.stat("mx-o1", ST.num(runs, 0) + "<small>번</small>"); ST.stat("mx-o2", ST.num(dls, 0) + "<small>번</small>");
+    }
+    $("mx-tab").addEventListener("click", (ev) => { const td = ev.target.closest("td[data-k]"); if (!td) return; sel = td.dataset.k + td.dataset.l; playground.set(td.dataset.k, td.dataset.l); draw(); });
+    draw();
+  }
+
+  /* ---------- 애플리케이션 대처 비교 ---------- */
+  {
+    let seed = 1, R = null, view = null;
+    const MS = [["naive", "대책 없음"], ["lock", "FOR UPDATE"], ["atomic", "원자적 UPDATE"], ["opt", "버전 열"]];
+    const nGet = ST.range("fx-n", (v) => v + "명", () => calc());
+    const dGet = ST.range("fx-d", (v) => v + " ms", () => calc());
+    function calc() {
+      const n = nGet(), d = dGet();
+      R = MS.map(([m]) => fixSim(m, n, d, seed));
+      $("fx-tab").innerHTML = `<thead><tr><th>방법</th><th class="num">최종 재고</th><th class="num">갱신 손실</th><th class="num">재시도</th><th class="num">평균 시간</th><th class="num">가장 긴 시간</th></tr></thead><tbody>` +
+        R.map((r, i) => `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--c${i + 1});margin-right:6px"></i>${MS[i][1]}</td><td class="num">${r.final}</td><td class="num" style="${r.lost ? "color:var(--bad);font-weight:700" : ""}">${r.lost}</td><td class="num">${r.retries}</td><td class="num">${ST.fmt(r.meanLat, 3)} ms</td><td class="num">${ST.fmt(r.maxLat, 3)} ms</td></tr>`).join("") + "</tbody>";
+      ST.stat("fx-o1", String(seed)); ST.stat("fx-o2", String(100 - n));
+      if (view) view.redraw();
+    }
+    $("fx-seed").onclick = () => { seed++; calc(); };
+    calc();
+    view = ST.canvas("#cv-fix", (ctx, w, h) => {
+      if (!R) return;
+      const P = ST.palette(), ymax = Math.max(1, ...R.map((r) => r.meanLat)) * 1.15;
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 72, h: h - 60 }, { x: [0, 4], y: [0, ymax], xTicks: [], yLabel: "평균 시간(ms)", yFmt: (v) => String(Number(v.toPrecision(3))) });
+      ST.bars(ctx, ch, R.map((r, i) => [i + 0.18, i + 0.82, r.meanLat]), { color: (i) => P["c" + (i + 1)], alpha: 0.9 });
+      R.forEach((r, i) => {
+        const x = ch.X(i + 0.5);
+        ST.text(ctx, w < 480 ? ["없음", "FOR UPD", "원자적", "버전"][i] : MS[i][1], x, h - 30, { align: "center", size: w < 480 ? 10.5 : 12, color: P.dim });
+        ST.text(ctx, ST.fmt(r.meanLat, 3) + " ms", x, ch.Y(r.meanLat) - 9, { align: "center", size: 11, mono: true, color: P.text });
+        if (r.lost) ST.text(ctx, `손실 ${r.lost}`, x, h - 15, { align: "center", size: 11, bold: true, color: P.bad });
+        else if (r.retries) ST.text(ctx, `재시도 ${r.retries}`, x, h - 15, { align: "center", size: 11, color: P.warn });
+      });
+    }, { aspect: 0.45, minHeight: 230, maxHeight: 320 });
+  }
+})();
+</script>
+</body>
+</html>

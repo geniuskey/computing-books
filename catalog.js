@@ -108,6 +108,33 @@ window.COMPUTING_BOOKS = [
     "simulators": 134
   },
   {
+    "id": "databasebook",
+    "title": "DatabaseBook",
+    "subtitle": "데이터베이스",
+    "headline": "수백만 줄에서 한 줄을 바로 찾는 법",
+    "description": "브라우저 안의 SQL 엔진으로 질의를 고쳐 돌리고, B+트리가 쪼개지는 순간을 한 단계씩 보고, 두 트랜잭션을 엇갈려 실행해 이상 현상을 직접 만들어 봅니다. 관계형 모델과 SQL, 정규화, 페이지와 버퍼 풀, B+트리·LSM 트리와 인덱스 설계, 조인 알고리즘과 쿼리 최적화, 격리 수준·잠금·MVCC, 로그와 장애 회복, 복제와 샤딩까지 가상의 온라인 서점 하나를 따라가며 배웁니다.",
+    "stage": "connect",
+    "status": "published",
+    "color": "#0c8599",
+    "colorDark": "#3bc9db",
+    "topics": [
+      "SQL",
+      "정규화",
+      "B+트리·인덱스",
+      "쿼리 최적화",
+      "트랜잭션",
+      "MVCC·회복",
+      "복제·샤딩"
+    ],
+    "motif": "btree",
+    "code": "DBS",
+    "slug": "database",
+    "url": "database/",
+    "legacyUrl": null,
+    "chapters": 24,
+    "simulators": 158
+  },
+  {
     "id": "statbook",
     "title": "StatBook",
     "subtitle": "통계와 데이터 분석",
@@ -183,29 +210,6 @@ window.COMPUTING_BOOKS = [
     "legacyUrl": null,
     "chapters": 21,
     "simulators": 62
-  },
-  {
-    "id": "databasebook",
-    "code": "DBS",
-    "title": "DatabaseBook",
-    "subtitle": "데이터베이스",
-    "headline": "수백만 줄에서 한 줄을 바로 찾는 법",
-    "description": "SQL, 인덱스, 트랜잭션.",
-    "stage": "connect",
-    "status": "planned",
-    "color": "#0c8599",
-    "colorDark": "#3bc9db",
-    "topics": [
-      "SQL",
-      "인덱스",
-      "트랜잭션"
-    ],
-    "motif": "btree",
-    "slug": "database",
-    "url": "#",
-    "legacyUrl": null,
-    "chapters": 0,
-    "simulators": 0
   }
 ];
 window.COMPUTING_MAP = {

@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>복제 · DatabaseBook</title>
+<meta name="description" content="동기·비동기·반동기 복제의 커밋 지연과 장애 때 잃는 커밋, 복제 지연이 만드는 이상한 읽기, 스플릿 브레인과 펜싱 토큰, 마지막 쓰기 승리, 리더 없는 복제의 정족수를 시뮬레이션으로 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .rp-ev td, .rp-ev th { font-size: 13.5px; }
+  .rp-ev td.mono { font-family: var(--mono); }
+  .rp-ev tr.w td:first-child { color: var(--c1); font-weight: 700; }
+  .rp-ev tr.r td:first-child { color: var(--c2); font-weight: 700; }
+  #sp-opts .btn.on { outline: 2px solid var(--accent); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="replication">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 19</div>
+    <h1>복제</h1>
+    <p class="lead">책다락의 주문 데이터베이스가 서버 한 대에만 있다고 해 보자. 그 서버의 전원 공급 장치가 고장 나면 고칠 때까지 아무도 책을 사지 못하고, 디스크가 망가지면 마지막 백업 이후의 주문이 사라진다. 피크 때 초당 2,500건씩 들어오는 페이지 조회도 모두 그 한 대가 받아야 한다. 해결책은 같은 데이터를 여러 서버에 두는 것이다. 그런데 사본이 둘 이상이 되는 순간 새 질문이 생긴다. 사본을 언제 맞출 것인가, 맞추는 동안 읽으면 무엇이 보이는가, 원본 서버가 죽으면 누가 이어받는가, 두 곳에서 동시에 고치면 누가 이기는가. 이 장은 이 질문들을 하나씩 시뮬레이션으로 돌려 본다.</p>
+    <ul class="objectives">
+      <li>리더-팔로워 복제의 구조와 복제 로그의 세 방식(문장 기반·행 기반·WAL 전송)을 비교한다.</li>
+      <li>동기·비동기·반동기 복제의 커밋 지연을 왕복 시간으로 계산하고, 리더 장애 때 잃는 커밋을 센다.</li>
+      <li>복제 지연이 만드는 자기 쓰기 읽기·단조 읽기·일관된 접두사 읽기 위반을 알아보고, 읽기 경로를 바꿔 막는다.</li>
+      <li>장애 조치에서 스플릿 브레인이 생기는 과정과 펜싱 토큰이 막는 방법을 설명한다.</li>
+      <li>다중 리더의 마지막 쓰기 승리가 쓰기를 조용히 버리는 것을 보고, 정족수 w + r &gt; n의 뜻과 한계를 확률로 확인한다.</li>
+    </ul>
+  </header>
+
+  <section id="why">
+    <h2>복제는 무엇을 사는가</h2>
+    <p><span class="term">복제</span><span class="en">(replication)</span>는 같은 데이터의 사본을 네트워크로 이어진 여러 서버에 두고 계속 맞추는 일이다. 사본 하나하나를 <span class="term">복제본</span><span class="en">(replica)</span>이라고 한다. 복제로 얻으려는 것은 세 가지다.</p>
+    <ul>
+      <li><b>가용성</b>: 서버 한 대가 죽어도 다른 사본이 이어받아 서비스가 계속된다.</li>
+      <li><b>읽기 확장</b>: 읽기 질의를 여러 사본에 나눠 보낸다. 책다락처럼 조회가 주문보다 훨씬 많은 서비스에 잘 맞는다.</li>
+      <li><b>지연 줄이기</b>: 사용자와 가까운 지역에 사본을 둔다. 이 책의 가정으로 데이터센터 안 왕복은 0.5 ms, 대륙 간 왕복은 150 ms다. 해외 독자가 매번 대륙을 건너 읽으면 페이지마다 150 ms 이상이 더 든다.</li>
+    </ul>
+    <p>데이터가 한 번 쓰이고 바뀌지 않는다면 복제는 쉽다. 복사해 두면 끝이다. 어려움은 전부 <b>바뀌는 데이터</b>에서 나온다. 가장 널리 쓰는 방법은 쓰기를 받는 서버를 하나로 정하는 것이다. 이 서버를 <span class="term">리더</span><span class="en">(leader, 주 서버·primary라고도 한다)</span>, 나머지를 <span class="term">팔로워</span><span class="en">(follower, 대기 서버·standby·replica라고도 한다)</span>라고 부르고, 이 방식을 <span class="term">리더-팔로워 복제</span><span class="en">(leader-follower replication)</span>라고 한다.</p>
+    <ol>
+      <li>클라이언트의 쓰기는 모두 리더로 간다. 리더는 바뀐 내용을 자기 저장소에 쓰고, 같은 내용을 <b>복제 로그</b>로 팔로워들에게 보낸다.</li>
+      <li>팔로워는 로그를 <b>리더가 쓴 순서대로</b> 받아 자기 사본에 적용한다. 그래서 각 팔로워는 리더 로그의 어느 지점(로그 순서 번호, <a href="recovery.html">18장</a>의 LSN)까지를 반영한 상태다.</li>
+      <li>읽기는 리더나 팔로워 어디에서나 할 수 있다. 다만 팔로워는 리더보다 뒤처져 있을 수 있다.</li>
+    </ol>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:560px" role="img" aria-label="애플리케이션이 리더에 쓰고, 리더가 복제 로그를 같은 데이터센터의 팔로워 F1과 다른 대륙의 팔로워 F2에 보내는 구조. F1은 LSN 104까지, F2는 LSN 101까지 적용했다">
+        <rect x="20" y="105" width="130" height="56" rx="8" class="f-elev s-line"/>
+        <text x="85" y="130" text-anchor="middle" class="t" style="font-weight:700">애플리케이션</text>
+        <text x="85" y="149" text-anchor="middle" class="t-dim" style="font-size:12px">책다락 서버</text>
+        <rect x="250" y="20" width="170" height="74" rx="8" class="f-acc-soft s-acc"/>
+        <text x="335" y="48" text-anchor="middle" class="t" style="font-weight:700">리더 (서울 DC)</text>
+        <text x="335" y="70" text-anchor="middle" class="t-dim" style="font-size:12px">쓰기와 읽기를 받는다</text>
+        <g class="t-mono" style="font-size:12px">
+          <rect x="250" y="106" width="42" height="26" class="f-ok-soft s-line"/><text x="271" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">101</text>
+          <rect x="292" y="106" width="42" height="26" class="f-ok-soft s-line"/><text x="313" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">102</text>
+          <rect x="334" y="106" width="42" height="26" class="f-ok-soft s-line"/><text x="355" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">103</text>
+          <rect x="376" y="106" width="42" height="26" class="f-ok-soft s-line"/><text x="397" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">104</text>
+        </g>
+        <text x="335" y="152" text-anchor="middle" class="t-dim" style="font-size:12px">복제 로그 (LSN 순서)</text>
+        <rect x="570" y="20" width="200" height="74" rx="8" class="f-surface s-line"/>
+        <text x="670" y="44" text-anchor="middle" class="t" style="font-weight:700">팔로워 F1 (같은 DC)</text>
+        <text x="670" y="64" text-anchor="middle" class="t-dim" style="font-size:12px">왕복 0.5 ms</text>
+        <text x="670" y="84" text-anchor="middle" class="t-acc t-mono" style="font-size:12px">LSN 104까지 적용</text>
+        <rect x="570" y="180" width="200" height="74" rx="8" class="f-surface s-line"/>
+        <text x="670" y="204" text-anchor="middle" class="t" style="font-weight:700">팔로워 F2 (다른 대륙)</text>
+        <text x="670" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">왕복 150 ms</text>
+        <text x="670" y="244" text-anchor="middle" class="t-acc t-mono" style="font-size:12px">LSN 101까지 적용</text>
+        <line x1="150" y1="118" x2="242" y2="72" class="s-acc" stroke-width="2.2"/><polygon points="250,68 240,77 236,69" class="f-acc"/>
+        <text x="178" y="84" class="t-acc" style="font-size:12px;font-weight:700">쓰기</text>
+        <line x1="420" y1="55" x2="560" y2="55" class="s-line" stroke-width="2"/><polygon points="569,55 559,60 559,50" style="fill:var(--text-dim)"/>
+        <text x="492" y="46" text-anchor="middle" class="t-dim" style="font-size:12px">복제 로그</text>
+        <line x1="420" y1="84" x2="562" y2="190" class="s-line" stroke-width="2"/><polygon points="569,196 558,193 564,185" style="fill:var(--text-dim)"/>
+        <line x1="150" y1="150" x2="560" y2="228" class="s-line" stroke-width="1.6" stroke-dasharray="6 5"/><polygon points="569,230 559,233 561,223" style="fill:var(--text-dim)"/>
+        <text x="330" y="212" class="t-dim" style="font-size:12px">읽기 (뒤처진 값일 수 있다)</text>
+      </svg></div>
+      <figcaption><b>그림 19-1.</b> 리더-팔로워 복제. 쓰기는 리더로만 가고, 리더는 복제 로그를 LSN 순서로 팔로워에 보낸다. 같은 순간에도 팔로워마다 반영한 위치가 다르다. F2에서 읽으면 LSN 102~104의 변경이 아직 보이지 않는다.</figcaption>
+    </figure>
+    <div class="callout warn"><strong>복제는 백업이 아니다</strong><p>복제는 바뀐 내용을 가능한 한 빨리 모든 사본에 퍼뜨린다. 누군가 WHERE를 빠뜨린 <code>DELETE</code>를 실행하면 그 삭제도 몇 밀리초 안에 모든 팔로워로 퍼진다. 실수로 지운 데이터를 되살리는 것은 과거 시점으로 돌아갈 수 있는 백업과 시점 복구(<a href="recovery.html">18장</a>)의 일이다. 복제는 서버가 죽는 장애를 견디게 해 주고, 백업은 사람과 프로그램의 실수를 되돌리게 해 준다.</p></div>
+  </section>
+
+  <section id="log">
+    <h2>복제 로그: 무엇을 보내는가</h2>
+    <p>리더가 팔로워에게 “무엇이 바뀌었는지”를 알리는 방법은 크게 셋이다. 차이는 로그에 담는 것이 <b>명령</b>이냐, <b>바뀐 행</b>이냐, <b>바뀐 바이트</b>냐다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>방식</th><th>로그에 담는 것</th><th>장점</th><th>약점</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">문장 기반 복제</span><span class="en">(statement-based replication)</span></td><td>실행한 SQL 문장 그대로</td><td>로그가 작다. 행 백만 개를 고치는 UPDATE도 한 줄이다</td><td>같은 문장이 다른 결과를 낼 수 있다(NOW(), 난수, ORDER BY 없는 LIMIT, 동시에 실행된 자동 증가)</td></tr>
+        <tr><td><span class="term">행 기반 복제</span><span class="en">(row-based replication, 논리 복제)</span></td><td>바뀐 행의 이전 값·새 값(기본 키로 식별)</td><td>결과가 결정적이다. 저장 형식과 무관해 버전이 다른 서버나 다른 시스템(검색 색인, 분석 저장소)으로도 보낼 수 있다</td><td>큰 UPDATE는 로그가 행 수만큼 커진다</td></tr>
+        <tr><td><span class="term">WAL 전송</span><span class="en">(WAL shipping, 물리 복제)</span></td><td>회복용 선행 기록 로그(<a href="recovery.html">18장</a>)의 바이트 그대로: 어느 페이지의 어느 위치가 어떻게 바뀌었나</td><td>회복 코드를 그대로 쓴다. 팔로워가 리더와 바이트 단위로 같은 사본이 된다</td><td>저장 형식에 묶여 리더와 팔로워의 DBMS 버전이 대개 같아야 한다</td></tr>
+      </tbody>
+    </table></div>
+    <p>문장 기반 복제의 함정을 보자. 리더에서 아래 문장을 실행해 로그에 그대로 적으면, 팔로워는 몇 밀리초 뒤 같은 문장을 다시 실행한다.</p>
+<pre class="codebox"><span class="k">UPDATE</span> members <span class="k">SET</span> last_login = NOW() <span class="k">WHERE</span> member_id = <span class="n">7</span>;      <span class="c">-- 팔로워가 실행하는 시각의 NOW()가 들어간다</span>
+<span class="k">INSERT INTO</span> coupons (member_id, code)
+<span class="k">SELECT</span> member_id, md5(random()::text) <span class="k">FROM</span> members;            <span class="c">-- 사본마다 다른 쿠폰 번호가 생긴다</span></pre>
+    <p>사본마다 값이 달라지면 그 뒤로는 무엇이 맞는지 알 수 없다. 그래서 문장 기반 복제를 쓰는 시스템은 이런 함수를 미리 값으로 바꿔 적거나, 위험한 문장만 행 기반으로 적는다. MySQL은 바이너리 로그 형식을 <code>binlog_format</code>으로 STATEMENT·ROW·MIXED 가운데 고르며, 5.7.7부터 기본값이 ROW다. PostgreSQL의 스트리밍 복제는 WAL을 그대로 보내는 물리 복제이고, 10부터는 행 단위 변경을 보내는 논리 복제도 내장되어 있다.</p>
+    <p>어느 방식이든 공통점이 있다. 로그에는 순서가 있고, 팔로워는 그 순서대로 적용한다. 그래서 한 팔로워의 상태는 언제나 “리더 로그의 앞부분 LSN k까지”로 요약된다. 이 성질이 뒤의 모든 절에서 쓰인다.</p>
+  </section>
+
+  <section id="sync">
+    <h2>동기·비동기·반동기: 언제 커밋을 알리는가</h2>
+    <p>리더는 트랜잭션의 로그를 자기 디스크에 쓴 뒤 클라이언트에게 “커밋됐다”고 알린다. 복제가 있으면 질문이 하나 더 생긴다. <b>팔로워가 그 로그를 받았다는 확인을 기다린 뒤에 알릴 것인가?</b></p>
+    <ul>
+      <li><span class="term">비동기 복제</span><span class="en">(asynchronous replication)</span>: 기다리지 않는다. 로그를 보내기만 하고 바로 커밋을 알린다. 빠르지만, 리더가 그 직후 죽으면 팔로워에 닿지 못한 커밋은 사라진다.</li>
+      <li><span class="term">동기 복제</span><span class="en">(synchronous replication)</span>: 정해 둔 팔로워가 로그를 받아 디스크에 썼다고 확인해 줄 때까지 기다린다. 커밋을 알린 거래는 적어도 두 곳에 있지만, 커밋마다 왕복 시간이 더해지고 그 팔로워가 멈추면 쓰기도 멈춘다.</li>
+      <li><span class="term">반동기 복제</span><span class="en">(semi-synchronous replication)</span>: 팔로워 여럿 가운데 <b>하나</b>의 확인만 기다린다. 가까운 팔로워 하나가 응답하면 되므로 지연이 작고, 커밋된 거래는 적어도 한 팔로워에 있다. MySQL의 반동기 복제가 이 방식이며, 정해진 시간(기본 10초) 안에 확인이 없으면 비동기로 돌아간다.</li>
+    </ul>
+    <p>커밋 지연을 어림해 보자. 이 장에서는 로그를 디스크에 쓰는 시간을 SSD 접근 한 번(0.1 ms)으로 가정한다. 팔로워를 기다리면 로그가 가서 팔로워 디스크에 쓰이고 확인이 돌아오는 왕복이 더해진다.</p>
+    <div class="formula">\[ T_{\text{커밋}} = t_{\text{쓰기}} + \text{RTT} + t_{\text{쓰기}} \]<div class="where">리더 디스크 쓰기, 팔로워까지 왕복, 팔로워 디스크 쓰기. 비동기면 첫 항만 남는다.</div></div>
+    <p>비동기는 0.1 ms다. 같은 데이터센터의 F1 하나를 기다리면 0.1 + 0.5 + 0.1 = 0.7 ms로, 비동기보다 7배지만 여전히 1 ms 아래다. 다른 대륙의 F2까지 기다리면 0.1 + 150 + 0.1 = 150.2 ms가 된다. 한 연결에서 트랜잭션을 차례로 커밋한다면 1초에 많아야 1000 / 150.2 ≈ 6.7번이다. 원거리 동기 복제는 쓰기 처리량을 왕복 시간에 묶어 버린다.</p>
+    <p>PostgreSQL에서는 리더의 설정 두 줄로 이것을 정한다(<code>ANY</code> 문법은 10부터).</p>
+<pre class="codebox"><span class="c"># postgresql.conf (리더)</span>
+synchronous_standby_names = <span class="s">'ANY 1 (f1, f2)'</span>   <span class="c"># f1, f2 가운데 먼저 확인한 하나를 기다린다</span>
+synchronous_commit = <span class="k">on</span>                         <span class="c"># 팔로워가 WAL을 디스크에 쓰면 확인한다</span>
+<span class="c"># remote_apply(9.6부터): 팔로워가 변경을 적용해 읽기에 보일 때까지 기다린다</span>
+<span class="c"># local 또는 off: 팔로워를 기다리지 않는다(비동기)</span></pre>
+    <p><code>on</code>은 팔로워가 로그를 <b>디스크에 썼다</b>는 뜻이지 <b>적용했다</b>는 뜻이 아니다. 동기 팔로워라도 커밋 직후 거기서 읽으면 아직 옛 값이 보일 수 있다. 읽기까지 맞추려면 <code>remote_apply</code>가 필요하고, 그만큼 더 기다린다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">팔로워 F1(같은 DC)과 F2(다른 대륙) <b>둘 다</b>의 확인을 기다리는 동기 복제에서 커밋 지연은 대략 얼마인가?</p><p class="wi-hint">아래 시뮬레이터에서 모드를 ‘동기(모두)’로, F2 위치를 ‘다른 대륙’으로 두고 평균 커밋 지연을 보자.</p><div class="opts">
+      <button class="opt">0.7 ms. 가까운 F1이 먼저 확인한다</button><button class="opt">75 ms. 편도 시간만 든다</button><button class="opt" data-correct>약 150 ms. 가장 느린 F2의 왕복을 기다린다</button><button class="opt">300 ms. 두 팔로워의 왕복을 더한다</button>
+    </div><div class="quiz-exp">로그는 두 팔로워에 동시에 보내므로 왕복 시간을 더하지 않는다. 모두를 기다리면 가장 늦게 오는 확인, 곧 F2의 왕복 150 ms에 디스크 쓰기 두 번을 더한 약 150.2 ms가 커밋 지연이다. F1 하나만 기다리는 반동기라면 0.7 ms다.</div></div>
+
+    <div class="sim" id="sim-sync">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>커밋 지연과 장애 때 잃는 커밋</h3></div>
+      <div class="sim-view"><canvas id="cv-sync"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>커밋 확인 · 새 리더에 있음</span><span><i style="background:var(--bad)"></i>커밋 확인 · 새 리더에 없음(잃음)</span><span><i style="background:var(--warn)"></i>확인 전(결과를 모름)</span><span><i style="background:var(--text-faint)"></i>팔로워에 닿는 선</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>복제 모드</span><div class="seg" id="sy-mode"><button data-value="async" class="on">비동기</button><button data-value="semi">반동기(하나)</button><button data-value="sync">동기(모두)</button></div></div>
+        <div class="ctrl"><span>F2 위치</span><div class="seg" id="sy-f2"><button data-value="far" class="on">다른 대륙 150 ms</button><button data-value="near">같은 DC 0.5 ms</button></div></div>
+        <label class="ctrl"><span>복제 지연(팔로워가 밀린 시간) <output id="sy-lag-out"></output></span><input type="range" id="sy-lag" min="0" max="1000" step="50" value="500"></label>
+        <label class="ctrl"><span>초당 커밋 <output id="sy-rate-out"></output></span><input type="range" id="sy-rate" min="10" max="200" step="10" value="40"></label>
+        <div class="btn-row"><button class="btn" id="sy-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균 커밋 지연</span><span class="v" id="sy-o1">—</span></div>
+        <div class="stat"><span class="k">99번째 백분위</span><span class="v" id="sy-o2">—</span></div>
+        <div class="stat"><span class="k">장애 때 잃은 커밋</span><span class="v" id="sy-o3">—</span></div>
+        <div class="stat"><span class="k">결과를 모르는 거래</span><span class="v" id="sy-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 비동기에서 복제 지연을 0에서 1,000 ms로 올리며 ‘잃은 커밋’이 초당 커밋 × 지연 근처로 늘어나는 것을 보자. ② 반동기로 바꾸면 잃은 커밋이 0이 되는 대신 커밋 지연에 복제 지연이 그대로 더해진다. ③ 동기(모두)에서 F2를 다른 대륙으로 두면 평균 지연이 150 ms를 넘는다. <b>모형:</b> 거래는 무작위 간격(포아송)으로 도착하고, 디스크 쓰기 0.1 ms, 네트워크 편도는 왕복의 절반 ±10%다. 팔로워는 로그를 LSN 순서대로만 받는다. 5초에 리더가 죽으면 가장 앞선 팔로워를 승격하고, 커밋을 확인받았지만 그 팔로워에 없는 거래를 ‘잃은 커밋’으로 센다.</div>
+    </div>
+    <p>비동기에서 잃는 양은 간단히 어림할 수 있다. 팔로워가 L초 뒤처져 있으면 리더가 죽는 순간 마지막 L초 동안 커밋한 거래가 팔로워에 없다. 피크의 초당 주문 40건, 지연 0.5초면 약 40 × 0.5 = 20건이다. 시뮬레이터의 기본 설정이 이 상황이다. 반대로 반동기·동기에서는 커밋을 확인받은 거래가 적어도 한 팔로워에 있고, 팔로워는 로그를 순서대로 받으므로 <b>가장 앞선 팔로워</b>를 승격하면 확인받은 거래를 모두 가지고 있다. 그래서 장애 조치 때 “가장 앞선 팔로워를 고른다”는 규칙이 중요하다.</p>
+    <p>‘결과를 모르는 거래’도 눈여겨보자. 리더가 로그를 썼지만 확인을 보내기 전에 죽은 거래다. 클라이언트는 오류만 받으므로 커밋됐는지 알 수 없다. 이 거래는 새 리더에 있을 수도, 없을 수도 있다. 그래서 주문 같은 요청은 다시 보내도 두 번 처리되지 않게 멱등성 키를 붙여 재시도한다(<a href="apps.html">23장</a>).</p>
+  </section>
+
+  <section id="lag">
+    <h2>복제 지연과 이상한 읽기</h2>
+    <p>민지가 책다락에 리뷰를 쓰고 “등록” 버튼을 누른다. 쓰기는 리더로 가서 커밋되고, 화면은 리뷰 목록으로 넘어간다. 그런데 목록은 읽기 부하를 덜려고 팔로워에서 읽어 오고, 그 팔로워는 아직 민지의 리뷰를 받지 못했다. 민지에게는 방금 쓴 리뷰가 사라진 것처럼 보인다. 리더와 팔로워의 차이를 <span class="term">복제 지연</span><span class="en">(replication lag)</span>이라고 한다. 평소에는 밀리초 단위지만 팔로워에 부하가 몰리거나 네트워크가 막히면 몇 초, 몇 분까지 늘어난다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="민지가 리더에 리뷰를 쓴 뒤, 아직 그 변경을 받지 못한 팔로워 2에서 읽어 리뷰가 보이지 않는 시간 흐름">
+        <text x="20" y="64" class="t" style="font-weight:700">리더</text>
+        <text x="20" y="134" class="t" style="font-weight:700">팔로워 1</text>
+        <text x="20" y="204" class="t" style="font-weight:700">팔로워 2</text>
+        <line x1="110" y1="60" x2="780" y2="60" class="s-axis"/><line x1="110" y1="130" x2="780" y2="130" class="s-axis"/><line x1="110" y1="200" x2="780" y2="200" class="s-axis"/>
+        <circle cx="180" cy="60" r="7" class="f-acc"/>
+        <text x="180" y="34" text-anchor="middle" class="t-acc" style="font-size:12.5px;font-weight:700">민지: 리뷰 쓰기 (LSN 102)</text>
+        <line x1="184" y1="66" x2="296" y2="124" class="s-line" stroke-width="1.6"/><polygon points="302,127 291,126 296,118" style="fill:var(--text-dim)"/>
+        <circle cx="302" cy="130" r="5" class="f-ok-soft s-line"/>
+        <line x1="184" y1="66" x2="614" y2="195" class="s-line" stroke-width="1.6"/><polygon points="622,197 611,199 614,190" style="fill:var(--text-dim)"/>
+        <circle cx="622" cy="200" r="5" class="f-ok-soft s-line"/>
+        <rect x="184" y="214" width="438" height="14" rx="3" class="f-warn-soft"/>
+        <text x="403" y="225" text-anchor="middle" class="t-dim" style="font-size:11.5px">팔로워 2의 복제 지연</text>
+        <rect x="380" y="186" width="100" height="28" rx="6" class="f-bad-soft s-line"/>
+        <text x="430" y="205" text-anchor="middle" class="t" style="font-size:12.5px;font-weight:700">리뷰 없음!</text>
+        <text x="430" y="172" text-anchor="middle" class="t-dim" style="font-size:12px">민지가 목록 읽기</text>
+        <rect x="660" y="186" width="110" height="28" rx="6" class="f-ok-soft s-line"/>
+        <text x="715" y="205" text-anchor="middle" class="t" style="font-size:12.5px;font-weight:700">리뷰 보임</text>
+        <text x="715" y="172" text-anchor="middle" class="t-dim" style="font-size:12px">다시 읽기</text>
+        <text x="760" y="85" text-anchor="end" class="t-dim" style="font-size:12px">시간 →</text>
+      </svg></div>
+      <figcaption><b>그림 19-2.</b> 자기 쓰기 읽기 위반. 쓰기는 커밋됐지만 팔로워 2에는 아직 닿지 않았다. 그 사이 팔로워 2에서 읽은 민지에게는 자기 리뷰가 보이지 않는다. 기다리면 결국 보인다.</figcaption>
+    </figure>
+    <p>쓰기를 멈추고 기다리면 모든 팔로워가 결국 같은 상태가 된다. 이 약속을 <span class="term">결과적 일관성</span><span class="en">(eventual consistency)</span>이라고 한다. “결국”이 언제인지는 약속하지 않으므로 그 사이에 무엇이 보이는지를 따로 정해야 한다. 흔히 문제가 되는 것은 세 가지다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>보장</th><th>깨지면 보이는 일</th><th>흔한 해결</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">자기 쓰기 읽기</span><span class="en">(read-your-writes)</span></td><td>내가 쓴 것이 내게 안 보인다(그림 19-2)</td><td>자기가 고친 데이터는 리더에서 읽기, 쓴 LSN 이상을 반영한 복제본에서만 읽기</td></tr>
+        <tr><td><span class="term">단조 읽기</span><span class="en">(monotonic reads)</span></td><td>한 번 보인 글이 새로 고치자 사라진다. 덜 뒤처진 복제본에서 읽은 뒤 더 뒤처진 복제본에서 읽은 경우다</td><td>사용자를 복제본 하나에 고정(세션 고정), 지금까지 본 LSN 이상인 복제본에서만 읽기</td></tr>
+        <tr><td><span class="term">일관된 접두사 읽기</span><span class="en">(consistent prefix reads)</span></td><td>답글이 원글보다 먼저 보인다. 원인과 결과가 서로 다른 파티션에 있어 따로 복제될 때 생긴다</td><td>인과 관계가 있는 쓰기를 같은 파티션에 두기, 의존 관계를 추적하기</td></tr>
+      </tbody>
+    </table></div>
+    <p>해결책의 공통 재료는 LSN이다. 클라이언트가 자기가 쓰거나 읽은 가장 큰 LSN을 기억해 두고, 그 LSN 이상을 반영한 복제본에서만 읽으면(필요하면 따라올 때까지 기다리면) 앞의 두 보장이 함께 지켜진다. PostgreSQL이라면 리더에서 커밋 직후 <code>pg_current_wal_lsn()</code>을 받아 두고, 팔로워에서 <code>pg_last_wal_replay_lsn()</code>이 그 값 이상인지 확인한다. 대가는 기다리는 시간이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">“글을 쓴 뒤 1초 동안은 리더에서 읽고, 그 뒤로는 아무 팔로워에서 읽는다”로 바꿨다. 그런데 평균 복제 지연이 2초라면 무슨 일이 생길까?</p><p class="wi-hint">아래 시뮬레이터에서 전략을 ‘1초 동안 리더’로, 평균 지연을 2,000 ms로 두자.</p><div class="opts">
+      <button class="opt">아무 문제 없다. 리더에서 한 번 읽었으니 계속 보인다</button><button class="opt" data-correct>1초가 지나 팔로워로 넘어가는 순간 방금까지 보이던 글이 사라질 수 있다</button><button class="opt">팔로워에서 읽을 때마다 리더보다 새 값이 보인다</button><button class="opt">리더 부하가 0이 된다</button>
+    </div><div class="quiz-exp">처음 1초는 리더에서 읽어 글이 보인다. 1초 뒤 팔로워로 넘어가면 그 팔로워가 아직 글을 받지 못했을 확률이 e^(−1/2) ≈ 61%나 된다. 한 번 보인 글이 사라지는 단조 읽기 위반이다. 리더에서 읽는 기간은 복제 지연의 최댓값보다 길어야 한다.</div></div>
+
+    <div class="sim" id="sim-lag">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>읽기 경로를 바꿔 이상한 읽기 막기</h3></div>
+      <div class="sim-view"><canvas id="cv-lag"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>시뮬레이션: 자기 글이 안 보인 비율</span><span><i style="background:var(--c2)"></i>이론: 아무 팔로워 e^(−t/평균 지연)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>읽기 전략</span><div class="seg" id="lg-st"><button data-value="any" class="on">아무 팔로워</button><button data-value="sticky">세션 고정</button><button data-value="leader">1초 동안 리더</button><button data-value="lsn">LSN 기다리기</button></div></div>
+        <label class="ctrl"><span>평균 복제 지연 <output id="lg-lag-out"></output></span><input type="range" id="lg-lag" min="50" max="3000" step="50" value="300"></label>
+        <div class="btn-row"><button class="btn" id="lg-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">자기 쓰기 읽기 위반</span><span class="v" id="lg-o1">—</span></div>
+        <div class="stat"><span class="k">단조 읽기 위반</span><span class="v" id="lg-o2">—</span></div>
+        <div class="stat"><span class="k">리더가 받은 읽기</span><span class="v" id="lg-o3">—</span></div>
+        <div class="stat"><span class="k">읽기당 평균 대기</span><span class="v" id="lg-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘아무 팔로워’에서 막대가 이론 곡선을 따라 줄어드는지 보자. ② ‘세션 고정’은 단조 읽기 위반을 0으로 만들지만 자기 쓰기 읽기 위반은 그대로다. ③ ‘1초 동안 리더’는 지연이 짧을 때는 완벽하지만 지연을 2,000 ms로 올리면 두 위반이 다시 나타난다. ④ ‘LSN 기다리기’는 위반이 0인 대신 대기 시간이 생긴다. <b>모형:</b> 사용자 3,000명이 각자 글을 하나 쓰고, 그 뒤 평균 300 ms 간격으로 다섯 번 읽는다. 팔로워 3개가 그 글을 적용하는 시각은 서로 독립인 지수 분포(평균 = 복제 지연)다. 단조 읽기 위반은 이미 한 번 본 글이 다음 읽기에서 안 보인 경우를, 비율은 그런 기회가 있었던 읽기 수로 나눠 센다.</div>
+    </div>
+
+    <p>표의 정의를 외우는 것보다 실제 기록에서 알아보는 것이 중요하다. 아래 문제는 리더 로그 두 개(파티션 P1, P2)와 복제본 세 개(R1~R3)가 있는 책다락 게시판의 기록이다. 복제본은 파티션마다 LSN 몇까지를 반영했는지가 다르고, 한 복제본의 반영 위치는 시간이 지나면 앞으로만 간다.</p>
+    <div class="sim" id="sim-spot">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 기록에서 깨진 보장은?</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="rp-ev" id="sp-tab"></table></div></div>
+      <div class="practice-msg" id="sp-msg">기록을 읽고 알맞은 답을 고르자.</div>
+      <div class="sim-controls">
+        <div class="btn-row" id="sp-opts"><button class="btn" data-k="none">이상 없음</button><button class="btn" data-k="ryw">자기 쓰기 읽기 위반</button><button class="btn" data-k="mono">단조 읽기 위반</button><button class="btn" data-k="prefix">일관된 접두사 위반</button></div>
+        <div class="btn-row"><button class="btn" id="sp-hint">힌트</button><button class="btn primary" id="sp-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="sp-o1">—</span></div>
+        <div class="stat"><span class="k">문제 번호</span><span class="v" id="sp-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 복제본은 파티션마다 적힌 LSN까지의 쓰기를 보여 준다(LSN이 그 값 이하인 쓰기가 보인다). ‘보인 글’ 칸은 그 규칙으로 계산한 결과다. 문제마다 깨진 보장은 많아야 하나다. 답글은 원글에 의존하므로, 답글이 보이는데 원글이 안 보이면 일관된 접두사 위반이다. 힌트는 무엇을 비교해야 하는지 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="failover">
+    <h2>장애 조치와 스플릿 브레인</h2>
+    <p>팔로워가 죽는 것은 큰일이 아니다. 다시 살아나면 마지막으로 반영한 LSN부터 로그를 이어 받으면 된다. 어려운 것은 리더가 죽을 때다. 누군가 팔로워 하나를 새 리더로 올리고, 클라이언트와 다른 팔로워가 새 리더를 따르게 해야 한다. 이 과정을 <span class="term">장애 조치</span><span class="en">(failover)</span>라고 한다. 자동 장애 조치는 보통 세 단계다.</p>
+    <ol>
+      <li><b>죽었다고 판단한다.</b> 리더가 정해진 시간(타임아웃) 동안 하트비트에 응답하지 않으면 죽었다고 본다. 네트워크에서는 “죽음”과 “느림”을 구별할 방법이 없으므로 이 판단은 언제나 추측이다.</li>
+      <li><b>새 리더를 고른다.</b> 보통 가장 앞선 LSN을 가진 팔로워를 고른다(앞 절). 여러 노드가 이 결정에 동의하는 일은 합의 문제이며 <a href="sharding.html">20장</a>에서 다룬다.</li>
+      <li><b>모두가 새 리더를 따르게 한다.</b> 클라이언트의 쓰기를 새 리더로 보내고, 옛 리더가 돌아오면 팔로워로 내린다.</li>
+    </ol>
+    <p>타임아웃이 길면 진짜 장애 때 쓰기를 못 하는 시간이 길다. 짧으면 잠깐 느렸을 뿐인 리더를 죽었다고 판단한다. 리더가 가비지 컬렉션이나 가상 머신 일시 정지로 몇 초 멈췄다가 깨어나는 일은 드물지 않다. 깨어난 옛 리더는 자기가 여전히 리더라고 믿고 쓰기를 받는다. 그 사이 새 리더도 쓰기를 받는다. 리더가 둘이 되는 이 상태를 <span class="term">스플릿 브레인</span><span class="en">(split brain)</span>이라고 하며, 두 리더가 같은 행을 따로 고치면 어느 쪽도 맞지 않은 데이터가 남는다.</p>
+    <p>막는 방법은 리더가 바뀔 때마다 1씩 커지는 번호를 쓰는 것이다. 새 리더는 더 큰 번호(세대 번호, epoch)를 받고, 쓰기 요청마다 그 번호를 붙인다. 저장소나 팔로워는 지금까지 본 가장 큰 번호보다 작은 번호가 붙은 쓰기를 거부한다. 이 번호를 <span class="term">펜싱 토큰</span><span class="en">(fencing token)</span>이라고 한다. 옛 리더는 자기가 낡았다는 것을 몰라도 상관없다. 저장소가 대신 막아 준다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:560px" role="img" aria-label="옛 리더 A가 토큰 1로 쓰고 멈춘 사이 B가 토큰 2로 승격되어 쓰고, 깨어난 A의 토큰 1 쓰기를 저장소가 거부하는 시간 흐름">
+        <text x="20" y="54" class="t" style="font-weight:700">옛 리더 A</text>
+        <text x="20" y="134" class="t" style="font-weight:700">새 리더 B</text>
+        <text x="20" y="214" class="t" style="font-weight:700">저장소</text>
+        <line x1="120" y1="50" x2="780" y2="50" class="s-axis"/><line x1="120" y1="130" x2="780" y2="130" class="s-axis"/><line x1="120" y1="210" x2="780" y2="210" class="s-axis"/>
+        <line x1="160" y1="56" x2="160" y2="200" class="s-acc" stroke-width="1.8"/><polygon points="160,206 155,196 165,196" class="f-acc"/>
+        <text x="166" y="96" class="t-mono" style="font-size:12px">쓰기, 토큰 1</text>
+        <rect x="150" y="218" width="64" height="22" rx="4" class="f-ok-soft s-line"/><text x="182" y="233" text-anchor="middle" class="t" style="font-size:12px">받음</text>
+        <rect x="230" y="40" width="330" height="20" rx="4" class="f-warn-soft s-line"/>
+        <text x="395" y="54" text-anchor="middle" class="t" style="font-size:12px">GC로 멈춤 (A는 모른다)</text>
+        <circle cx="380" cy="130" r="7" class="f-acc"/>
+        <text x="380" y="108" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">타임아웃 → 승격, 토큰 2</text>
+        <line x1="450" y1="136" x2="450" y2="200" class="s-acc" stroke-width="1.8"/><polygon points="450,206 445,196 455,196" class="f-acc"/>
+        <text x="456" y="172" class="t-mono" style="font-size:12px">쓰기, 토큰 2</text>
+        <rect x="418" y="218" width="110" height="22" rx="4" class="f-ok-soft s-line"/><text x="473" y="233" text-anchor="middle" class="t" style="font-size:12px">받음, 최대 2</text>
+        <line x1="620" y1="56" x2="620" y2="200" class="s-line" stroke-width="1.8" stroke-dasharray="6 4"/><polygon points="620,206 615,196 625,196" style="fill:var(--text-dim)"/>
+        <text x="626" y="96" class="t-mono" style="font-size:12px">깨어나 쓰기, 토큰 1</text>
+        <rect x="592" y="218" width="150" height="22" rx="4" class="f-bad-soft s-line"/><text x="667" y="233" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">1 &lt; 2 → 거부</text>
+      </svg></div>
+      <figcaption><b>그림 19-3.</b> 펜싱 토큰. 저장소는 지금까지 본 가장 큰 토큰을 기억하고 그보다 작은 토큰의 쓰기를 거부한다. 깨어난 A는 자기가 리더라고 믿지만, 첫 쓰기가 거부되는 순간 물러나야 한다는 것을 알게 된다.</figcaption>
+    </figure>
+    <div class="sim" id="sim-fence">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>멈췄다 깨어난 리더와 펜싱</h3></div>
+      <div class="sim-view"><canvas id="cv-fence"></canvas></div>
+      <div class="vars" id="fc-vars"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>A의 쓰기</span><span><i style="background:var(--c2)"></i>B의 쓰기</span><span><i style="background:var(--bad)"></i>낡은 리더의 쓰기가 받아들여짐</span><span><i style="background:var(--accent)"></i>지금 단계</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>A에게 일어난 일</span><div class="seg" id="fc-what"><button data-value="pause" class="on">멈춤(GC)</button><button data-value="dead">진짜 죽음</button></div></div>
+        <div class="ctrl"><span>펜싱 토큰</span><div class="seg" id="fc-fence"><button data-value="off" class="on">없음</button><button data-value="on">있음</button></div></div>
+        <label class="ctrl"><span>A가 멈춘 시간 <output id="fc-pause-out"></output></span><input type="range" id="fc-pause" min="50" max="1500" step="50" value="600"></label>
+        <label class="ctrl"><span>타임아웃 <output id="fc-to-out"></output></span><input type="range" id="fc-to" min="50" max="1500" step="50" value="300"></label>
+        <div class="stepper" id="fc-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">장애 조치</span><span class="v" id="fc-o1">—</span></div>
+        <div class="stat"><span class="k">쓰기를 못 한 시간</span><span class="v" id="fc-o2">—</span></div>
+        <div class="stat"><span class="k">리더가 둘인 시간</span><span class="v" id="fc-o3">—</span></div>
+        <div class="stat"><span class="k">받아들여진 낡은 쓰기</span><span class="v" id="fc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 멈춘 시간 600 ms, 타임아웃 300 ms, 펜싱 없음: 깨어난 A의 쓰기가 계속 받아들여져 리더가 둘인 시간이 생긴다. ② 펜싱을 켜면 A의 첫 쓰기가 거부되고 A가 물러난다. ③ 타임아웃을 멈춘 시간보다 길게 하면 장애 조치가 일어나지 않지만, ‘진짜 죽음’에서는 그만큼 오래 쓰기를 못 한다. <b>모형:</b> 리더는 40 ms마다 쓰기를 하나 보낸다. A는 100 ms에 멈추고, 마지막 하트비트에서 타임아웃이 지나면 B가 토큰 2로 승격한다. 펜싱이 없으면 A는 끝까지 자기가 리더라고 믿는다.</div>
+    </div>
+    <p>펜싱은 저장소나 팔로워가 토큰을 검사할 때만 효과가 있다. 그래서 자동 장애 조치를 만드는 쪽은 “누가 리더인가”를 합의로 정하고, 그 결정의 번호를 모든 쓰기 경로에 들고 다니게 한다. 장애 조치를 사람이 직접 하는 운영 팀이 많은 것도 이 어려움 때문이다.</p>
+    <ol class="steps-box">
+      <li><b>잃어도 되는 커밋의 양을 먼저 정한다.</b> 주문·결제처럼 잃으면 안 되는 데이터는 동기 또는 반동기(가까운 팔로워 하나 이상)로 복제한다. 조회 기록처럼 잃어도 되는 데이터는 비동기로 충분하다.</li>
+      <li><b>동기 팔로워는 가까이 둔다.</b> 커밋마다 왕복 시간이 더해지므로 대륙 건너의 팔로워는 비동기로 두고, 지역 장애 대비용으로 쓴다.</li>
+      <li><b>승격 규칙을 정한다.</b> 가장 앞선 LSN의 팔로워를 고르고, 비동기라면 잃을 수 있는 양(초당 커밋 × 복제 지연)을 감시 지표로 둔다.</li>
+      <li><b>타임아웃은 평소의 멈춤보다 길게 잡는다.</b> 가비지 컬렉션이나 네트워크 지연의 꼬리보다 짧으면 쓸데없는 장애 조치가 일어난다.</li>
+      <li><b>옛 리더를 막는 장치를 둔다.</b> 세대 번호(펜싱 토큰)를 모든 쓰기에 붙이거나, 옛 리더의 전원·네트워크를 끊는 절차를 자동화한다.</li>
+      <li><b>읽기 경로를 정한다.</b> 자기 쓰기 읽기가 필요한 화면은 리더나 LSN 확인을 거치고, 나머지는 팔로워에서 읽는다.</li>
+    </ol>
+  </section>
+
+  <section id="multi">
+    <h2>다중 리더와 쓰기 충돌</h2>
+    <p>책다락이 미국에도 데이터센터를 열었다고 하자. 리더가 서울에만 있으면 미국 사용자의 모든 쓰기가 대륙을 건너 왕복 150 ms를 기다린다. 그래서 지역마다 리더를 하나씩 두고, 각 리더가 받은 쓰기를 다른 지역 리더에 비동기로 보내는 구성을 생각할 수 있다. 이것이 <span class="term">다중 리더 복제</span><span class="en">(multi-leader replication)</span>다. 오프라인에서도 고칠 수 있는 앱(일정표, 메모)도 기기 하나하나가 리더인 다중 리더 복제다.</p>
+    <p>대가는 <b>쓰기 충돌</b>이다. 두 지역에서 같은 행을 거의 동시에 고치면 둘 다 자기 지역에서는 성공한다. 충돌은 나중에 서로의 쓰기가 도착해서야 드러나고, 그때는 이미 두 사용자에게 성공을 알린 뒤다. 가장 단순한 해결은 쓰기마다 타임스탬프를 붙이고 가장 큰 것을 남기는 <span class="term">마지막 쓰기 승리</span><span class="en">(last write wins, LWW)</span>다. Cassandra가 기본으로 쓰는 방식이다. 모든 사본이 같은 값으로 수렴한다는 점은 좋지만, 나머지 쓰기는 <b>오류 없이 버려진다</b>.</p>
+    <p>“좋아요 + 1”처럼 읽고 하나 더해 쓰는 연산을 생각해 보자. 서울 리더가 좋아요를 41에서 42로 쓰고, 그 쓰기가 미국에 닿기 전(편도 75 ms)에 미국 리더도 41에서 42로 쓴다. LWW는 둘 중 타임스탬프가 큰 하나만 남기므로, 좋아요 두 번이 42 하나가 된다. 게다가 타임스탬프는 각 서버의 시계에서 나온다. 서버 시계는 NTP로 맞춰도 수 밀리초에서 그 이상 어긋날 수 있고, 미국 서버 시계가 200 ms 빠르면 실제로는 먼저 일어난 미국 쪽 쓰기가 더 나중 것처럼 보여 이긴다. 이 어긋남을 <span class="term">시계 어긋남</span><span class="en">(clock skew)</span>이라고 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">미국 서버 시계가 1초 빠르고, 두 지역이 똑같은 속도로 좋아요를 누른다. LWW로 끝난 뒤 남는 값에 주로 반영된 것은?</p><p class="wi-hint">아래 시뮬레이터에서 시계 어긋남을 +1,000 ms로 올려 보자.</p><div class="opts">
+      <button class="opt">두 지역의 좋아요가 똑같이</button><button class="opt">서울의 좋아요가 대부분</button><button class="opt" data-correct>미국의 좋아요가 대부분. 서울의 쓰기는 미국 쓰기가 도착하면 바로 진다</button><button class="opt">아무것도 잃지 않는다. 시계는 결과와 무관하다</button>
+    </div><div class="quiz-exp">미국 쓰기의 타임스탬프는 실제보다 1초 크므로, 서울에서 그 뒤 1초 안에 일어난 쓰기는 타임스탬프가 더 작아 진다. 서울 리더에서는 서울 사용자의 +1이 자기 지역에서조차 바로 버려지는 일이 생긴다. 최종 값은 대부분 미국 쪽 쓰기 사슬을 따라간다.</div></div>
+
+    <div class="sim" id="sim-lww">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>마지막 쓰기 승리가 버리는 좋아요</h3></div>
+      <div class="sim-view"><canvas id="cv-lww"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>서울 리더가 보는 값</span><span><i style="background:var(--c2)"></i>미국 리더가 보는 값</span><span><i style="background:var(--text-dim)"></i>실제로 누른 좋아요 수</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>지역마다 초당 좋아요 <output id="lw-rate-out"></output></span><input type="range" id="lw-rate" min="0" max="20" step="1" value="5"></label>
+        <label class="ctrl"><span>미국 시계 어긋남 <output id="lw-skew-out"></output></span><input type="range" id="lw-skew" min="-1000" max="1000" step="50" value="0"></label>
+        <div class="ctrl"><span>두 리더 사이</span><div class="seg" id="lw-net"><button data-value="far" class="on">대륙 간 편도 75 ms</button><button data-value="near">같은 DC 편도 0.25 ms</button></div></div>
+        <div class="btn-row"><button class="btn" id="lw-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">누른 좋아요</span><span class="v" id="lw-o1">—</span></div>
+        <div class="stat"><span class="k">LWW 최종 값</span><span class="v" id="lw-o2">—</span></div>
+        <div class="stat"><span class="k">조용히 잃은 좋아요</span><span class="v" id="lw-o3">—</span></div>
+        <div class="stat"><span class="k">지역 카운터 합(CRDT)</span><span class="v" id="lw-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본 설정에서 잃은 좋아요를 세고, 두 리더를 같은 DC로 옮겨 거의 0이 되는 것을 보자. 충돌은 전파 시간 안에 겹친 쓰기에서 생긴다. ② 시계 어긋남을 ±1,000 ms로 올리면 한 지역의 쓰기가 대부분 버려진다. ③ 오른쪽 끝의 ‘지역 카운터 합’은 지역마다 자기 카운터만 늘리고 합을 읽는 방식으로, 언제나 누른 수와 같다. <b>모형:</b> 5초 동안 두 지역에서 좋아요가 무작위로(포아송) 눌리고, 각 리더는 자기가 보는 값 + 1을 자기 시계의 타임스탬프와 함께 쓴다. 다른 지역의 쓰기는 편도 시간 ±10% 뒤에 도착한다. 타임스탬프가 같으면 미국 쪽을 남긴다.</div>
+    </div>
+    <p>시뮬레이터의 기본 설정(지역마다 초당 5번, 편도 75 ms, 시계는 정확)에서도 누른 좋아요 51개 가운데 12개가 조용히 사라진다. 두 리더를 같은 데이터센터에 두면 0개다. 잃는 양은 <b>쓰기 빈도 × 전파 시간</b>에 비례한다. 해결은 연산의 성질을 쓰는 것이다. 지역마다 자기 카운터만 올리고 읽을 때 합하는 카운터는 순서와 상관없이 같은 결과로 합쳐진다. 이렇게 어떤 순서로 합쳐도 같은 결과가 나오도록 설계한 자료 구조를 <span class="term">CRDT</span><span class="en">(conflict-free replicated data type)</span>라고 한다. 합칠 수 없는 데이터(주소 변경, 재고 차감)는 충돌을 기록해 두었다가 애플리케이션이 고르게 하거나, 그 행의 쓰기를 한 리더로만 보내 충돌 자체를 피한다.</p>
+  </section>
+
+  <section id="quorum">
+    <h2>리더 없는 복제와 정족수</h2>
+    <p>리더를 아예 두지 않는 방법도 있다. 클라이언트(또는 클라이언트를 대신하는 조정 노드)가 쓰기를 복제본 n개 모두에 보내고, 그중 w개가 확인하면 성공으로 본다. 읽을 때도 r개에 물어 가장 새 버전을 고른다. 이것을 <span class="term">리더 없는 복제</span><span class="en">(leaderless replication)</span>라고 한다. 아마존이 2007년 논문으로 발표한 Dynamo가 널리 알렸고 Cassandra와 Riak이 이 계열이다. 리더가 없으니 장애 조치도 없다. 복제본 몇 개가 죽어도 w개, r개만 응답하면 된다.</p>
+    <p>그럼 읽기가 최신 쓰기를 볼 수 있을까? 쓰기를 확인한 w개와 읽기가 묻는 r개가 적어도 하나 겹치면 된다. 비둘기집 원리로 다음이 성립한다.</p>
+    <div class="formula">\[ w + r \gt n \;\Rightarrow\; \text{읽는 복제본 } r\text{개 중 적어도 하나는 쓰기를 확인한 복제본이다} \]<div class="where">n: 복제본 수, w: 쓰기 성공에 필요한 확인 수, r: 읽기에서 응답을 기다리는 수. 흔한 설정은 n = 3, w = 2, r = 2다.</div></div>
+    <p>이런 w, r을 <span class="term">정족수</span><span class="en">(quorum)</span>라고 한다. w + r ≤ n이면 겹치지 않을 수 있다. 쓰기 직후에 쓰기를 가진 복제본이 딱 w개라면, 무작위로 고른 r개가 그 w개를 모두 피할 확률은 아래와 같다.</p>
+    <div class="formula">\[ P(\text{오래된 읽기}) \le \frac{\binom{n-w}{r}}{\binom{n}{r}} \]<div class="where">r개를 모두 쓰기가 없는 n − w개에서 고를 확률. 시간이 지나 쓰기가 나머지 복제본에도 퍼지면 실제 확률은 이보다 작다.</div></div>
+    <p>n = 3, w = 1, r = 1이면 2/3, 곧 66.7%다. n = 3, w = 2, r = 1이면 1/3이고, n = 5, w = 3, r = 2이면 1/10이다. w + r &gt; n인 n = 3, w = 2, r = 2에서는 0이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 220" style="min-width:560px" role="img" aria-label="왼쪽 n=5, w=3, r=3에서는 쓰기 집합과 읽기 집합이 3번 복제본에서 겹친다. 오른쪽 n=5, w=2, r=2에서는 겹치지 않을 수 있다">
+        <text x="200" y="26" text-anchor="middle" class="t" style="font-weight:700">n = 5, w = 3, r = 3 (w + r = 6 &gt; 5)</text>
+        <rect x="42" y="62" width="196" height="64" rx="32" class="f-acc-soft s-acc"/>
+        <rect x="162" y="96" width="196" height="64" rx="32" class="f-acc2-soft s-acc2" style="fill-opacity:.55"/>
+        <circle cx="80" cy="94" r="20" class="f-surface s-line"/><text x="80" y="99" text-anchor="middle" class="t" style="font-weight:700">1</text>
+        <circle cx="140" cy="94" r="20" class="f-surface s-line"/><text x="140" y="99" text-anchor="middle" class="t" style="font-weight:700">2</text>
+        <circle cx="200" cy="112" r="20" class="f-ok-soft s-acc" stroke-width="2.5"/><text x="200" y="117" text-anchor="middle" class="t" style="font-weight:700">3</text>
+        <circle cx="260" cy="130" r="20" class="f-surface s-line"/><text x="260" y="135" text-anchor="middle" class="t" style="font-weight:700">4</text>
+        <circle cx="320" cy="130" r="20" class="f-surface s-line"/><text x="320" y="135" text-anchor="middle" class="t" style="font-weight:700">5</text>
+        <text x="60" y="52" class="t-acc" style="font-size:12px;font-weight:700">쓰기 확인 w</text>
+        <text x="340" y="182" text-anchor="end" class="t-dim" style="font-size:12px;font-weight:700">읽기 r</text>
+        <text x="200" y="206" text-anchor="middle" class="t-dim" style="font-size:12px">어떻게 골라도 적어도 하나 겹친다</text>
+        <text x="600" y="26" text-anchor="middle" class="t" style="font-weight:700">n = 5, w = 2, r = 2 (w + r = 4 ≤ 5)</text>
+        <rect x="442" y="72" width="136" height="44" rx="22" class="f-acc-soft s-acc"/>
+        <rect x="622" y="72" width="136" height="44" rx="22" class="f-acc2-soft s-acc2" style="fill-opacity:.55"/>
+        <circle cx="480" cy="94" r="20" class="f-surface s-line"/><text x="480" y="99" text-anchor="middle" class="t" style="font-weight:700">1</text>
+        <circle cx="540" cy="94" r="20" class="f-surface s-line"/><text x="540" y="99" text-anchor="middle" class="t" style="font-weight:700">2</text>
+        <circle cx="600" cy="140" r="20" class="f-surface s-line"/><text x="600" y="145" text-anchor="middle" class="t" style="font-weight:700">3</text>
+        <circle cx="660" cy="94" r="20" class="f-surface s-line"/><text x="660" y="99" text-anchor="middle" class="t" style="font-weight:700">4</text>
+        <circle cx="720" cy="94" r="20" class="f-surface s-line"/><text x="720" y="99" text-anchor="middle" class="t" style="font-weight:700">5</text>
+        <text x="460" y="62" class="t-acc" style="font-size:12px;font-weight:700">쓰기 확인 w</text>
+        <text x="740" y="62" text-anchor="end" class="t-dim" style="font-size:12px;font-weight:700">읽기 r</text>
+        <text x="600" y="190" text-anchor="middle" class="t-dim" style="font-size:12px">겹치지 않을 확률 C(3,2) / C(5,2) = 3/10</text>
+      </svg></div>
+      <figcaption><b>그림 19-4.</b> 정족수의 겹침. w + r &gt; n이면 어느 r개를 골라도 쓰기를 확인한 복제본이 하나 이상 들어 있다. w + r ≤ n이면 쓰기 직후 r개가 모두 쓰기를 받지 못한 복제본일 수 있다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">n = 3, w = 1, r = 1로 설정했다. 쓰기 확인을 받자마자 읽으면 오래된 값을 읽을 확률은 최대 얼마인가?</p><p class="wi-hint">아래 시뮬레이터에서 n = 3, w = 1, r = 1의 이론 상한과 시뮬레이션 점을 비교해 보자.</p><div class="opts">
+      <button class="opt" data-correct>2/3</button><button class="opt">1/3</button><button class="opt">0. 확인을 받았으니 최신이다</button><button class="opt">1. 언제나 오래된 값이다</button>
+    </div><div class="quiz-exp">쓰기 확인 순간 쓰기를 가진 복제본은 적어도 1개다. 그 1개만 가졌다면 읽기가 고른 1개가 나머지 2개 중 하나일 확률이 2/3이다. 쓰기가 다른 복제본에도 이미 닿았을 수 있으므로 실제 확률은 이보다 작고, 읽기를 늦출수록 더 작아진다.</div></div>
+
+    <div class="sim" id="sim-quorum">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>정족수에서 오래된 값을 읽을 확률</h3></div>
+      <div class="sim-view"><canvas id="cv-quorum"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>시뮬레이션(r = 1…n)</span><span><i style="background:var(--c2)"></i>이론 상한 C(n−w, r)/C(n, r)</span><span><i style="background:var(--accent)"></i>지금 r</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>복제본 수 n <output id="qu-n-out"></output></span><input type="range" id="qu-n" min="2" max="7" step="1" value="3"></label>
+        <label class="ctrl"><span>쓰기 확인 수 w <output id="qu-w-out"></output></span><input type="range" id="qu-w" min="1" max="7" step="1" value="1"></label>
+        <label class="ctrl"><span>읽기 응답 수 r <output id="qu-r-out"></output></span><input type="range" id="qu-r" min="1" max="7" step="1" value="1"></label>
+        <label class="ctrl"><span>확인 뒤 읽기까지 <output id="qu-gap-out"></output></span><input type="range" id="qu-gap" min="0" max="2" step="0.1" value="0"></label>
+        <div class="ctrl"><span>복제본 하나가</span><div class="seg" id="qu-fault"><button data-value="none">정상</button><button data-value="slow">100배 느림</button><button data-value="miss" class="on">쓰기를 놓침</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">w + r &gt; n?</span><span class="v" id="qu-o1">—</span></div>
+        <div class="stat"><span class="k">오래된 읽기(시뮬레이션)</span><span class="v" id="qu-o2">—</span></div>
+        <div class="stat"><span class="k">이론 상한</span><span class="v" id="qu-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본 설정은 복제본 하나가 잠깐 꺼져 쓰기를 놓친 상황이다. n = 3, w = 1에서 시뮬레이션 점이 이론 상한 아래에 있는지, r = 3(w + r &gt; n)에서 0이 되는지 보자. 읽기를 늦춰도 놓친 쓰기는 돌아오지 않는다. ② ‘정상’으로 바꾸면 쓰기 직후에도 오래된 읽기가 드물다. 쓰기는 n개에 동시에 보내므로 확인이 오는 무렵 다른 복제본에도 대개 닿아 있다. 이론 상한은 쓰기가 딱 w개에만 있는 최악의 순간이다. ③ ‘100배 느림’에서는 읽기를 늦출수록 오래된 읽기가 준다. ④ ‘쓰기를 놓침’에서 w = n이면 확인을 다 모을 수 없어 쓰기가 실패한다. 어떤 경우든 w + r &gt; n이면 0이다. <b>모형:</b> 시도 4,000번. 메시지 하나의 편도 시간은 0.25 ms + 지수 분포(평균 0.25 ms), 곧 평균 왕복 1 ms다. 쓰기는 n개 모두에 보내고 w번째 확인이 오면 성공한다. 읽기는 무작위 r개에 묻고, 그중 하나라도 쓰기를 받은 뒤에 질의가 닿으면 최신을 읽은 것이다. 문제가 생기는 복제본은 늘 1번 하나다.</div>
+    </div>
+    <p>w + r &gt; n이 모든 것을 보장하지는 않는다. 정족수를 채우지 못해 실패로 끝난 쓰기도 일부 복제본에는 남아 다음 읽기에 보일 수 있다. 두 쓰기가 동시에 일어나면 어느 것이 “최신”인지를 다시 타임스탬프로 정해야 해서 앞 절의 LWW 문제가 돌아온다. 또 복제본 일부가 닿지 않을 때 원래 맡지 않은 노드에 임시로 쓰는 <span class="term">느슨한 정족수</span><span class="en">(sloppy quorum)</span>를 켜면 w개와 r개가 같은 n개 안에서 고른 것이 아니게 되어 겹침이 깨진다. 정족수는 오래된 읽기의 확률을 줄이는 도구이지, 리더 한 대가 주는 순서를 대신하지는 못한다.</p>
+    <p>쓰기를 놓친 복제본은 어떻게 따라잡을까? 두 가지 방법이 있다. 읽을 때 r개의 응답에서 낡은 버전을 가진 복제본을 발견하면 새 버전을 그 복제본에 다시 써 주는 <span class="term">읽기 복구</span><span class="en">(read repair)</span>, 그리고 백그라운드에서 복제본끼리 데이터를 비교해 차이를 메우는 <span class="term">안티 엔트로피</span><span class="en">(anti-entropy)</span>다. 읽기 복구는 자주 읽는 키만 고치므로 거의 읽지 않는 키는 안티 엔트로피가 맡는다.</p>
+<pre class="codebox"><span class="c"># 정족수 읽기와 읽기 복구(의사 코드에 가까운 파이썬)</span>
+<span class="k">def</span> quorum_read(replicas, key, r):
+    answers = ask_until(replicas, key, need=r)        <span class="c"># 먼저 응답한 r개: [(복제본, 버전, 값)]</span>
+    newest = max(answers, key=<span class="k">lambda</span> a: a[<span class="n">1</span>])
+    <span class="k">for</span> rep, ver, _ <span class="k">in</span> answers:
+        <span class="k">if</span> ver &lt; newest[<span class="n">1</span>]:
+            rep.write(key, newest[<span class="n">1</span>], newest[<span class="n">2</span>])   <span class="c"># 읽기 복구</span>
+    <span class="k">return</span> newest[<span class="n">2</span>]</pre>
+    <p>복제는 같은 데이터를 여러 곳에 두는 일이다. 데이터가 한 대에 다 들어가지 않을 때 데이터를 나눠 담는 파티셔닝, 여러 파티션에 걸친 트랜잭션, 그리고 “누가 리더인가”를 안전하게 정하는 합의는 <a href="sharding.html">20장</a>에서 다룬다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>복제는 가용성·읽기 확장·지연 줄이기를 위해 사본을 여러 서버에 두는 일이다. 실수로 지운 데이터도 복제되므로 백업을 대신하지 못한다.</li>
+    <li>리더-팔로워 복제에서 팔로워는 리더의 복제 로그를 LSN 순서대로 적용하므로, 각 팔로워의 상태는 “LSN k까지”로 요약된다. 로그는 문장 기반·행 기반·WAL 전송 방식이 있고, 문장 기반은 NOW()·난수 같은 비결정성에 약하다.</li>
+    <li>커밋 지연은 비동기 0.1 ms, 같은 DC 팔로워 하나를 기다리면 0.7 ms, 대륙 건너 팔로워를 기다리면 150.2 ms다(디스크 쓰기 0.1 ms 가정). 비동기는 리더 장애 때 약 초당 커밋 × 복제 지연만큼의 커밋을 잃는다.</li>
+    <li>복제 지연은 자기 쓰기 읽기·단조 읽기·일관된 접두사 읽기를 깬다. 세션 고정은 단조 읽기만 지키고, 쓰거나 본 LSN을 기억해 그 이상인 복제본에서 읽으면 앞의 두 보장을 함께 지킨다.</li>
+    <li>장애 조치는 죽음과 느림을 구별하지 못하는 추측에서 출발한다. 멈췄다 깨어난 옛 리더는 스플릿 브레인을 만들고, 저장소가 세대 번호(펜싱 토큰)를 검사하면 낡은 쓰기를 거부할 수 있다.</li>
+    <li>다중 리더의 마지막 쓰기 승리는 전파 시간 안에 겹친 쓰기를 오류 없이 버리고, 시계 어긋남이 있으면 실제로 나중인 쓰기가 진다. 합칠 수 있는 연산은 CRDT로 설계한다.</li>
+    <li>리더 없는 복제에서 w + r &gt; n이면 읽기 집합과 쓰기 집합이 반드시 겹친다. w + r ≤ n이면 쓰기 직후 오래된 값을 읽을 확률이 최대 C(n−w, r)/C(n, r)이다. 실패한 쓰기·동시 쓰기·느슨한 정족수 때문에 정족수만으로 선형화 가능성이 보장되지는 않는다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>리더 옆 같은 데이터센터의 팔로워 F1(왕복 0.5 ms)과 다른 대륙의 F2(왕복 150 ms) 가운데 <b>먼저 확인한 하나</b>만 기다리는 반동기 복제다. 디스크 쓰기는 0.1 ms라고 가정하면 커밋 지연은 대략?</p><div class="opts">
+      <button class="opt" data-correct>0.7 ms</button><button class="opt">0.1 ms</button><button class="opt">75.1 ms</button><button class="opt">150.2 ms</button>
+    </div><div class="quiz-exp">F1의 확인이 먼저 온다. 리더 쓰기 0.1 + 왕복 0.5 + F1 쓰기 0.1 = 0.7 ms다. 0.1 ms는 팔로워를 기다리지 않는 비동기, 150.2 ms는 F2까지 기다리는 경우이고, 편도만 더한 75.1 ms는 확인이 돌아오는 시간을 빠뜨린 값이다.</div></div>
+    <div class="quiz-q"><p>비동기 복제 중 리더가 죽어 가장 앞선 팔로워를 승격했다. 다음 중 옳은 것은?</p><div class="opts">
+      <button class="opt">클라이언트가 커밋 확인을 받은 거래는 모두 새 리더에 있다</button><button class="opt">새 리더에는 리더에 없던 거래가 생긴다</button><button class="opt" data-correct>커밋 확인을 받은 거래 중 마지막 몇 건이 새 리더에 없을 수 있다</button><button class="opt">가장 앞선 팔로워를 고르면 반동기와 같은 보장을 얻는다</button>
+    </div><div class="quiz-exp">비동기는 팔로워의 확인을 기다리지 않고 커밋을 알리므로, 팔로워가 뒤처진 만큼(대략 초당 커밋 × 복제 지연)의 확인된 커밋이 사라질 수 있다. 팔로워는 리더 로그의 앞부분만 가지므로 없던 거래가 생기지는 않는다. 가장 앞선 팔로워를 골라도 그 팔로워조차 받지 못한 커밋은 되살릴 수 없다.</div></div>
+    <div class="quiz-q"><p>사용자마다 팔로워 하나를 정해 늘 그곳에서만 읽게 했다(세션 고정). 여전히 생길 수 있는 이상한 읽기는?</p><div class="opts">
+      <button class="opt">단조 읽기 위반: 본 글이 사라진다</button><button class="opt" data-correct>자기 쓰기 읽기 위반: 방금 쓴 글이 안 보인다</button><button class="opt">아무것도 생기지 않는다</button><button class="opt">리더에서 쓴 글이 영원히 안 보인다</button>
+    </div><div class="quiz-exp">한 팔로워의 반영 위치는 앞으로만 가므로, 한 번 본 글이 사라지는 단조 읽기 위반은 없다. 하지만 쓰기 직후 그 팔로워가 아직 쓰기를 받지 못했다면 자기 글이 안 보인다. 결과적 일관성이므로 영원히 안 보이지는 않는다.</div></div>
+    <div class="quiz-q"><p>저장소가 지금까지 본 가장 큰 펜싱 토큰은 7이다. GC로 멈췄다 깨어난 옛 리더가 토큰 6을 붙여 쓰기를 보냈다. 어떻게 되어야 하나?</p><div class="opts">
+      <button class="opt">받아들인다. 옛 리더도 한때 정당한 리더였다</button><button class="opt">받아들이고 토큰을 6으로 낮춘다</button><button class="opt">타임스탬프를 비교해 더 늦은 쪽을 남긴다</button><button class="opt" data-correct>거부한다. 6 &lt; 7이므로 낡은 리더의 쓰기다</button>
+    </div><div class="quiz-exp">펜싱의 규칙은 지금까지 본 최대 토큰보다 작은 토큰의 쓰기를 거부하는 것이다. 토큰은 리더가 바뀔 때마다 커지므로 6을 가진 노드는 이미 교체되었다. 타임스탬프 비교는 시계 어긋남에 약하고, 최대 토큰을 낮추면 스플릿 브레인을 다시 허용하게 된다.</div></div>
+    <div class="quiz-q"><p>다중 리더 LWW에서 미국 서버 시계가 200 ms 빠르다. 미국에서 실제 시각 9.90초에 값을 쓰고, 서울에서 실제 시각 10.00초에 같은 키를 썼다. 최종적으로 남는 것은?</p><div class="opts">
+      <button class="opt">서울의 쓰기. 실제로 더 나중이다</button><button class="opt" data-correct>미국의 쓰기. 타임스탬프가 10.10초로 더 크다</button><button class="opt">두 값을 모두 남긴다</button><button class="opt">둘 다 버리고 이전 값으로 돌아간다</button>
+    </div><div class="quiz-exp">LWW는 실제 순서가 아니라 붙은 타임스탬프를 비교한다. 미국 쓰기는 9.90 + 0.20 = 10.10초, 서울 쓰기는 10.00초로 찍히므로 실제로 나중인 서울 쓰기가 진다. 두 값을 모두 남기는 것은 LWW가 아니라 충돌을 기록하는 다른 방식이다.</div></div>
+    <div class="quiz-q"><p>리더 없는 복제에서 n = 5, w = 2, r = 3이다. 쓰기를 가진 복제본이 막 확인한 2개뿐일 때 바로 읽으면 오래된 값을 읽을 확률은?</p><div class="opts">
+      <button class="opt">0. w + r = n이면 겹친다</button><button class="opt">3/10</button><button class="opt">1/2</button><button class="opt" data-correct>1/10</button>
+    </div><div class="quiz-exp">무작위 3개가 쓰기 없는 3개를 모두 고를 확률은 C(3,3)/C(5,3) = 1/10이다. 겹침이 보장되려면 w + r &gt; n이어야 하는데 여기서는 2 + 3 = 5 = n이라 보장되지 않는다. 3/10은 r = 2일 때의 값이다.</div></div>
+    <div class="quiz-q"><p>운영자가 WHERE를 빠뜨린 <code>DELETE FROM reviews;</code>를 리더에서 실행했다. 팔로워 둘은 동기 복제다. 리뷰를 되살릴 수 있는 것은?</p><div class="opts">
+      <button class="opt">동기 팔로워를 새 리더로 승격한다</button><button class="opt">읽기 복구를 돌린다</button><button class="opt" data-correct>백업과 WAL로 삭제 직전 시점까지 복구한다</button><button class="opt">펜싱 토큰을 올린다</button>
+    </div><div class="quiz-exp">삭제도 정상적인 쓰기이므로 동기 팔로워에 이미 똑같이 반영됐다. 읽기 복구는 복제본 사이의 차이를 메울 뿐이고, 펜싱은 낡은 리더를 막을 뿐이다. 과거 시점으로 되돌리는 것은 백업과 로그를 이용한 시점 복구다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const ms = (x) => (x >= 100 ? ST.num(x, 0) : x >= 10 ? ST.num(x, 1) : ST.num(x, 2)) + " ms";
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 리더-팔로워 커밋 시각표. 팔로워는 로그를 LSN 순서대로만 받는다(받는 시각이 줄지 않는다).
+  function replTimeline(o) {
+    const r = DB.rng(o.seed), F = o.rtts.length, last = new Array(F).fill(-Infinity), out = [];
+    const jit = (x) => (o.jitter === false ? x : x * (0.9 + 0.2 * r()));
+    let t = 0;
+    for (let i = 0; i < o.n; i++) {
+      t += o.rate > 0 ? r.exp(1000 / o.rate) : 0;
+      const fl = t + o.flush, recv = [], ack = [];
+      for (let j = 0; j < F; j++) {
+        const go = jit(o.rtts[j] / 2), back = jit(o.rtts[j] / 2), lag = o.lag > 0 ? jit(o.lag) : 0;
+        const rc = Math.max(last[j], fl + go + lag);
+        last[j] = rc; recv.push(rc); ack.push(rc + o.flush + back);
+      }
+      const commit = o.mode === "async" || !F ? fl : o.mode === "semi" ? Math.min(...ack) : Math.max(...ack);
+      out.push({ i, start: t, fl, recv, ack, commit, lat: commit - t });
+    }
+    return out;
+  }
+  // crashAt에 리더가 죽으면: 가장 앞선 팔로워를 승격하고, 확인받았지만 거기에 없는 거래를 센다
+  function failoverLoss(tx, crashAt) {
+    const F = tx.length ? tx[0].recv.length : 0, have = [];
+    for (let j = 0; j < F; j++) have.push(tx.filter((x) => x.recv[j] <= crashAt).length);
+    let best = 0;
+    have.forEach((h, j) => { if (h > have[best]) best = j; });
+    const acked = tx.filter((x) => x.commit <= crashAt);
+    const lost = acked.filter((x) => !F || x.recv[best] > crashAt).map((x) => x.i);
+    const unknown = tx.filter((x) => x.fl <= crashAt && x.commit > crashAt).length;
+    return { have, best, acked: acked.length, lost, unknown };
+  }
+  // 복제 지연과 읽기 전략: 세션마다 글 하나를 쓰고 여러 번 읽는다
+  function lagSim(o) {
+    const r = DB.rng(o.seed), nb = o.bins || 14, bw = o.binW || 150, bins = DB.range(nb, () => [0, 0]);
+    let reads = 0, ryw = 0, mono = 0, monoChances = 0, leader = 0, wait = 0;
+    for (let s = 0; s < o.sessions; s++) {
+      const L = DB.range(o.m, () => (o.lagMean > 0 ? r.exp(o.lagMean) : 0)), home = r.int(o.m);
+      let t = 0, seen = false;
+      for (let k = 0; k < o.reads; k++) {
+        t += r.exp(o.gap);
+        let fresh;
+        if (o.strategy === "leader" && t < o.window) { fresh = true; leader++; }
+        else {
+          const j = o.strategy === "sticky" ? home : r.int(o.m);
+          if (o.strategy === "lsn") { wait += Math.max(0, L[j] - t); fresh = true; }
+          else fresh = t >= L[j];
+        }
+        reads++;
+        if (seen) monoChances++;
+        if (!fresh) { ryw++; if (seen) mono++; } else seen = true;
+        const b = Math.floor(t / bw);
+        if (b < nb) { bins[b][0]++; if (!fresh) bins[b][1]++; }
+      }
+    }
+    return { reads, ryw, mono, monoChances, leader, wait, bins, bw };
+  }
+  // 기록에서 깨진 보장 찾기: 복제본은 파티션마다 applied[p] 이하 LSN의 쓰기를 보여 준다
+  function classifyReads(sc) {
+    const sees = (rd, w) => (rd.applied[w.part] || 0) >= w.lsn, found = new Set();
+    sc.reads.forEach((rd) => {
+      sc.writes.forEach((w) => {
+        if (w.who === rd.who && w.t < rd.t && !sees(rd, w)) found.add("ryw");
+        if (w.dep != null && sees(rd, w) && !sees(rd, sc.writes[w.dep])) found.add("prefix");
+      });
+      sc.reads.forEach((e) => { if (e.who === rd.who && e.t < rd.t && sc.writes.some((w) => sees(e, w) && !sees(rd, w))) found.add("mono"); });
+    });
+    return ["ryw", "mono", "prefix"].filter((k) => found.has(k));
+  }
+  // 문제 만들기: 원하는 답(want)이 나올 때까지 시드를 바꿔 기록을 뽑는다
+  function makeSpot(seed, want) {
+    const NAMES = ["민지", "준호", "서연"], TOPIC = ["리뷰 ‘재밌어요’", "질문 ‘재입고 언제?’", "리뷰 ‘번역이 아쉽다’", "질문 ‘전자책 있나요?’"];
+    const LO = { P1: 40, P2: 70 };
+    for (let tries = 0; tries < 600; tries++) {
+      const r = DB.rng(seed * 7919 + tries * 31 + 1), writes = [], reads = [], top = { P1: LO.P1, P2: LO.P2 };
+      const rep = DB.range(3, () => ({ P1: LO.P1, P2: LO.P2 }));
+      const nEv = 4 + r.int(2);
+      let t = 0;
+      for (let e = 0; e < nEv; e++) {
+        t += 1 + r.int(3);
+        const isWrite = e === 0 || (writes.length < 3 && r.bern(0.5));
+        if (isWrite) {
+          const part = r.bern(0.5) ? "P1" : "P2", dep = writes.length && r.bern(0.5) ? r.int(writes.length) : null;
+          let who = NAMES[r.int(3)];
+          if (dep != null && who === writes[dep].who) who = NAMES[(NAMES.indexOf(who) + 1) % 3];
+          top[part]++;
+          writes.push({ id: writes.length, who, part, lsn: top[part], t, dep, what: dep != null ? `${writes[dep].who}의 글에 단 답글` : TOPIC[writes.length % 4] });
+        } else {
+          const j = r.int(3);
+          ["P1", "P2"].forEach((p) => { rep[j][p] = Math.min(top[p], rep[j][p] + r.int(3)); });
+          reads.push({ who: NAMES[r.int(3)], t, replica: "R" + (j + 1), applied: { P1: rep[j].P1, P2: rep[j].P2 } });
+        }
+      }
+      if (!reads.length) continue;
+      const got = classifyReads({ writes, reads });
+      if ((want === "none" && !got.length) || (got.length === 1 && got[0] === want)) return { writes, reads, answer: want, tries };
+    }
+    return null;
+  }
+  // 정답의 근거를 한 문장으로
+  function explainSpot(sc) {
+    const sees = (rd, w) => (rd.applied[w.part] || 0) >= w.lsn, got = classifyReads(sc), k = got.length ? got[0] : "none";
+    for (const rd of sc.reads) {
+      for (const w of sc.writes) {
+        if (k === "ryw" && w.who === rd.who && w.t < rd.t && !sees(rd, w)) return { kind: k, text: `${rd.who}는 시각 ${w.t}에 ${w.part} LSN ${w.lsn}을 썼는데, 시각 ${rd.t}에 ${rd.replica}(${w.part}를 ${rd.applied[w.part]}까지 반영)에서 읽어 자기 글을 보지 못했다.` };
+        if (k === "prefix" && w.dep != null && sees(rd, w) && !sees(rd, sc.writes[w.dep])) { const d = sc.writes[w.dep]; return { kind: k, text: `시각 ${rd.t}에 ${rd.replica}에서 읽은 ${rd.who}에게 답글(${w.part} LSN ${w.lsn})은 보이는데 원글(${d.part} LSN ${d.lsn})은 안 보인다.` }; }
+      }
+      if (k === "mono") for (const e of sc.reads) {
+        const w = sc.writes.find((x) => e.who === rd.who && e.t < rd.t && sees(e, x) && !sees(rd, x));
+        if (w) return { kind: k, text: `${rd.who}는 시각 ${e.t}에 ${e.replica}에서 ${w.what}을 봤지만, 시각 ${rd.t}에 더 뒤처진 ${rd.replica}에서 읽어 그 글이 사라졌다.` };
+      }
+    }
+    return { kind: "none", text: "모든 읽기가 자기 쓰기를 보고, 한 번 본 글이 사라지지 않고, 답글이 보일 때는 원글도 보인다." };
+  }
+  function judgeSpot(sc, choice) {
+    const ex = explainSpot(sc);
+    return { ok: choice === ex.kind, answer: ex.kind, why: ex.text };
+  }
+  // 멈췄다 깨어난 리더: 펜싱 토큰이 있으면 저장소가 낡은 토큰의 쓰기를 거부한다
+  function failoverRun(o) {
+    const STOP = 100, IV = 40, resume = o.dead ? Infinity : STOP + o.pause, detect = STOP + o.timeout;
+    const failover = detect < resume, end = Math.max(failover ? detect : 0, Number.isFinite(resume) ? resume : 0, STOP) + 260;
+    const acts = [];
+    for (let t = 20; t < STOP; t += IV) acts.push({ t, who: "A", tok: 1 });
+    if (Number.isFinite(resume)) for (let t = resume; t < end; t += IV) acts.push({ t, who: "A", tok: 1, late: true });
+    if (failover) for (let t = detect + 20; t < end; t += IV) acts.push({ t, who: "B", tok: 2 });
+    acts.sort((a, b) => a.t - b.t || (a.who < b.who ? -1 : 1));
+    const ev = [{ t: 0, kind: "start", text: "A가 리더(토큰 1)다." }];
+    const marks = [{ t: STOP, kind: "stop", text: o.dead ? "A가 죽는다." : `A가 GC로 ${o.pause} ms 동안 멈춘다.` }];
+    if (failover) marks.push({ t: detect, kind: "promote", text: `하트비트가 ${o.timeout} ms 동안 없어 B를 승격한다(토큰 2).` });
+    if (Number.isFinite(resume)) marks.push({ t: resume, kind: "wake", text: failover ? "A가 깨어난다. 자기가 아직 리더라고 믿는다." : "A가 깨어나 하던 일을 이어 간다. 타임아웃 전이라 장애 조치는 없었다." });
+    let maxTok = 0, aOn = true, stale = 0, rejected = 0, stepDown = null;
+    const all = acts.map((a) => Object.assign({ kind: "write" }, a)).concat(marks).sort((a, b) => a.t - b.t || (a.kind === "write") - (b.kind === "write"));
+    all.forEach((a) => {
+      if (a.kind !== "write") { ev.push(a); return; }
+      if (a.who === "A" && !aOn) return;
+      const ok = !o.fencing || a.tok >= maxTok;
+      if (ok) maxTok = Math.max(maxTok, a.tok); else rejected++;
+      const isStale = ok && a.who === "A" && failover && a.t >= detect;
+      if (isStale) stale++;
+      ev.push({ t: a.t, kind: "write", who: a.who, tok: a.tok, ok, stale: isStale, text: `${a.who}가 토큰 ${a.tok}로 쓴다 → ${ok ? (isStale ? "받아들여짐(낡은 리더!)" : "받아들여짐") : `거부(최대 토큰 ${maxTok})`}` });
+      if (!ok && a.who === "A") { aOn = false; stepDown = a.t; ev.push({ t: a.t, kind: "down", text: "거부를 받은 A가 물러나 팔로워가 된다." }); }
+    });
+    const twoFrom = failover && Number.isFinite(resume) ? Math.max(resume, detect) : null;
+    const twoTo = twoFrom == null ? null : stepDown != null ? stepDown : end;
+    return { ev, end, failover, resume, detect, down: failover ? o.timeout : Number.isFinite(resume) ? o.pause : Infinity, two: twoFrom == null ? 0 : Math.max(0, twoTo - twoFrom), stale, rejected, stepDown };
+  }
+  // 두 지역 리더의 LWW: 각 리더는 자기가 보는 값 + 1을 자기 시계로 찍어 쓴다
+  function lwwSim(o) {
+    const r = DB.rng(o.seed), W = [];
+    [0, 1].forEach((g) => { let t = 0; for (;;) { if (!(o.rate > 0)) break; t += r.exp(1000 / o.rate); if (!(t < o.dur)) break; W.push({ g, t }); } });
+    W.sort((a, b) => a.t - b.t || a.g - b.g);
+    W.forEach((w, i) => { w.id = i; w.arr = w.t + o.delay * (0.9 + 0.2 * r()); });
+    const Q = W.map((w) => ({ t: w.t, type: 1, w })).concat(W.map((w) => ({ t: w.arr, type: 0, w })));
+    Q.sort((a, b) => a.t - b.t || a.type - b.type || a.w.id - b.w.id);
+    const st = [{ v: 0, ts: -Infinity, g: -1, id: -1 }, { v: 0, ts: -Infinity, g: -1, id: -1 }];
+    const newer = (a, b) => a.ts > b.ts || (a.ts === b.ts && a.g > b.g);
+    const hist = [[[0, 0]], [[0, 0]]], truth = [[0, 0]];
+    let localLost = 0;
+    Q.forEach(({ t, type, w }) => {
+      if (type === 1) {
+        const g = w.g, rec = { v: st[g].v + 1, ts: w.t + (g === 1 ? o.skew : 0), g, id: w.id };
+        w.rec = rec;
+        if (newer(rec, st[g])) st[g] = rec; else localLost++;
+        hist[g].push([t, st[g].v]); truth.push([t, truth.length]);
+      } else {
+        const g = 1 - w.g;
+        if (newer(w.rec, st[g])) st[g] = w.rec;
+        hist[g].push([t, st[g].v]);
+      }
+    });
+    return { n: W.length, final: st[0].v, same: st[0].id === st[1].id, lost: W.length - st[0].v, localLost, winner: st[0].id, writes: W, hist, truth };
+  }
+  // 정족수: 오래된 값을 읽을 확률(시뮬레이션)
+  function quorumSim(o) {
+    const R = DB.rng(o.seed), n = o.n, w = Math.min(o.w, n), rr = Math.min(o.r, n);
+    const hop = (i) => { const b = o.d / 2 + R.exp(o.d / 2); return o.fault === "slow" && i === 0 ? b * 100 : b; };
+    let stale = 0, ok = 0;
+    for (let k = 0; k < o.trials; k++) {
+      const recv = DB.range(n, (i) => (o.fault === "miss" && i === 0 ? Infinity : hop(i))), acks = recv.map((x, i) => x + hop(i)), done = DB.sorted(acks)[w - 1];
+      if (!Number.isFinite(done)) continue;
+      ok++;
+      const start = done + o.gap, pick = R.sample(DB.range(n), rr);
+      if (!pick.some((i) => recv[i] <= start + hop(i))) stale++;
+    }
+    return ok ? stale / ok : null;
+  }
+  // 이론 상한: 쓰기를 가진 복제본이 딱 w개일 때 무작위 r개가 모두 비껴갈 확률
+  function staleTheory(n, w, r) {
+    if (w + r > n) return 0;
+    let p = 1;
+    for (let i = 0; i < r; i++) p *= (n - w - i) / (n - i);
+    return p;
+  }
+
+  /* ---------- 커밋 지연과 장애 ---------- */
+  {
+    let seed = 1, tx = [], loss = null, view = null;
+    const CRASH = 5000;
+    const calc = () => {
+      const rate = rateG(), lag = lagG();
+      tx = replTimeline({ mode: mode(), rtts: [0.5, f2() === "far" ? 150 : 0.5], flush: 0.1, rate, lag, n: Math.ceil(rate * 6.5) + 20, seed });
+      loss = failoverLoss(tx, CRASH);
+      const lats = tx.map((x) => x.lat);
+      ST.stat("sy-o1", ms(DB.mean(lats)));
+      ST.stat("sy-o2", ms(DB.quantile(lats, 0.99)));
+      ST.stat("sy-o3", loss.lost.length + "<small>건</small>");
+      ST.stat("sy-o4", loss.unknown + "<small>건</small>");
+      if (view) view.redraw();
+    };
+    const mode = ST.seg("sy-mode", calc), f2 = ST.seg("sy-f2", calc);
+    const lagG = ST.range("sy-lag", (v) => v + " ms", calc), rateG = ST.range("sy-rate", (v) => v + "건", calc);
+    calc();
+    view = ST.canvas("#cv-sync", (ctx, w, h) => {
+      const P = ST.palette(), small = w < 480, L = small ? 58 : 110, R = w - 12;
+      const span = Math.max(300, 1.6 * (lagG() + (f2() === "far" ? 160 : 10))), t0 = CRASH - span, t1 = CRASH + span * 0.25;
+      const X = (t) => L + ((t - t0) / (t1 - t0)) * (R - L), Ys = [h * 0.2, h * 0.5, h * 0.8];
+      const names = small ? ["리더", "F1", "F2"] : ["리더", "F1 같은 DC", f2() === "far" ? "F2 다른 대륙" : "F2 같은 DC"];
+      Ys.forEach((y, k) => { ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(R, y); ctx.stroke(); ST.text(ctx, names[k], 8, y, { size: small ? 11 : 12.5, bold: true, color: k === 0 ? P.text : loss.best === k - 1 ? P.ok : P.dim }); });
+      const lost = new Set(loss.lost);
+      tx.forEach((x) => {
+        if (x.fl < t0 || x.fl > CRASH) return;
+        const col = x.commit <= CRASH ? (lost.has(x.i) ? P.bad : P.ok) : P.warn;
+        x.recv.forEach((rc, j) => {
+          if (rc > t1) return;
+          ctx.globalAlpha = 0.35; ctx.strokeStyle = P.faint; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(X(x.fl), Ys[0]); ctx.lineTo(X(rc), Ys[j + 1]); ctx.stroke(); ctx.globalAlpha = 1;
+          ctx.fillStyle = rc <= CRASH ? P.dim : P.faint; ctx.fillRect(X(rc) - 1, Ys[j + 1] - 5, 2, 10);
+        });
+        ctx.fillStyle = col; ctx.fillRect(X(x.fl) - 1.5, Ys[0] - 9, 3, 18);
+      });
+      ctx.strokeStyle = P.bad; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(X(CRASH), 8); ctx.lineTo(X(CRASH), h - 18); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, "리더 장애", X(CRASH) + 4, 12, { size: 11.5, bold: true, color: P.bad });
+      ST.text(ctx, `← ${ST.num(span, 0)} ms 전`, L, h - 8, { size: 11, color: P.dim });
+      ST.text(ctx, `승격: F${loss.best + 1}(가장 앞선 팔로워)`, R, h - 8, { size: 11, color: P.ok, align: "right" });
+    }, { aspect: 0.42, minHeight: 220, maxHeight: 300 });
+    $("sy-new").onclick = () => { seed++; calc(); };
+  }
+
+  /* ---------- 읽기 전략 ---------- */
+  {
+    let seed = 1, res = null, view = null;
+    const calc = () => {
+      res = lagSim({ strategy: st(), m: 3, lagMean: lagG(), gap: 300, reads: 5, sessions: 3000, window: 1000, seed, bins: 14, binW: 150 });
+      ST.stat("lg-o1", ST.pct(res.ryw / res.reads, 1));
+      ST.stat("lg-o2", res.monoChances ? ST.pct(res.mono / res.monoChances, 1) : "0.0%");
+      ST.stat("lg-o3", ST.pct(res.leader / res.reads, 1));
+      ST.stat("lg-o4", ms(res.wait / res.reads));
+      if (view) view.redraw();
+    };
+    const st = ST.seg("lg-st", calc), lagG = ST.range("lg-lag", (v) => ST.num(v) + " ms", calc);
+    calc();
+    view = ST.canvas("#cv-lag", (ctx, w, h) => {
+      const P = ST.palette(), mu = lagG(), s = st(), T = res.bins.length * res.bw;
+      const theory = (t) => (s === "lsn" ? 0 : s === "leader" && t < 1000 ? 0 : Math.exp(-t / mu));
+      const ch = ST.chart(ctx, null, { x: [0, T], y: [0, 1], xLabel: "글을 쓴 뒤 읽은 시각 (ms)", yLabel: "자기 글이 안 보인 비율", yFmt: (v) => Math.round(v * 100) + "%",
+        series: [{ data: DB.range(141, (i) => [(T * i) / 140, theory((T * i) / 140)]), color: P.c2, width: 2, dash: [6, 4] }],
+        vlines: s === "leader" ? [{ x: 1000, color: P.dim, label: "리더 → 팔로워" }] : [] });
+      ST.bars(ctx, ch, res.bins.map(([n, k], i) => [i * res.bw, (i + 1) * res.bw, n ? k / n : 0]), { color: P.c1, alpha: 0.7, gap: 2 });
+    }, { aspect: 0.48, minHeight: 240, maxHeight: 330 });
+    $("lg-new").onclick = () => { seed++; calc(); };
+  }
+
+  /* ---------- 직접 해보기: 깨진 보장 찾기 ---------- */
+  {
+    const KINDS = ["ryw", "mono", "prefix", "none"], LABEL = { none: "이상 없음", ryw: "자기 쓰기 읽기 위반", mono: "단조 읽기 위반", prefix: "일관된 접두사 위반" };
+    let no = 0, sc = null, right = 0, tries = 0, done = false;
+    const msg = (t, cls) => { const el = $("sp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const sees = (rd, w) => rd.applied[w.part] >= w.lsn;
+    const render = () => {
+      const rows = sc.writes.map((w) => ({ t: w.t, html: `<tr class="w"><td>쓰기</td><td class="num">${w.t}</td><td>${w.who}</td><td>리더에 ${w.what}</td><td class="mono">${w.part} LSN ${w.lsn}</td></tr>` }))
+        .concat(sc.reads.map((rd) => ({ t: rd.t + 0.5, html: `<tr class="r"><td>읽기</td><td class="num">${rd.t}</td><td>${rd.who}</td><td>${rd.replica}에서 읽음 · 보인 글: ${sc.writes.filter((w) => w.t < rd.t && sees(rd, w)).map((w) => `#${w.id + 1}`).join(", ") || "없음"}</td><td class="mono">P1 ≤ ${rd.applied.P1}, P2 ≤ ${rd.applied.P2}</td></tr>` })))
+        .sort((a, b) => a.t - b.t);
+      $("sp-tab").innerHTML = `<thead><tr><th>종류</th><th>시각</th><th>누가</th><th>무엇 (#번호는 쓰기 순서)</th><th>LSN · 반영 위치</th></tr></thead><tbody>` +
+        rows.map((x, i) => x.html.replace("<td>리더에 ", `<td>#${sc.writes.filter((w) => w.t <= x.t).length} 리더에 `)).join("") + "</tbody>";
+      ST.stat("sp-o1", `${right} / ${tries}`); ST.stat("sp-o2", String(no + 1));
+    };
+    const fresh = () => {
+      const order = DB.rng(Math.floor(no / 4) + 11).shuffle(KINDS);
+      sc = null;
+      for (let k = 0; k < 4 && !sc; k++) sc = makeSpot(no + 1 + k * 101, order[(no + k) % 4]);
+      done = false; msg("기록을 읽고 알맞은 답을 고르자."); render();
+    };
+    [...$("sp-opts").querySelectorAll("button")].forEach((b) => {
+      b.onclick = () => {
+        if (done) { msg("이미 맞혔다. ‘새 문제’를 누르자."); return; }
+        tries++;
+        const j = judgeSpot(sc, b.dataset.k);
+        if (j.ok) { right++; done = true; msg(`정답. ${j.why}`, "ok"); }
+        else msg(`아니다. ‘${LABEL[b.dataset.k]}’가 아니다. ` + (b.dataset.k === "none" ? "어딘가에 깨진 보장이 있다. 같은 사람의 읽기와 쓰기, 같은 사람의 연속 읽기, 답글과 원글을 차례로 비교해 보자." : "그 보장은 이 기록에서 지켜진다. 다른 종류를 찾아보자."), "bad");
+        render();
+      };
+    });
+    $("sp-hint").onclick = () => { const j = judgeSpot(sc, ""); msg(`힌트: 정답은 ‘${LABEL[j.answer]}’. ${j.why}`); };
+    $("sp-new").onclick = () => { no++; fresh(); };
+    fresh();
+  }
+
+  /* ---------- 펜싱 ---------- */
+  {
+    let res = null, sp = null, view = null;
+    const calc = () => { res = failoverRun({ fencing: fence() === "on", pause: pauseG(), timeout: toG(), dead: what() === "dead" }); };
+    const changed = () => { calc(); if (sp) { sp.refresh(); sp.set(res.ev.length - 1); } };
+    const what = ST.seg("fc-what", changed), fence = ST.seg("fc-fence", changed);
+    const pauseG = ST.range("fc-pause", (v) => v + " ms", changed), toG = ST.range("fc-to", (v) => v + " ms", changed);
+    calc();
+    const show = (k) => {
+      const e = res.ev[Math.min(k, res.ev.length - 1)];
+      $("fc-vars").innerHTML = `시각 <b>${e.t} ms</b> &nbsp; ${e.text}`;
+      ST.stat("fc-o1", res.failover ? `있음 (${res.detect} ms)` : "없음");
+      ST.stat("fc-o2", Number.isFinite(res.down) ? res.down + " ms" : "계속");
+      ST.stat("fc-o3", res.two + " ms");
+      ST.stat("fc-o4", res.stale + "<small>건</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("fc-step", { total: () => res.ev.length - 1, onStep: show, speed: 3 });
+    view = ST.canvas("#cv-fence", (ctx, w, h) => {
+      const P = ST.palette(), small = w < 480, L = small ? 52 : 96, R = w - 14, k = sp ? sp.k() : 0;
+      const X = (t) => L + (t / res.end) * (R - L), Y = { A: h * 0.2, B: h * 0.48, S: h * 0.78 };
+      [["A", small ? "A" : "옛 리더 A"], ["B", small ? "B" : "새 리더 B"], ["S", "저장소"]].forEach(([key, name]) => { ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(L, Y[key]); ctx.lineTo(R, Y[key]); ctx.stroke(); ST.text(ctx, name, 8, Y[key], { size: small ? 11 : 12.5, bold: true }); });
+      const pauseEnd = Number.isFinite(res.resume) ? res.resume : res.end;
+      ctx.fillStyle = P.warn; ctx.globalAlpha = 0.25; ctx.fillRect(X(100), Y.A - 9, X(pauseEnd) - X(100), 18); ctx.globalAlpha = 1;
+      if (res.two) { ctx.fillStyle = P.bad; ctx.globalAlpha = 0.12; ctx.fillRect(X(Math.max(res.resume, res.detect)), 4, X(Math.max(res.resume, res.detect) + res.two) - X(Math.max(res.resume, res.detect)), h - 30); ctx.globalAlpha = 1; }
+      res.ev.slice(0, k + 1).forEach((e, i) => {
+        const cur = i === k, x = X(e.t);
+        if (e.kind === "write") {
+          const col = cur ? P.accent : e.stale ? P.bad : e.who === "A" ? P.c1 : P.c2;
+          ST.arrow(ctx, x, Y[e.who] + 7, x, Y.S - 8, { color: col, lw: cur ? 2.6 : 1.4, dash: e.ok ? [] : [4, 3], head: 6 });
+          ctx.fillStyle = e.ok ? (e.stale ? P.bad : P.ok) : P.bad;
+          if (e.ok) { ctx.beginPath(); ctx.arc(x, Y.S, 4, 0, 7); ctx.fill(); } else ST.text(ctx, "✕", x, Y.S + 1, { align: "center", size: 13, bold: true, color: P.bad });
+          ST.text(ctx, String(e.tok), x, Y.S + 15, { align: "center", size: 10, mono: true, color: P.dim });
+        } else {
+          const y = e.kind === "promote" ? Y.B : Y.A;
+          ctx.fillStyle = cur ? P.accent : P.dim; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
+        }
+      });
+      ST.text(ctx, "시간 →", R, h - 8, { align: "right", size: 11, color: P.dim });
+      ST.text(ctx, `0 … ${res.end} ms`, L, h - 8, { size: 11, color: P.dim });
+    }, { aspect: 0.4, minHeight: 210, maxHeight: 280 });
+    sp.set(res.ev.length - 1);
+  }
+
+  /* ---------- 마지막 쓰기 승리 ---------- */
+  {
+    let seed = 1, res = null, view = null;
+    const calc = () => {
+      res = lwwSim({ rate: rateG(), dur: 5000, delay: net() === "far" ? 75 : 0.25, skew: skewG(), seed });
+      ST.stat("lw-o1", res.n + "<small>개</small>"); ST.stat("lw-o2", String(res.final));
+      ST.stat("lw-o3", `${res.lost}<small>개 (${res.n ? ST.pct(res.lost / res.n, 0) : "0%"})</small>`); ST.stat("lw-o4", String(res.n));
+      if (view) view.redraw();
+    };
+    const rateG = ST.range("lw-rate", (v) => v + "번", calc), skewG = ST.range("lw-skew", (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v) + " ms", calc), net = ST.seg("lw-net", calc);
+    calc();
+    view = ST.canvas("#cv-lww", (ctx, w, h) => {
+      const P = ST.palette(), ymax = Math.max(5, res.n);
+      const step = (pts) => { const out = []; pts.forEach(([t, v], i) => { if (i) out.push([t, pts[i - 1][1]]); out.push([t, v]); }); out.push([5000, pts[pts.length - 1][1]]); return out; };
+      ST.chart(ctx, null, { x: [0, 5000], y: [0, ymax * 1.05], xLabel: "시간 (ms)", yLabel: "좋아요 수",
+        series: [{ data: step(res.truth), color: P.dim, width: 1.6, dash: [5, 4] }, { data: step(res.hist[0]), color: P.c1, width: 2.2 }, { data: step(res.hist[1]), color: P.c2, width: 2.2, dash: [2, 0] }] });
+    }, { aspect: 0.45, minHeight: 230, maxHeight: 320 });
+    $("lw-new").onclick = () => { seed++; calc(); };
+  }
+
+  /* ---------- 정족수 ---------- */
+  {
+    let pts = [], view = null;
+    const calc = () => {
+      const n = nG(), w = Math.min(wG(), n), r = Math.min(rG(), n), fault = faultG();
+      pts = DB.range(n, (i) => ({ r: i + 1, sim: quorumSim({ n, w, r: i + 1, gap: gapG(), d: 0.5, trials: 4000, seed: 7 + i, fault }), th: staleTheory(n, w, i + 1) }));
+      const cur = pts[r - 1];
+      ST.stat("qu-o1", w + r > n ? `예 (${w} + ${r} &gt; ${n})` : `아니오 (${w} + ${r} ≤ ${n})`);
+      ST.stat("qu-o2", cur.sim == null ? "쓰기 실패(확인 w개를 못 모음)" : ST.pct(cur.sim, 1)); ST.stat("qu-o3", ST.pct(cur.th, 1));
+      if (view) view.redraw();
+    };
+    const clampOut = (v) => String(Math.min(v, nG ? nG() : v));
+    const nG = ST.range("qu-n", (v) => String(v), calc);
+    const wG = ST.range("qu-w", (v) => clampOut(v), calc), rG = ST.range("qu-r", (v) => clampOut(v), calc);
+    const gapG = ST.range("qu-gap", (v) => v.toFixed(1) + " ms", calc), faultG = ST.seg("qu-fault", calc);
+    const fit = () => { [wG, rG].forEach((g) => { g.el.max = String(nG()); g.set(Math.min(g(), nG())); }); };
+    nG.el.addEventListener("input", fit);
+    fit();
+    calc();
+    view = ST.canvas("#cv-quorum", (ctx, w, h) => {
+      const P = ST.palette(), n = nG(), wq = Math.min(wG(), n), r = Math.min(rG(), n);
+      const ch = ST.chart(ctx, null, { x: [0.5, n + 0.5], y: [0, 1], xTicks: DB.range(n, (i) => i + 1), xFmt: (v) => String(v), xLabel: "읽기 응답 수 r", yLabel: "오래된 읽기 확률", yFmt: (v) => Math.round(v * 100) + "%",
+        series: [{ data: pts.map((p) => [p.r, p.th]), color: P.c2, width: 2, dash: [6, 4] }, { data: pts.filter((p) => p.sim != null).map((p) => [p.r, p.sim]), color: P.c1, width: 2.2 }],
+        points: pts.filter((p) => p.sim != null).map((p) => ({ x: p.r, y: p.sim, color: p.r === r ? P.accent : P.c1, r: p.r === r ? 6 : 4 })),
+        vlines: n - wq + 1 <= n ? [{ x: n - wq + 0.5, color: P.ok, label: "w + r > n →" }] : [] });
+      void ch;
+    }, { aspect: 0.48, minHeight: 240, maxHeight: 320 });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,886 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>MVCC와 스냅숏 격리 · DatabaseBook</title>
+<meta name="description" content="쓰기마다 새 버전을 만들어 읽기와 쓰기가 서로 막지 않게 한다. xmin·xmax 버전 사슬과 가시성 규칙을 한 단계씩 돌리고, 스냅숏 격리의 첫 커밋 승리, 쓰기 치우침, 직렬 가능 스냅숏 격리, VACUUM까지 계산해 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .chain { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+  .chain .row { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; }
+  .chain .iname { font-family: var(--mono); font-weight: 700; min-width: 2.2em; align-self: center; }
+  .ver { font-family: var(--mono); font-size: 12.5px; border: 2px solid var(--border); border-radius: 8px; padding: 5px 8px; background: var(--surface); min-width: 92px; line-height: 1.45; text-align: left; color: var(--text); }
+  .ver .vv { font-size: 15px; font-weight: 700; }
+  .ver .vd { display: block; font-size: 11.5px; color: var(--text-dim); }
+  .ver.dead { opacity: .5; text-decoration: line-through; }
+  .ver.on { box-shadow: 0 0 0 3px var(--accent); }
+  .ver.vis { background: color-mix(in srgb, var(--ok) 16%, var(--surface)); }
+  .ver.hint { outline: 2px dashed var(--accent); outline-offset: 2px; }
+  button.ver { cursor: pointer; font: inherit; font-family: var(--mono); font-size: 12.5px; }
+  button.ver:hover { border-color: var(--accent); }
+  .chain .arr { align-self: center; color: var(--text-dim); }
+  .why { font-size: 12.5px; color: var(--text-dim); padding: 0 14px 10px; line-height: 1.6; }
+  .why b { color: var(--text); }
+  .txt td, .txt th { font-family: var(--mono); font-size: 13px; text-align: center; }
+  .tdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 560px) { .two { grid-template-columns: 1fr; } }
+  .two h4 { margin: 0 0 6px; font-size: 14px; }
+  .sql-err { color: var(--bad); font-size: 13.5px; padding: 4px 14px; min-height: 1.4em; }
+  #cv-sk, #cv-ss, #cv-vc { touch-action: pan-y; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="mvcc">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 17</div>
+    <h1>MVCC와 스냅숏 격리</h1>
+    <p class="lead">책다락의 월말 정산 질의는 주문 2,400만 건을 30분 동안 훑는다. 그동안에도 피크 때는 초당 40건씩 주문이 들어와 재고 행을 고친다. <a href="locking.html">16장</a>의 잠금만 쓰면 둘 중 하나는 기다려야 한다. 정산이 공유 잠금을 쥐고 있으면 주문이 멈추고, 주문이 배타 잠금을 쥐면 정산이 멈춘다. 대부분의 DBMS는 이 다툼을 다른 방법으로 푼다. 행을 고칠 때 옛 값을 지우지 않고 새 <b>버전</b>을 하나 더 만들고, 읽는 쪽은 자기가 시작한 순간에 맞는 버전을 고른다. 이 장에서는 그 버전들을 한 단계씩 만들고 고르는 실행기를 돌리며, 이 방식이 막아 주는 이상 현상과 여전히 남기는 이상 현상, 그리고 쌓인 옛 버전을 치우는 비용을 직접 계산한다.</p>
+    <ul class="objectives">
+      <li>xmin·xmax가 붙은 버전 사슬과 스냅숏(xmin, xmax, 진행 중 목록)으로 어떤 버전이 보이는지 판정한다.</li>
+      <li>문장 단위 스냅숏(READ COMMITTED)과 트랜잭션 단위 스냅숏(스냅숏 격리)의 차이를 읽기 치우침 예로 설명한다.</li>
+      <li>스냅숏 격리가 갱신 손실을 막는 첫 커밋 승리 규칙과, PostgreSQL이 이를 기다림과 직렬화 실패로 구현하는 방식을 따라간다.</li>
+      <li>쓰기 치우침이 왜 스냅숏 격리에서 생기는지 보이고, 직렬 가능 스냅숏 격리(SSI)가 rw 의존 두 개의 위험 구조로 이를 막는 원리를 설명한다.</li>
+      <li>긴 트랜잭션이 청소 경계를 붙잡을 때 죽은 버전이 얼마나 쌓이는지 계산하고, PostgreSQL과 InnoDB가 옛 버전을 두는 곳을 비교한다.</li>
+    </ul>
+  </header>
+
+  <section id="versions">
+    <h2>쓰기마다 새 버전</h2>
+    <p>재고 행 하나를 생각하자. 도서 7번의 재고가 10권이다. T1이 한 권을 팔아 9로 고치고 커밋했고, 이어서 T2가 또 한 권을 팔아 8로 고쳤지만 아직 커밋하지 않았다. 이때 정산 트랜잭션 T3이 이 행을 읽으면 무엇을 봐야 할까? 8은 아직 커밋되지 않은 값이므로 보면 더티 읽기다(<a href="txn.html">15장</a>). 잠금 방식에서는 T3이 T2의 배타 잠금이 풀릴 때까지 기다린다. 그런데 9라는 값은 이미 커밋된 값이고, 어딘가에 남아 있기만 하면 기다릴 이유가 없다.</p>
+    <p><span class="term">다중 버전 동시성 제어</span><span class="en">(multiversion concurrency control, MVCC)</span>는 바로 이 생각이다. 행을 고치는 쓰기는 옛 값을 덮어쓰지 않고 새 <span class="term">버전</span><span class="en">(version)</span>을 만든다. 한 행의 버전들을 시간 순서로 이은 것을 <span class="term">버전 사슬</span><span class="en">(version chain)</span>이라고 한다. 읽는 쪽은 자기 시점에 커밋되어 있던 버전을 사슬에서 골라 읽는다. 그래서 <b>읽기는 쓰기를 기다리지 않고, 쓰기도 읽기를 기다리지 않는다.</b> 같은 행을 두 트랜잭션이 함께 고치는 쓰기-쓰기 충돌은 여전히 남는다. 이것은 4절에서 다룬다.</p>
+    <p>버전마다 누가 만들고 누가 지웠는지를 적어 두어야 고를 수 있다. PostgreSQL은 트랜잭션마다 32비트 <span class="term">트랜잭션 ID</span><span class="en">(transaction ID, xid)</span>를 주고, 행 버전의 머리에 두 칸을 둔다. <code>xmin</code>은 이 버전을 만든 트랜잭션의 xid, <code>xmax</code>는 이 버전을 지운(고친) 트랜잭션의 xid다. 아직 아무도 고치지 않은 버전은 xmax가 비어 있다. 갱신은 “옛 버전의 xmax에 내 xid를 적고, xmin이 내 xid인 새 버전을 넣는 것”이고, 삭제는 xmax만 적는 것이다. 이 두 칸은 숨은 열이라 직접 볼 수 있다.</p>
+<pre class="codebox"><span class="c">-- PostgreSQL: 숨은 열 xmin·xmax와 지금 트랜잭션의 xid, 스냅숏</span>
+<span class="k">SELECT</span> xmin, xmax, book_id, qty <span class="k">FROM</span> stock <span class="k">WHERE</span> book_id = <span class="n">7</span>;
+<span class="k">SELECT</span> pg_current_xact_id();     <span class="c">-- 지금 트랜잭션의 xid(없으면 이때 받는다)</span>
+<span class="k">SELECT</span> pg_current_snapshot();    <span class="c">-- xmin:xmax:진행 중 목록 꼴</span></pre>
+    <p>앞의 이야기를 이 표기로 쓰면 그림 17-1이 된다. 처음 버전(재고 10)은 적재할 때 xid 100이 만들었고, T1(xid 101)이 고치며 xmax에 101을 적고 재고 9인 새 버전을 넣었다. T2(xid 102)가 다시 고쳐 재고 8인 버전이 생겼다. T3(xid 103)이 읽을 때 진행 중인 트랜잭션은 102였다. T3에게 보이는 버전은 9다. 10은 이미 커밋된 T1이 지운 버전이고, 8은 아직 커밋되지 않은 T2가 만든 버전이기 때문이다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 260" style="min-width:560px" role="img" aria-label="재고 행의 세 버전과 xmin·xmax, T3의 스냅숏으로 판정한 가시성"><text x="30" y="26" class="t" style="font-weight:700">T3(xid 103)의 스냅숏: xmin 102 · xmax 104 · 진행 중 [102]</text><rect x="30" y="48" width="190" height="104" rx="8" class="f-surface s-line"/><text x="125" y="80" text-anchor="middle" class="t" style="font-size:20px;font-weight:700">값 10</text><text x="125" y="108" text-anchor="middle" class="t-mono" style="font-size:13px">xmin 100(적재)</text><text x="125" y="132" text-anchor="middle" class="t-mono" style="font-size:13px">xmax 101(T1)</text><line x1="226" y1="100" x2="265" y2="100" class="s-line" stroke-width="1.6"/><polygon points="274,100 265,95.5 265,104.5" style="fill:var(--text-dim)"/><text x="125" y="182" text-anchor="middle" class="t-dim" style="font-weight:700">안 보임 ✗</text><text x="125" y="206" text-anchor="middle" class="t-dim" style="font-size:12px">xmax 101: 스냅숏 전 커밋</text><rect x="280" y="48" width="190" height="104" rx="8" class="f-ok-soft" style="stroke:var(--c1)" stroke-width="2.5"/><text x="375" y="80" text-anchor="middle" class="t" style="font-size:20px;font-weight:700">값 9</text><text x="375" y="108" text-anchor="middle" class="t-mono" style="font-size:13px">xmin 101(T1)</text><text x="375" y="132" text-anchor="middle" class="t-mono" style="font-size:13px">xmax 102(T2)</text><line x1="476" y1="100" x2="515" y2="100" class="s-line" stroke-width="1.6"/><polygon points="524,100 515,95.5 515,104.5" style="fill:var(--text-dim)"/><text x="375" y="182" text-anchor="middle" class="t-acc" style="font-weight:700">보임 ✓</text><text x="375" y="206" text-anchor="middle" class="t-dim" style="font-size:12px">xmax 102: 스냅숏 때 진행 중</text><rect x="530" y="48" width="190" height="104" rx="8" class="f-surface" style="stroke:var(--c2)" stroke-width="2.5"/><text x="625" y="80" text-anchor="middle" class="t" style="font-size:20px;font-weight:700">값 8</text><text x="625" y="108" text-anchor="middle" class="t-mono" style="font-size:13px">xmin 102(T2)</text><text x="625" y="132" text-anchor="middle" class="t-mono" style="font-size:13px">xmax —</text><text x="625" y="182" text-anchor="middle" class="t-dim" style="font-weight:700">안 보임 ✗</text><text x="625" y="206" text-anchor="middle" class="t-dim" style="font-size:12px">xmin 102: 스냅숏 때 진행 중</text><text x="30" y="246" class="t-dim" style="font-size:12.5px">지금 상태: 100 적재 커밋 · 101 T1 커밋 · 102 T2 진행 중 · 103 T3(나)</text></svg></div>
+      <figcaption><b>그림 17-1.</b> 재고 행 하나의 버전 사슬(옛 버전 → 새 버전). 각 상자는 값과 xmin·xmax를 가진 행 버전이다. 아래 줄은 T3의 스냅숏으로 판정한 결과로, 이 장의 실행기가 스케줄 W1(x=9) C1 W2(x=8) R3(x)를 돌려 계산했다.</figcaption>
+    </figure>
+    <p>버전을 시간으로 표시하는 다른 방법도 있다. 버전마다 <b>시작 타임스탬프</b>(만든 트랜잭션의 커밋 시각)와 <b>끝 타임스탬프</b>(지운 트랜잭션의 커밋 시각)를 두고, 읽는 트랜잭션은 자기 시작 시각 t가 [시작, 끝) 안에 드는 버전을 읽는다. 생각은 같고, 커밋 시각을 버전에 적어 넣느냐 xid 목록으로 판정하느냐가 다르다. 메모리 데이터베이스들이 이 방식을 많이 쓴다. 이 장은 PostgreSQL의 xmin·xmax 방식으로 설명한다. 그 밖에 트랜잭션마다 타임스탬프를 주고 그 순서를 어기는 읽기·쓰기를 철회하는 <b>타임스탬프 순서</b>(timestamp ordering) 기법도 있다. 잠금 없이 직렬 가능성을 얻지만 충돌이 잦으면 철회가 많아 실무 DBMS의 주류는 아니다.</p>
+    <div class="callout analogy"><strong>비유: 문서의 판 기록</strong><p>여럿이 고치는 문서에서 “어제 오후 3시 판”을 열면 그 뒤에 누가 고쳐도 내 화면은 바뀌지 않는다. MVCC의 스냅숏이 이것과 비슷하다. 다만 비유가 깨지는 곳이 있다. 문서의 판은 영원히 남지만 데이터베이스의 옛 버전은 더 이상 아무도 볼 수 없게 되면 지워야 하고(7절), 두 사람이 같은 문단을 동시에 고치면 데이터베이스는 둘 다 받아들이지 않고 한쪽을 기다리게 하거나 철회한다(4절).</p></div>
+  </section>
+
+  <section id="visibility">
+    <h2>스냅숏과 가시성 규칙</h2>
+    <p>“자기 시점에 커밋되어 있던 버전”을 정확히 정하려면 시점을 기록해야 한다. 트랜잭션이 읽기 시작할 때 찍어 두는 <span class="term">스냅숏</span><span class="en">(snapshot)</span>은 그 순간 어떤 트랜잭션이 끝났고 어떤 트랜잭션이 아직 진행 중인지를 적은 것이다. PostgreSQL의 스냅숏은 세 값이다.</p>
+    <div class="table-wrap"><table>
+      <tr><th>값</th><th>뜻</th><th>그림 17-1의 T3</th></tr>
+      <tr><td><code>xmin</code></td><td>스냅숏을 찍을 때 아직 진행 중인 가장 작은 xid. 이보다 작은 xid는 모두 끝났다(커밋 또는 철회)</td><td class="num">102</td></tr>
+      <tr><td><code>xmax</code></td><td>그때 아직 주지 않은 첫 xid. 이 이상인 xid는 스냅숏 뒤에 시작했다</td><td class="num">104</td></tr>
+      <tr><td><code>xip</code></td><td>xmin과 xmax 사이에서 그때 진행 중이던 xid 목록(자기 자신은 뺀다)</td><td class="num">[102]</td></tr>
+    </table></div>
+    <p>xid x가 이 스냅숏에서 “커밋한 것으로 보인다”는 것은 x &lt; xmax이고, x가 xip에 없고, x가 실제로 커밋했다는 뜻이다(앞의 두 조건은 그때 이미 끝났다는 뜻이고, 셋째 조건이 철회를 거른다). 이것을 써서 버전 하나가 트랜잭션 me에게 보이는지 정하는 <span class="term">가시성 규칙</span><span class="en">(visibility rule)</span>은 다음과 같다.</p>
+<pre class="codebox">보이는가(v, 스냅숏, me):
+    <span class="k">if</span> v.xmin ≠ me <span class="k">and not</span> 커밋으로_보임(v.xmin): <span class="k">return</span> 안 보임   <span class="c"># 만든 쪽이 안 보인다</span>
+    <span class="k">if</span> v.xmax 없음 <span class="k">or</span> v.xmax가 철회됨: <span class="k">return</span> 보임
+    <span class="k">if</span> v.xmax = me <span class="k">or</span> 커밋으로_보임(v.xmax): <span class="k">return</span> 안 보임   <span class="c"># 이미 지운 버전</span>
+    <span class="k">return</span> 보임                                            <span class="c"># 지운 쪽이 아직 안 보인다</span>
+
+커밋으로_보임(x) = x &lt; 스냅숏.xmax <span class="k">and</span> x ∉ 스냅숏.xip <span class="k">and</span> x가 커밋함</pre>
+    <p>왜 이 규칙이 맞을까? 스냅숏은 “그 순간 커밋을 마친 트랜잭션의 집합” C를 정한다. 어떤 버전이 보인다는 것은 그 버전을 만든 쪽이 C에 있고(또는 나이고) 지운 쪽은 C에 없다는 뜻이다. 한 행의 버전들은 앞 버전을 지운 쪽이 다음 버전을 만든 쪽이므로, C에 든 트랜잭션들의 쓰기를 커밋 순서대로 처음 상태에 적용했을 때 남는 마지막 버전 하나만 이 조건을 만족한다. 그래서 스냅숏으로 읽는 트랜잭션은 <b>C의 효과만 정확히 반영된 일관된 데이터베이스</b>를 본다. 중간에 누가 커밋해도 C는 바뀌지 않으므로 같은 스냅숏으로 몇 번을 읽어도 같은 답이 나온다.</p>
+    <p>규칙을 적용하는 데는 각 xid가 지금 커밋했는지 철회했는지를 알아야 한다. PostgreSQL은 이것을 트랜잭션 상태 기록(커밋 로그)에서 찾고, 한 번 확인한 결과를 행 버전의 힌트 비트에 적어 다음 확인을 빠르게 한다. 스냅숏 자체는 진행 중인 트랜잭션 목록을 복사하는 일이라 싸다. 진행 중인 트랜잭션이 수백 개면 xip도 수백 칸이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">스케줄 W1(x=9) C1 W2(x=8) R3(x) C2 R3(x)를 스냅숏 격리(트랜잭션 단위 스냅숏)로 돌린다. x의 처음 값은 10이다. T3이 두 번 읽은 값은?</p><p class="wi-hint">아래 실행기의 ‘기본’ 스케줄에서 격리 수준을 바꿔 가며 확인하자.</p><div class="opts">
+      <button class="opt">8, 8</button><button class="opt" data-correct>9, 9</button><button class="opt">9, 8</button><button class="opt">10, 9</button>
+    </div><div class="quiz-exp">T3의 스냅숏은 첫 읽기 때 찍히고, 그때 T2(102)는 진행 중이라 xip에 들어 있다. 두 번째 읽기 전에 T2가 커밋해도 스냅숏의 xip는 그대로이므로 9인 버전이 계속 보인다. 문장마다 스냅숏을 새로 찍는 READ COMMITTED였다면 두 번째 읽기에서 8을 본다(9, 8). 8을 처음부터 보면 더티 읽기이고, 10은 T1이 이미 커밋으로 지운 버전이다.</div></div>
+
+    <div class="sim" id="sim-chain">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>버전 사슬과 가시성 판정을 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><div class="chain" id="ch-view"></div><div class="why" id="ch-why"></div></div>
+        <pre class="codebox trace" id="ch-code"><span class="ln">스냅숏 ← RC면 문장마다, SI면 처음 한 번</span><span class="ln">for v in 사슬(옛 → 새):</span><span class="ln">  xmin이 나도 아니고 커밋으로 안 보임 → 안 보임</span><span class="ln">  xmax 없음·철회됨 → 보임</span><span class="ln">  xmax가 나·커밋으로 보임 → 안 보임</span><span class="ln">  그 밖 → 보임(지운 쪽이 아직 안 보임)</span><span class="ln">쓰기: 보이는 버전의 xmax ← 나, 새 버전 추가</span><span class="ln">  xmax가 진행 중 → 기다림 / 커밋됨 → SI는 철회</span><span class="ln">커밋·철회: 상태 기록, 기다리던 쪽을 깨움</span></pre>
+      </div>
+      <div class="vars" id="ch-vars"></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="txt" id="ch-tx"></table></div></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>T1</span><span><i style="background:var(--c2)"></i>T2</span><span><i style="background:var(--c3)"></i>T3</span><span><i style="background:var(--ok)"></i>지금 트랜잭션에 보이는 버전</span><span><i style="background:var(--accent)"></i>지금 읽거나 쓴 버전</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="ch-pre"><button data-value="basic" class="on">기본</button><button data-value="lost">갱신 손실</button><button data-value="wait">기다림</button><button data-value="dead">교착</button></div></div>
+        <div class="ctrl"><span>격리</span><div class="seg" id="ch-iso"><button data-value="rc">READ COMMITTED</button><button data-value="si" class="on">스냅숏 격리</button><button data-value="ssi">SSI</button></div></div>
+        <textarea class="sql-input" id="ch-ops" spellcheck="false" rows="2">W1(x=9) C1 W2(x=8) R3(x) C2 R3(x)</textarea>
+        <div class="btn-row"><button class="btn primary" id="ch-run">이 스케줄 실행</button></div>
+        <div class="sql-err" id="ch-err"></div>
+        <div class="stepper" id="ch-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 사건</span><span class="v" id="ch-o1">—</span></div>
+        <div class="stat"><span class="k">커밋 / 철회</span><span class="v" id="ch-o2">—</span></div>
+        <div class="stat"><span class="k">커밋된 최종 값</span><span class="v" id="ch-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 스케줄은 R1(x) 읽기, W1(x=5) 값 쓰기, W1(x-1) 지금 보이는 값에서 빼기(UPDATE … SET x = x − 1), C1 커밋, A1 철회로 쓴다. 트랜잭션 번호는 1~5, 처음 값은 x = 10, y = 0이다. ① ‘기본’을 READ COMMITTED로 바꾸면 T3의 두 번째 읽기가 8이 된다. ② ‘기다림’에서 T2의 쓰기는 T1이 xmax를 적은 버전을 만나 기다리고, T1이 커밋하면 READ COMMITTED는 새 값 위에 쓰고 스냅숏 격리는 T2를 철회한다. ③ 철회된 트랜잭션의 버전은 사슬에 남지만 아무에게도 보이지 않는다. 모형: xid는 트랜잭션의 첫 연산 때 준다(PostgreSQL은 처음 쓸 때 준다). 같은 행을 고치는 쓰기만 기다리고, 기다림이 원을 이루면 요청한 쪽을 교착 상태로 철회한다.</div>
+    </div>
+
+    <p>규칙은 네 줄이지만 손으로 적용하면 자주 틀린다. 흔한 실수는 “지금 커밋된 것은 보인다”고 생각하는 것이다. 스냅숏을 찍을 때 진행 중이던 트랜잭션은 그 뒤에 커밋해도 이 스냅숏에서는 끝까지 보이지 않는다. 또 하나는 철회된 트랜잭션이 xmax를 적은 버전을 지워진 것으로 보는 실수다. 철회된 지움은 없던 일이다.</p>
+    <div class="sim" id="sim-see">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>T3은 어느 버전을 볼까?</h3></div>
+      <div class="chain" id="see-view"></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="txt" id="see-tx"></table></div></div>
+      <div class="practice-msg" id="see-msg">T3에게 보이는 버전을 누르자.</div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="see-hint">힌트</button><button class="btn primary" id="see-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="see-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">T3의 스냅숏</span><span class="v" id="see-o2">—</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="see-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 행 x의 버전 사슬(옛 → 새)과 트랜잭션들의 지금 상태, T3의 스냅숏이 주어진다. 사슬은 이 장의 실행기가 무작위 스케줄을 실제로 돌려 만든 것이다(T3 말고는 READ COMMITTED로 쓴다). T3에게 보이는 버전을 하나 누른다. 틀리면 그 버전이 왜 보이지 않는지(또는 왜 다른 버전이 답인지) 알려 주고, 힌트는 판정 순서의 첫 단계를 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="stmt">
+    <h2>문장 단위 스냅숏과 트랜잭션 단위 스냅숏</h2>
+    <p>스냅숏을 <b>언제</b> 찍느냐가 격리 수준을 가른다. PostgreSQL의 기본 격리 수준인 READ COMMITTED는 문장(SQL 한 줄)마다 새 스냅숏을 찍는다. 한 문장 안에서는 일관된 상태를 보지만, 같은 트랜잭션의 다음 문장은 그사이 커밋된 것을 본다. REPEATABLE READ와 SERIALIZABLE은 트랜잭션의 첫 문장에서 찍은 스냅숏을 끝까지 쓴다. 트랜잭션 전체가 한 시점의 데이터베이스를 보는 이 방식을 <span class="term">스냅숏 격리</span><span class="en">(snapshot isolation, SI)</span>라고 한다. PostgreSQL의 REPEATABLE READ가 스냅숏 격리로 구현되어 있다.</p>
+    <p>차이가 드러나는 장면은 이체다. 계좌 a와 b에 500원씩 있고, T2가 a에서 b로 100원을 옮긴다. 그사이 T1이 두 계좌를 따로 읽어 합을 낸다.</p>
+<pre class="codebox"><span class="c">-- T1: 잔액 합 점검(두 문장)               -- T2: 이체(한 트랜잭션)</span>
+<span class="k">BEGIN</span>;                                    <span class="k">BEGIN</span>;
+<span class="k">SELECT</span> balance <span class="k">FROM</span> account <span class="k">WHERE</span> id = <span class="s">'a'</span>;
+                                          <span class="k">UPDATE</span> account <span class="k">SET</span> balance = balance - <span class="n">100</span> <span class="k">WHERE</span> id = <span class="s">'a'</span>;
+                                          <span class="k">UPDATE</span> account <span class="k">SET</span> balance = balance + <span class="n">100</span> <span class="k">WHERE</span> id = <span class="s">'b'</span>;
+                                          <span class="k">COMMIT</span>;
+<span class="k">SELECT</span> balance <span class="k">FROM</span> account <span class="k">WHERE</span> id = <span class="s">'b'</span>;
+<span class="k">COMMIT</span>;</pre>
+    <p>READ COMMITTED에서 T1의 첫 문장은 a = 500을, 둘째 문장은 새 스냅숏으로 b = 600을 본다. 합은 1,100원으로, 어느 순간에도 존재한 적 없는 상태다. 이렇게 서로 관련된 두 값을 다른 시점에서 읽는 이상 현상을 <span class="term">읽기 치우침</span><span class="en">(read skew)</span>이라고 한다. 반복 불가능 읽기(<a href="txn.html">15장</a>)가 두 항목에 걸쳐 나타난 꼴이다. 스냅숏 격리에서는 둘째 문장도 첫 문장의 스냅숏을 쓰므로 b = 500을 보고 합은 1,000원이다.</p>
+    <p>그러면 READ COMMITTED는 쓸모없을까? 아니다. 한 문장은 언제나 일관된 스냅숏을 보므로, 합을 <code>SELECT SUM(balance) FROM account</code> 한 문장으로 내면 READ COMMITTED에서도 1,000원이다. 대부분의 웹 요청은 짧고, 문장 하나하나가 완결된 일을 하도록 짜면 READ COMMITTED로 충분한 경우가 많다. 여러 문장이 같은 시점을 봐야 하는 보고서·점검·백업 같은 일에 트랜잭션 단위 스냅숏을 쓴다. PostgreSQL의 <code>pg_dump</code>가 일관된 백업을 만드는 것도 트랜잭션 단위 스냅숏 덕분이다.</p>
+
+    <div class="sim" id="sim-stmt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이체가 끼어드는 시점과 두 스냅숏 방식</h3></div>
+      <div class="sim-panel"><div class="two" id="st-two"></div></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>T2의 이체(쓰기 둘 + 커밋)</span><div class="seg" id="st-when"><button data-value="0">T1 첫 읽기 전</button><button data-value="1" class="on">두 읽기 사이</button><button data-value="2">T1 두 읽기 뒤</button></div></div>
+        <div class="ctrl"><span>T1이 읽는 순서</span><div class="seg" id="st-ord"><button data-value="ab" class="on">a 다음 b</button><button data-value="ba">b 다음 a</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">READ COMMITTED의 합</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">스냅숏 격리의 합</span><span class="v" id="st-o2">—</span></div>
+        <div class="stat"><span class="k">실제로 있었던 합</span><span class="v" id="st-o3">1,000원</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 두 칸은 같은 스케줄을 READ COMMITTED와 스냅숏 격리로 이 장의 실행기에 돌린 결과다. 줄마다 그 읽기가 쓴 스냅숏(xmin, xmax, 진행 중 목록)이 붙어 있다. ① ‘두 읽기 사이’에서 READ COMMITTED의 합은 읽는 순서에 따라 1,100원이나 900원이 된다. ② 이체가 첫 읽기 전이나 두 읽기 뒤에 있으면 두 방식이 같은 답을 낸다. 이상 현상은 끼어드는 시점이 맞아야 생기므로 시험에서 잘 안 보이다가 운영에서 드물게 터진다.</div>
+    </div>
+  </section>
+
+  <section id="si">
+    <h2>스냅숏 격리와 첫 커밋 승리</h2>
+    <p>스냅숏 격리라는 이름과 정의는 베렌슨 등의 1995년 논문(<a href="txn.html">15장</a>에서 본 ANSI 격리 수준 비판)이 붙였다. 정의는 두 줄이다. 첫째, 트랜잭션은 시작할 때의 스냅숏에서 읽는다(자기 쓰기는 보인다). 둘째, 두 트랜잭션이 <b>동시에</b>(한쪽이 커밋하기 전에 다른 쪽이 시작해) 같은 항목을 썼다면 둘 중 하나만 커밋할 수 있다. 먼저 커밋한 쪽이 이기고 나중 쪽은 철회된다. 둘째 줄을 <span class="term">첫 커밋 승리</span><span class="en">(first-committer-wins)</span> 규칙이라고 한다.</p>
+    <p>둘째 줄이 없으면 무슨 일이 생길까? 남은 재고가 10권인 책을 두 손님이 동시에 산다. 두 트랜잭션이 모두 재고 10을 읽고, 응용 프로그램이 10 − 1 = 9를 계산해 각자 <code>UPDATE stock SET qty = 9</code>를 보낸다. 두 권이 팔렸는데 재고는 9다. <a href="txn.html">15장</a>의 <b>갱신 손실</b>이다. 스냅숏만으로는 막을 수 없다. 두 트랜잭션 모두 자기 스냅숏에서는 아무 잘못이 없기 때문이다. 첫 커밋 승리 규칙이 이것을 막는다. 같은 행을 동시에 썼으니 나중 쪽이 철회되고, 응용 프로그램이 다시 시도하면 새 스냅숏에서 9를 읽고 8을 쓴다.</p>
+    <p>PostgreSQL은 이 규칙을 <b>기다림</b>으로 구현한다. 쓰려는 행 버전의 xmax에 진행 중인 다른 트랜잭션의 xid가 적혀 있으면(그 트랜잭션이 행을 잠그고 있으면) 그 트랜잭션이 끝날 때까지 기다린다. 앞 트랜잭션이 철회하면 그대로 쓰고, 커밋하면 격리 수준에 따라 갈린다.</p>
+    <div class="table-wrap"><table>
+      <tr><th>앞 트랜잭션이 커밋했을 때</th><th>READ COMMITTED</th><th>REPEATABLE READ(스냅숏 격리)</th></tr>
+      <tr><td>동작</td><td>행의 최신 버전을 다시 읽어 WHERE 조건을 다시 확인하고, 맞으면 그 위에 쓴다</td><td>“could not serialize access due to concurrent update” 오류로 철회(SQLSTATE 40001)</td></tr>
+      <tr><td><code>SET qty = qty - 1</code></td><td>최신 값에서 빼므로 맞다</td><td>철회 → 재시도하면 맞다</td></tr>
+      <tr><td>읽은 값으로 계산한 <code>SET qty = 9</code></td><td>앞의 갱신을 덮어쓴다(갱신 손실)</td><td>철회 → 재시도하면 맞다</td></tr>
+    </table></div>
+    <p>그래서 실무 규칙이 둘 나온다. READ COMMITTED에서는 읽은 값으로 계산해 쓰지 말고 <code>qty = qty - 1</code>처럼 데이터베이스 안에서 계산하거나, 읽을 때 <code>SELECT … FOR UPDATE</code>로 행을 잠근다. REPEATABLE READ 이상에서는 직렬화 실패(40001)를 받으면 트랜잭션 전체를 처음부터 다시 실행하는 코드를 반드시 둔다. 다른 DBMS는 다르게 동작한다는 것도 기억하자. MySQL InnoDB의 REPEATABLE READ는 일반 SELECT는 스냅숏으로 읽지만, UPDATE는 최신 커밋 버전을 고치고 이런 동시 갱신을 오류로 막지 않는다. 그래서 InnoDB에서는 읽은 값으로 계산해 쓰면 REPEATABLE READ에서도 갱신 손실이 생길 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">재고 10에서 T1과 T2가 둘 다 재고를 읽고, 읽은 값에서 1을 뺀 값을 쓴다(<code>SET qty = 9</code>). T1이 커밋한 뒤 T2가 쓰고 커밋한다. READ COMMITTED에서 최종 재고는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘READ COMMITTED’, ‘읽은 값으로 계산’, ‘T1 커밋 뒤 T2 쓰기’를 고르자.</p><div class="opts">
+      <button class="opt">8. 두 권이 팔렸다</button><button class="opt">T2가 철회되어 9, 재시도하면 8</button><button class="opt" data-correct>9. T2가 T1의 갱신을 덮어쓴다</button><button class="opt">10. 둘 다 철회된다</button>
+    </div><div class="quiz-exp">T2는 첫 읽기에서 10을 보았고 응용 프로그램이 9를 계산했다. 쓰는 순간 T1은 이미 커밋했으므로 기다림도 없고, READ COMMITTED는 최신 버전(9) 위에 9를 쓴다. T1의 판매가 사라진 갱신 손실이다. 스냅숏 격리라면 T2가 쓰려는 버전의 xmax가 스냅숏에 보이지 않는 커밋(T1)이라 T2가 철회된다.</div></div>
+
+    <div class="sim" id="sim-fcw">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>마지막 한 권을 두 손님이 동시에 산다</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="txt" id="fc-tab"></table></div></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>격리</span><div class="seg" id="fc-iso"><button data-value="rc" class="on">READ COMMITTED</button><button data-value="si">스냅숏 격리</button></div></div>
+        <div class="ctrl"><span>쓰는 방법</span><div class="seg" id="fc-form"><button data-value="app" class="on">읽은 값으로 계산(qty = 읽은 값 − 1)</button><button data-value="db">UPDATE … SET qty = qty − 1</button></div></div>
+        <div class="ctrl"><span>순서</span><div class="seg" id="fc-ord"><button data-value="after" class="on">T1 커밋 뒤 T2 쓰기</button><button data-value="during">T1 커밋 전에 T2 쓰기(기다림)</button></div></div>
+        <label class="check"><input type="checkbox" id="fc-retry" checked> 철회되면 다시 시도(T3)</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">최종 재고</span><span class="v" id="fc-o1">—</span></div>
+        <div class="stat"><span class="k">팔린 권수에 맞는 재고</span><span class="v" id="fc-o2">—</span></div>
+        <div class="stat"><span class="k">판정</span><span class="v" id="fc-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 표는 이 장의 실행기가 만든 사건 기록이다. ① 여덟 가지 조합 중 갱신 손실(재고 9로 끝남)이 생기는 것은 ‘READ COMMITTED + 읽은 값으로 계산’ 두 가지뿐이다. ② ‘기다림’ 순서에서 T2는 T1이 끝날 때까지 멈췄다가 깨어난다. READ COMMITTED는 깨어난 뒤 새 스냅숏으로 다시 읽고, 스냅숏 격리는 철회한다. ③ 재시도를 끄면 스냅숏 격리의 결과는 9지만 이것은 손실이 아니라 아직 처리되지 않은 주문이다. 응용 프로그램이 오류를 받았기 때문이다.</div>
+    </div>
+  </section>
+
+  <section id="skew">
+    <h2>쓰기 치우침</h2>
+    <p>스냅숏 격리는 더티 읽기, 반복 불가능 읽기, 읽기 치우침, 갱신 손실을 모두 막는다. SQL 표준 격리 수준 표(<a href="txn.html">15장</a>)의 세 이상 현상이 다 사라지니 직렬 가능해 보이지만, 그렇지 않다. 베렌슨 등이 함께 보인 반례가 <span class="term">쓰기 치우침</span><span class="en">(write skew)</span>이다.</p>
+    <p>병원 당직 규칙은 “밤에는 적어도 의사 한 명이 당직이어야 한다”이다. 오늘 밤 앨리스와 밥 두 명이 당직이다. 둘 다 몸이 안 좋아 거의 동시에 당직을 빼 달라고 누른다. 응용 프로그램은 각자 이렇게 한다.</p>
+<pre class="codebox"><span class="k">BEGIN ISOLATION LEVEL REPEATABLE READ</span>;
+<span class="k">SELECT</span> <span class="k">COUNT</span>(*) <span class="k">FROM</span> doctors <span class="k">WHERE</span> on_call;            <span class="c">-- 2명이다</span>
+<span class="c">-- 응용 프로그램: 2명 이상이면 나는 빠져도 된다</span>
+<span class="k">UPDATE</span> doctors <span class="k">SET</span> on_call = <span class="k">false</span> <span class="k">WHERE</span> name = <span class="s">'alice'</span>;  <span class="c">-- 밥의 트랜잭션은 'bob'</span>
+<span class="k">COMMIT</span>;</pre>
+    <p>두 트랜잭션의 스냅숏은 모두 “2명 당직”이다. 앨리스의 트랜잭션은 앨리스 행만, 밥의 트랜잭션은 밥 행만 고친다. <b>쓴 행이 겹치지 않으므로</b> 첫 커밋 승리 규칙에 걸리지 않고 둘 다 커밋한다. 결과는 당직 0명이다. 어느 직렬 순서로 돌렸어도 두 번째 트랜잭션은 1명을 보고 빠지지 않았을 것이므로 이 결과는 직렬 가능하지 않다. 각자 읽은 것을 근거로 쓰는데, 그 근거를 상대가 바꾸는 구조다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 240" style="min-width:600px" role="img" aria-label="두 트랜잭션이 같은 스냅숏에서 당직 수를 읽고 서로 다른 행을 고쳐 rw 의존이 원을 이루는 시간표"><text x="20" y="75" class="t" style="font-weight:700">T1</text><text x="20" y="175" class="t" style="font-weight:700">T2</text><line x1="60" y1="70" x2="740" y2="70" class="s-axis" stroke-dasharray="2 4"/><line x1="60" y1="170" x2="740" y2="170" class="s-axis" stroke-dasharray="2 4"/><rect x="56" y="53" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c1)" stroke-width="2"/><text x="92" y="75" text-anchor="middle" class="t-mono" style="font-size:12.5px">R(a)=1</text><rect x="136" y="53" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c1)" stroke-width="2"/><text x="172" y="75" text-anchor="middle" class="t-mono" style="font-size:12.5px">R(b)=1</text><rect x="216" y="153" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c2)" stroke-width="2"/><text x="252" y="175" text-anchor="middle" class="t-mono" style="font-size:12.5px">R(a)=1</text><rect x="296" y="153" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c2)" stroke-width="2"/><text x="332" y="175" text-anchor="middle" class="t-mono" style="font-size:12.5px">R(b)=1</text><rect x="376" y="53" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c1)" stroke-width="2"/><text x="412" y="75" text-anchor="middle" class="t-mono" style="font-size:12.5px">W(a=0)</text><rect x="456" y="153" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c2)" stroke-width="2"/><text x="492" y="175" text-anchor="middle" class="t-mono" style="font-size:12.5px">W(b=0)</text><rect x="536" y="53" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c1)" stroke-width="2"/><text x="572" y="75" text-anchor="middle" class="t-mono" style="font-size:12.5px">커밋</text><rect x="616" y="153" width="72" height="34" rx="6" class="f-surface" style="stroke:var(--c2)" stroke-width="2"/><text x="652" y="175" text-anchor="middle" class="t-mono" style="font-size:12.5px">커밋</text><line x1="252" y1="153" x2="403.5" y2="90" class="s-acc" stroke-width="2" stroke-dasharray="6 4"/><polygon points="412,87 405,94.3 402,85.8" class="f-acc"/><text x="318" y="132" text-anchor="middle" class="t-acc" style="font-size:12.5px;font-weight:700">T2 →rw T1 (a)</text><line x1="172" y1="87" x2="483.1" y2="151.4" class="s-acc" stroke-width="2" stroke-dasharray="6 4"/><polygon points="492,153 482.4,155.9 483.9,147" class="f-acc"/><text x="346" y="116" text-anchor="middle" class="t-acc" style="font-size:12.5px;font-weight:700">T1 →rw T2 (b)</text><text x="740" y="224" text-anchor="end" class="t" style="font-weight:700">결과: a = 0, b = 0 → 당직 0명</text></svg></div>
+      <figcaption><b>그림 17-2.</b> 당직 의사의 쓰기 치우침. T1(앨리스)과 T2(밥)는 같은 스냅숏에서 두 행을 읽고 서로 다른 행을 고친다. 점선 화살표는 rw 의존이다. T1이 읽은 b를 T2가 고쳤고(T1 → T2), T2가 읽은 a를 T1이 고쳤다(T2 → T1). 두 화살표가 원을 이루므로 어떤 직렬 순서와도 같지 않다. 값은 이 장의 실행기로 계산했다.</figcaption>
+    </figure>
+    <p>쓰기 치우침은 실무에서 생각보다 흔하다. 회의실 예약(같은 시간대에 겹치는 예약이 없는지 확인하고 INSERT), 한 사용자 이름 쓰기(같은 이름이 없는지 확인하고 INSERT), 계좌 여러 개의 합이 0 이상이어야 하는 규칙이 같은 구조다. INSERT가 끼면 고친 행조차 없던 행이라 잠글 행도 없다. 팬텀(<a href="locking.html">16장</a>)과 쓰기 치우침이 만난 꼴이다.</p>
+    <p>응용 프로그램에서 막는 방법은 세 가지다. ① 판단 근거가 되는 행을 <code>SELECT … FOR UPDATE</code>로 잠근다. 당직 예에서는 당직인 의사 행 전부를 잠그므로 둘째 트랜잭션은 첫째가 끝날 때까지 기다리고, 깨어나 다시 세면 1명이다. ② 충돌을 행으로 만든다. 회의실 예약이라면 (회의실, 시간대) 행을 미리 만들어 두고 그 행을 고치게 하면 첫 커밋 승리가 작동한다. ③ 가능하면 UNIQUE·CHECK·배타 제약처럼 데이터베이스가 검사하는 제약으로 규칙을 쓴다. 가장 손이 덜 가는 방법은 격리 수준을 SERIALIZABLE로 올리는 것이다. 다음 절의 SSI가 이 구조를 알아서 찾는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">당직 의사가 세 명(a, b, c)이고, 세 트랜잭션이 동시에 당직 수를 센 뒤 “2명 이상이면 나는 빠진다”를 실행한다. 스냅숏 격리에서 남는 당직 의사는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘의사 3명’, ‘스냅숏 격리’, ‘동시에’를 고르자.</p><div class="opts">
+      <button class="opt" data-correct>0명</button><button class="opt">1명</button><button class="opt">2명</button><button class="opt">3명. 모두 철회된다</button>
+    </div><div class="quiz-exp">세 트랜잭션의 스냅숏은 모두 3명 당직을 보므로 셋 다 조건을 만족해 각자 자기 행을 고친다. 고친 행이 모두 달라 첫 커밋 승리에 걸리지 않고 셋 다 커밋한다. 직렬로 돌렸다면 처음 둘만 빠지고 1명이 남았을 것이다. SSI로 바꾸면 위험 구조가 보이는 순간 일부를 철회하고, 다시 시도한 트랜잭션은 줄어든 당직 수를 본다.</div></div>
+
+    <div class="sim" id="sim-skew">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>당직 의사: 스냅숏 격리와 SSI</h3></div>
+      <div class="sim-view"><canvas id="cv-sk"></canvas></div>
+      <div class="log" id="sk-log"></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>T1(a)</span><span><i style="background:var(--c2)"></i>T2(b)</span><span><i style="background:var(--c3)"></i>T3(c)</span><span><i style="background:var(--bad)"></i>위험 구조의 가운데 · 철회</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>의사</span><div class="seg" id="sk-n"><button data-value="2" class="on">2명</button><button data-value="3">3명</button></div></div>
+        <div class="ctrl"><span>격리</span><div class="seg" id="sk-iso"><button data-value="si" class="on">스냅숏 격리</button><button data-value="ssi">SSI</button></div></div>
+        <div class="ctrl"><span>실행</span><div class="seg" id="sk-ord"><button data-value="conc" class="on">동시에(모두 읽은 뒤 쓰기)</button><button data-value="serial">차례로</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">남은 당직</span><span class="v" id="sk-o1">—</span></div>
+        <div class="stat"><span class="k">rw 의존</span><span class="v" id="sk-o2">—</span></div>
+        <div class="stat"><span class="k">규칙(1명 이상)</span><span class="v" id="sk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 그림의 화살표 Ti → Tj는 Ti가 읽은 항목을 동시에 실행된 Tj가 고쳤다는 rw 의존이다. ① 스냅숏 격리 + 동시에: 화살표가 원을 이루고 당직이 0명이 된다. ② SSI로 바꾸면 들어오는 화살표와 나가는 화살표를 함께 가진 트랜잭션(가운데)이 생기는 순간, 그 화살표를 만든 트랜잭션을 철회한다. 철회된 트랜잭션은 끝에 한 번 다시 시도한다. ③ ‘차례로’ 실행하면 동시에 실행된 쌍이 없어 rw 의존이 생기지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="ssi">
+    <h2>직렬 가능 스냅숏 격리</h2>
+    <p>스냅숏 격리를 버리고 2단계 잠금(<a href="locking.html">16장</a>)으로 돌아가면 쓰기 치우침은 사라지지만, 읽기가 쓰기를 막는 문제가 돌아온다. 2005년 페케테 등은 스냅숏 격리에서 직렬 가능하지 않은 실행이 생기려면 특정한 모양이 꼭 있어야 한다는 것을 증명했다. 이 결과를 이해하려면 의존 화살표 세 종류를 구분해야 한다.</p>
+    <div class="table-wrap"><table>
+      <tr><th>화살표 Ti → Tj</th><th>뜻</th><th>직렬 순서에서</th></tr>
+      <tr><td>wr</td><td>Tj가 Ti가 쓴 버전을 읽었다</td><td>Ti가 Tj보다 앞</td></tr>
+      <tr><td>ww</td><td>Tj가 Ti가 쓴 버전 다음 버전을 썼다</td><td>Ti가 Tj보다 앞</td></tr>
+      <tr><td>rw(반의존)</td><td>Ti가 읽은 버전의 다음 버전을 Tj가 썼다</td><td>Ti가 Tj보다 앞(Ti는 Tj의 쓰기를 못 봤다)</td></tr>
+    </table></div>
+    <p>이 화살표들로 그린 그래프에 사이클이 없으면 실행은 직렬 가능하다(<a href="locking.html">16장</a>의 우선순위 그래프와 같은 생각을 버전에 적용한 것이다). 스냅숏 격리에서는 동시에 실행된 두 트랜잭션 사이에 wr·ww 화살표가 생길 수 없다. 스냅숏 때문에 상대의 쓰기를 못 보고, 첫 커밋 승리 때문에 같은 항목을 함께 쓸 수 없기 때문이다. 동시 트랜잭션 사이에 남는 것은 rw뿐이다. 페케테 등의 정리는 이렇다. <b>스냅숏 격리에서 사이클이 있으면, 그 사이클에는 동시에 실행된 트랜잭션 사이의 rw 화살표 두 개가 연달아 있다.</b> 즉 T<sub>in</sub> →rw T<sub>pivot</sub> →rw T<sub>out</sub> 모양이 있다(T<sub>in</sub>과 T<sub>out</sub>은 같을 수도 있다. 당직 예가 그렇다).</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 230" style="min-width:560px" role="img" aria-label="rw 의존 두 개가 가운데 트랜잭션에서 이어지는 위험 구조"><circle cx="120" cy="90" r="34" class="f-surface s-line"/><text x="120" y="88" text-anchor="middle" class="t" style="font-weight:700">T in</text><text x="120" y="106" text-anchor="middle" class="t-dim" style="font-size:12px"></text><circle cx="380" cy="90" r="34" class="f-bad-soft s-line"/><text x="380" y="88" text-anchor="middle" class="t" style="font-weight:700">T pivot</text><text x="380" y="106" text-anchor="middle" class="t-dim" style="font-size:12px">가운데</text><circle cx="640" cy="90" r="34" class="f-surface s-line"/><text x="640" y="88" text-anchor="middle" class="t" style="font-weight:700">T out</text><text x="640" y="106" text-anchor="middle" class="t-dim" style="font-size:12px"></text><line x1="158" y1="90" x2="333" y2="90" class="s-acc" stroke-width="2.5" stroke-dasharray="7 4"/><polygon points="344,90 333,85 333,95" class="f-acc"/><text x="250" y="78" text-anchor="middle" class="t-acc" style="font-weight:700">rw</text><line x1="418" y1="90" x2="593" y2="90" class="s-acc" stroke-width="2.5" stroke-dasharray="7 4"/><polygon points="604,90 593,85 593,95" class="f-acc"/><text x="510" y="78" text-anchor="middle" class="t-acc" style="font-weight:700">rw</text><path d="M 640 128 C 640 210, 120 210, 120 138" fill="none" class="s-line" stroke-width="1.6" stroke-dasharray="3 4"/><polygon points="120,128 115,140 125,140" style="fill:var(--text-dim)"/><text x="380" y="214" text-anchor="middle" class="t-dim" style="font-size:12.5px">사이클을 닫는 나머지 경로(wr·ww·rw 아무것이나, 없을 수도 있다)</text><text x="380" y="30" text-anchor="middle" class="t-dim" style="font-size:12.5px">T in이 읽은 것을 T pivot이 고쳤고, T pivot이 읽은 것을 T out이 고쳤다(모두 동시에 실행)</text></svg></div>
+      <figcaption><b>그림 17-3.</b> SSI가 찾는 위험 구조. 가운데 트랜잭션(pivot)으로 rw 화살표가 들어오고 또 나간다. 스냅숏 격리에서 생기는 모든 비직렬 사이클에는 이 모양이 있으므로, 이 모양이 생기지 않게 하면 직렬 가능하다. 반대로 이 모양이 있어도 사이클이 아닐 수 있다(오탐).</figcaption>
+    </figure>
+    <p>2008년 카힐 등은 이 정리를 실행 시간에 쓰는 <span class="term">직렬 가능 스냅숏 격리</span><span class="en">(serializable snapshot isolation, SSI)</span>를 내놓았다. 읽기는 여전히 스냅숏에서 하고 아무것도 막지 않는다. 대신 무엇을 읽었는지를 기록해 둔다(PostgreSQL에서는 SIREAD 잠금이라고 부르지만 아무도 기다리게 하지 않는 표시일 뿐이다). 그리고 두 경우에 rw 화살표를 단다. 읽을 때 스냅숏 때문에 보이지 않는 동시 트랜잭션의 버전이 있으면 나 → 그 트랜잭션, 쓸 때 그 항목을 읽은 동시 트랜잭션이 있으면 그 트랜잭션 → 나. 어떤 트랜잭션에 들어오는 rw와 나가는 rw가 모두 생기면 셋 중 하나를 철회한다. PostgreSQL은 9.1(2011)부터 SERIALIZABLE 격리 수준을 이 방식으로 구현한다.</p>
+<pre class="codebox">읽기 R(x) by T:
+    SIREAD[x]에 T 추가
+    <span class="k">for</span> 버전 v <span class="k">in</span> 사슬(x): <span class="k">if</span> v를 만든 W가 T와 동시이고 T에게 안 보임: 화살표 T →rw W
+쓰기 W(x) by T:
+    <span class="k">for</span> R <span class="k">in</span> SIREAD[x]: <span class="k">if</span> R이 T와 동시: 화살표 R →rw T
+화살표를 달 때마다:
+    <span class="k">if</span> 들어오는 rw와 나가는 rw를 함께 가진 트랜잭션이 있다: 지금 연산의 트랜잭션을 철회</pre>
+    <p>이 규칙은 <b>보수적</b>이다. 위험 구조는 사이클의 필요조건일 뿐이라 실제로는 직렬 가능한 실행도 철회할 수 있다(오탐). PostgreSQL은 T<sub>out</sub>이 먼저 커밋했는지 같은 조건을 더 따져 오탐을 줄이지만 없애지는 못한다. 그래서 SERIALIZABLE을 쓰는 응용 프로그램은 직렬화 실패(40001)를 받으면 재시도해야 하고, 철회가 잦으면 트랜잭션을 짧게 만든다. 대신 개발자가 어떤 조합이 쓰기 치우침을 낼지 하나하나 따질 필요가 없다. 아래 시뮬레이터는 무작위 스케줄 수백 개를 스냅숏 격리와 SSI로 돌리고, 커밋된 트랜잭션들만 놓고 모든 직렬 순서를 시도해 같은 결과가 나오는 순서가 있는지 확인한다.</p>
+
+    <div class="sim" id="sim-ssist">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>무작위 스케줄 200개: 스냅숏 격리 vs SSI</h3></div>
+      <div class="sim-view"><canvas id="cv-ss"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>스냅숏 격리</span><span><i style="background:var(--c2)"></i>SSI</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>트랜잭션 수 <output id="ss-n-out"></output></span><input type="range" id="ss-n" min="2" max="4" value="3"></label>
+        <label class="ctrl"><span>항목 수 <output id="ss-k-out"></output></span><input type="range" id="ss-k" min="2" max="5" value="3"></label>
+        <label class="ctrl"><span>트랜잭션당 연산 <output id="ss-m-out"></output></span><input type="range" id="ss-m" min="2" max="4" value="3"></label>
+        <div class="btn-row"><button class="btn" id="ss-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">직렬 가능하지 않은 결과(SI / SSI)</span><span class="v" id="ss-o1">—</span></div>
+        <div class="stat"><span class="k">철회율(SI / SSI)</span><span class="v" id="ss-o2">—</span></div>
+        <div class="stat"><span class="k">SSI가 더 철회한 트랜잭션</span><span class="v" id="ss-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 트랜잭션은 항목을 무작위로 읽고 쓰며, 쓰는 값은 그때까지 읽은 값에 따라 정해진다(읽은 것을 근거로 쓰는 응용 프로그램). 같은 스케줄을 두 방식으로 돌린다. ① SSI의 ‘직렬 가능하지 않은 결과’는 어떤 설정에서도 0이다. ② 항목이 적을수록 같은 항목을 함께 쓰는 일이 잦아 두 방식 모두 첫 커밋 승리로 철회가 많고, SSI는 위험 구조 때문에 몇 퍼센트포인트 더 철회한다. 그 일부는 실제로는 직렬 가능했던 오탐이다. 철회율 = 철회된 트랜잭션 ÷ 전체 트랜잭션.</div>
+    </div>
+
+    <p>격리 수준과 동시성 대책은 다음 순서로 고르면 실수가 적다.</p>
+    <ol class="steps-box">
+      <li><b>트랜잭션이 지켜야 할 규칙을 적는다.</b> “재고 ≥ 0”, “당직 ≥ 1명”, “같은 시간대 예약 1개”처럼 여러 행에 걸친 규칙이 있는지 본다. 한 행 안의 규칙이면 CHECK 제약으로 끝난다.</li>
+      <li><b>읽은 값으로 계산해 쓰는 곳을 찾는다.</b> 가능하면 <code>SET qty = qty - 1</code>처럼 한 문장으로 바꾼다. 그러면 READ COMMITTED에서도 갱신 손실이 없다.</li>
+      <li><b>여러 문장이 한 시점을 봐야 하면</b>(보고서, 점검, 이체 전 잔액 확인) REPEATABLE READ(스냅숏 격리)를 쓰고, 직렬화 실패를 재시도하는 코드를 둔다.</li>
+      <li><b>읽은 행과 다른 행을 고치는 규칙</b>(쓰기 치우침의 모양)이 있으면 SERIALIZABLE을 쓰거나, 근거 행을 <code>FOR UPDATE</code>로 잠그거나, 충돌을 행으로 만든다.</li>
+      <li><b>재시도 비율을 잰다.</b> 직렬화 실패가 많으면 트랜잭션을 짧게 만들고, 뜨거운 행(인기 도서의 재고처럼 모두가 고치는 행)을 나눈다.</li>
+    </ol>
+  </section>
+
+  <section id="vacuum">
+    <h2>오래된 버전 청소와 긴 트랜잭션</h2>
+    <p>버전을 계속 만들기만 하면 테이블은 끝없이 커진다. 어떤 버전이 더 이상 아무에게도 보이지 않으면 지워도 된다. 그런 버전을 <span class="term">죽은 버전</span><span class="en">(dead tuple)</span>이라고 한다. 지금 진행 중인 모든 스냅숏 중 가장 오래된 것의 xmin을 <span class="term">청소 경계</span><span class="en">(xmin horizon)</span>라고 하면, xmax가 이 경계보다 앞서 커밋된 버전은 누구에게도 보이지 않으므로 치울 수 있다. 경계보다 뒤에 지워진 버전은 그 오래된 스냅숏이 아직 읽을 수 있으니 남겨야 한다.</p>
+    <p>PostgreSQL에서 이 일을 하는 것이 <span class="term">VACUUM</span>이다. 테이블을 훑으며 죽은 버전을 찾아 그 자리를 재사용할 수 있게 표시하고, 그 버전을 가리키던 인덱스 항목도 지운다. 보통은 autovacuum 데몬이 테이블마다 바뀐 행 수를 보고 알아서 돌린다. 일반 VACUUM은 빈자리를 재사용할 뿐 파일 크기를 줄이지는 않는다(맨 끝 페이지들이 통째로 비면 잘라 낸다). 파일을 줄이는 VACUUM FULL은 테이블을 새로 쓰고 그동안 배타 잠금을 잡는다. VACUUM은 또 하나의 일을 한다. xid는 32비트라 다 쓰면 처음으로 돌아오고, 두 xid의 앞뒤 비교는 약 20억 개 차이 안에서만 의미가 있다. 그래서 충분히 오래된 버전을 “모두에게 보이는 버전”으로 얼려(freeze) xid 비교에서 빼 둔다. 이것이 밀리면 PostgreSQL은 xid가 바닥나기 전에 새 쓰기를 멈춘다.</p>
+    <p>청소의 적은 <b>긴 트랜잭션</b>이다. 30분짜리 정산 질의가 스냅숏을 쥐고 있으면 경계가 30분 동안 움직이지 않는다. 그동안 생긴 죽은 버전은 VACUUM이 몇 번을 돌아도 치울 수 없다. 책다락의 피크 때 초당 주문 40건이 주문마다 재고 행 2개(주문 상품 행 48,000,000 ÷ 주문 24,000,000 = 2)를 고친다면 초당 80번 갱신이다. 1분마다 청소한다고 가정하면 평소 죽은 버전은 많아야 80 × 60 = 4,800개다. 정산 트랜잭션이 30분 동안 열려 있으면 80 × (1,800 + 60) = 148,800개까지 쌓인다. 행 버전이 100바이트쯤이라 8 KB 페이지에 80개씩 든다고 가정하면, 도서마다 재고 행이 하나인 300,000행 테이블(3,750페이지)이 5,610페이지로 부푼다. 정산이 끝나면 치우지만 늘어난 파일은 줄지 않고, 그동안 같은 행을 찾는 질의는 죽은 버전까지 밟고 지나간다.</p>
+    <div class="formula">\[ \text{죽은 버전 최대} \approx u \times (L + V) \]<div class="where">u는 초당 갱신 수, L은 가장 오래된 스냅숏이 청소 경계를 붙잡고 있는 시간(초), V는 청소 간격(초)이다. 긴 트랜잭션이 없으면 L ≈ 0이라 u × V만 남는다. 청소를 자주 해서 줄일 수 있는 것은 V뿐이고, 긴 트랜잭션이 있으면 L이 식을 지배한다.</div></div>
+
+    <div class="sim" id="sim-vac">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>긴 트랜잭션이 붙잡은 청소 경계와 죽은 버전</h3></div>
+      <div class="sim-view"><canvas id="cv-vc"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>긴 트랜잭션 없음</span><span><i style="background:var(--c2)"></i>긴 트랜잭션 있음(10분에 시작)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>긴 트랜잭션 길이 <output id="vc-len-out"></output></span><input type="range" id="vc-len" min="0" max="45" value="30"></label>
+        <label class="ctrl"><span>초당 갱신 <output id="vc-rate-out"></output></span><input type="range" id="vc-rate" min="0" max="400" step="10" value="80"></label>
+        <label class="ctrl"><span>청소 간격 <output id="vc-ev-out"></output></span><input type="range" id="vc-ev" min="0" max="4" value="2"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">죽은 버전 최대(없음 / 있음)</span><span class="v" id="vc-o1">—</span></div>
+        <div class="stat"><span class="k">테이블 페이지(처음 → 최대)</span><span class="v" id="vc-o2">—</span></div>
+        <div class="stat"><span class="k">늘어난 크기</span><span class="v" id="vc-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 한 시간(3,600초) 동안 1초 단위로 센다. ① 긴 트랜잭션 길이를 0으로 하면 두 선이 겹치고 톱니 모양이 된다. 톱니의 높이는 초당 갱신 × 청소 간격이다. ② 길이를 늘리면 정점이 길이에 비례해 커진다. 청소를 자주 해도(청소 간격을 줄여도) 긴 트랜잭션 구간의 정점은 거의 줄지 않는다. 문제는 청소 횟수가 아니라 경계다. 모형의 가정: 갱신마다 죽은 버전 1개, 짧은 트랜잭션은 바로 커밋, 재고 행 300,000개, 페이지당 버전 80개, 청소는 경계 앞의 죽은 버전을 모두 치운다.</div>
+    </div>
+
+    <p>InnoDB는 같은 문제를 다른 곳에서 겪는다. 그림 17-4처럼 InnoDB는 행을 기본 키의 B+트리(<a href="indexdesign.html">11장</a>의 클러스터형 인덱스) 안에서 <b>제자리에서</b> 고치고, 고치기 전 값을 <b>언두 로그</b>에 적는다. 레코드마다 숨은 열로 마지막으로 고친 트랜잭션 ID와 언두 레코드를 가리키는 롤 포인터가 있어서, 옛 스냅숏으로 읽는 트랜잭션은 이 포인터를 따라가며 옛 버전을 다시 만들어 읽는다. 더 이상 필요 없는 언두 레코드는 퍼지(purge) 스레드가 지운다. 긴 트랜잭션이 있으면 언두 로그(history list)가 길어지고, 옛 스냅숏의 읽기는 긴 언두 사슬을 거슬러 올라가야 해서 느려진다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 230" style="min-width:600px" role="img" aria-label="PostgreSQL은 힙에 모든 버전을 두고 InnoDB는 최신 버전만 인덱스에 두고 옛 값은 언두 로그에 둔다"><text x="20" y="26" class="t" style="font-weight:700">PostgreSQL: 힙 안의 버전 사슬</text><text x="420" y="26" class="t" style="font-weight:700">InnoDB: 제자리 갱신 + 언두 로그</text><rect x="20" y="44" width="360" height="150" rx="8" class="f-elev s-line"/><text x="32" y="64" class="t-dim" style="font-size:12px">힙 페이지</text><rect x="34" y="80" width="100" height="44" rx="6" class="f-surface s-line"/><text x="84" y="98" text-anchor="middle" class="t-mono" style="font-size:12px">qty 10</text><text x="84" y="114" text-anchor="middle" class="t-dim" style="font-size:11px">xmax 101(죽음)</text><rect x="146" y="80" width="100" height="44" rx="6" class="f-surface s-line"/><text x="196" y="98" text-anchor="middle" class="t-mono" style="font-size:12px">qty 9</text><text x="196" y="114" text-anchor="middle" class="t-dim" style="font-size:11px">xmax 102</text><rect x="258" y="80" width="110" height="44" rx="6" class="f-acc-soft s-acc"/><text x="313" y="98" text-anchor="middle" class="t-mono" style="font-size:12px">qty 8</text><text x="313" y="114" text-anchor="middle" class="t-dim" style="font-size:11px">최신, xmax 없음</text><line x1="136" y1="102" x2="140" y2="102" class="s-line"/><polygon points="146,102 138,98 138,106" style="fill:var(--text-dim)"/><line x1="248" y1="102" x2="252" y2="102" class="s-line"/><polygon points="258,102 250,98 250,106" style="fill:var(--text-dim)"/><text x="200" y="150" text-anchor="middle" class="t-dim" style="font-size:12px">옛 → 새로 잇는다 · 죽은 버전은 VACUUM이 치운다</text><text x="200" y="174" text-anchor="middle" class="t-dim" style="font-size:12px">인덱스 항목은 힙의 버전 위치를 가리킨다</text><rect x="420" y="44" width="320" height="64" rx="8" class="f-elev s-line"/><text x="432" y="64" class="t-dim" style="font-size:12px">클러스터형 인덱스 리프</text><rect x="540" y="56" width="190" height="44" rx="6" class="f-acc-soft s-acc"/><text x="635" y="74" text-anchor="middle" class="t-mono" style="font-size:12px">qty 8</text><text x="635" y="90" text-anchor="middle" class="t-dim" style="font-size:11px">trx_id 102, 롤 포인터</text><rect x="420" y="126" width="320" height="68" rx="8" class="f-elev s-line"/><text x="432" y="146" class="t-dim" style="font-size:12px">언두 로그</text><rect x="470" y="150" width="110" height="36" rx="6" class="f-surface s-line"/><text x="525" y="172" text-anchor="middle" class="t-mono" style="font-size:12px">qty 9 (trx 101)</text><rect x="610" y="150" width="110" height="36" rx="6" class="f-surface s-line"/><text x="665" y="172" text-anchor="middle" class="t-mono" style="font-size:12px">qty 10 (trx 100)</text><line x1="635" y1="100" x2="535" y2="143" class="s-line" stroke-width="1.6"/><polygon points="527,147 536,139 539,147" style="fill:var(--text-dim)"/><line x1="580" y1="168" x2="602" y2="168" class="s-line"/><polygon points="610,168 602,164 602,172" style="fill:var(--text-dim)"/><text x="580" y="214" text-anchor="middle" class="t-dim" style="font-size:12px">새 → 옛으로 거슬러 옛 버전을 만든다 · 퍼지 스레드가 치운다</text></svg></div>
+      <figcaption><b>그림 17-4.</b> 옛 버전을 두는 곳. PostgreSQL은 모든 버전을 테이블(힙) 안에 두고 옛 → 새로 잇는다. 최신 버전을 찾으려면 사슬을 따라가야 하고, 죽은 버전은 VACUUM이 치운다. InnoDB는 최신 버전만 클러스터형 인덱스에 두고 옛 값은 언두 로그에 두며, 새 → 옛으로 거슬러 올라가 옛 버전을 다시 만든다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <tr><th></th><th>PostgreSQL</th><th>MySQL InnoDB</th></tr>
+      <tr><td>새 버전을 두는 곳</td><td>테이블(힙)의 빈자리. 옛 버전도 그 자리에 남는다</td><td>클러스터형 인덱스의 레코드를 제자리에서 고친다</td></tr>
+      <tr><td>옛 버전</td><td>힙에 그대로 있는 행 버전</td><td>언두 로그의 레코드로 다시 만든다</td></tr>
+      <tr><td>버전 표시</td><td>행 머리의 xmin·xmax</td><td>숨은 열(트랜잭션 ID, 롤 포인터)</td></tr>
+      <tr><td>청소</td><td>VACUUM(autovacuum)</td><td>퍼지 스레드</td></tr>
+      <tr><td>긴 트랜잭션의 비용</td><td>죽은 버전이 쌓여 테이블과 인덱스가 부푼다</td><td>언두 로그가 길어지고 옛 버전 읽기가 느려진다</td></tr>
+      <tr><td>인덱스</td><td>힙의 위치를 가리키므로, 갱신하면 보통 인덱스 항목도 새로 생긴다(같은 페이지에 자리가 있고 인덱스 열이 안 바뀌면 HOT 갱신으로 피한다)</td><td>보조 인덱스는 기본 키 값을 가리키므로 기본 키가 안 바뀌면 영향이 적다</td></tr>
+    </table></div>
+    <p>어느 쪽이든 긴 트랜잭션은 다른 모든 트랜잭션에 비용을 떠넘긴다. 특히 위험한 것은 일을 다 했는데 커밋하지 않고 열어 둔 트랜잭션이다. 응용 프로그램이 BEGIN을 보낸 뒤 예외로 빠져나가 연결을 풀에 돌려주면, 아무 일도 하지 않는 트랜잭션이 몇 시간씩 경계를 붙잡는다. PostgreSQL에서는 이런 연결이 <code>idle in transaction</code> 상태로 보인다.</p>
+<pre class="codebox"><span class="c">-- PostgreSQL: 청소 경계를 붙잡고 있는 오래된 트랜잭션 찾기</span>
+<span class="k">SELECT</span> pid, state, xact_start, now() - xact_start <span class="k">AS</span> age, backend_xmin, left(query, <span class="n">60</span>)
+<span class="k">FROM</span> pg_stat_activity
+<span class="k">WHERE</span> backend_xmin <span class="k">IS NOT NULL</span>
+<span class="k">ORDER BY</span> xact_start
+<span class="k">LIMIT</span> <span class="n">5</span>;</pre>
+    <ol class="steps-box">
+      <li><b>테이블이 이유 없이 커지거나 질의가 서서히 느려지면</b> 죽은 버전 수(PostgreSQL의 <code>pg_stat_user_tables.n_dead_tup</code>)와 마지막 autovacuum 시각을 본다.</li>
+      <li><b>죽은 버전이 치워지지 않으면 경계를 붙잡은 것을 찾는다.</b> 위 질의로 가장 오래된 트랜잭션을 찾고, <code>idle in transaction</code>이면 응용 프로그램의 커밋 누락을 고친다. 복제 슬롯과 준비된(2단계 커밋의) 트랜잭션도 경계를 붙잡을 수 있다.</li>
+      <li><b>긴 보고서 질의는 복제본으로 보낸다</b>(<a href="replication.html">19장</a>). 같은 서버에서 돌려야 하면 짧은 조각으로 나눈다.</li>
+      <li><b>재발을 막는다.</b> <code>idle_in_transaction_session_timeout</code>, 문장 시간 제한을 걸고, 갱신이 많은 테이블은 autovacuum을 더 자주 돌게 테이블별로 설정한다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>MVCC는 쓰기마다 새 버전을 만들고 읽는 쪽이 자기 시점의 버전을 고르게 해서, 읽기와 쓰기가 서로 기다리지 않게 한다. 같은 행을 고치는 두 쓰기는 여전히 충돌한다.</li>
+    <li>PostgreSQL의 행 버전에는 만든 트랜잭션(xmin)과 지운 트랜잭션(xmax)이 적혀 있고, 스냅숏(xmin, xmax, 진행 중 목록)과 가시성 규칙으로 버전 하나를 고른다. 스냅숏을 찍을 때 진행 중이던 트랜잭션의 커밋은 그 뒤에도 보이지 않는다.</li>
+    <li>READ COMMITTED는 문장마다, 스냅숏 격리(PostgreSQL의 REPEATABLE READ)는 트랜잭션마다 스냅숏을 찍는다. 문장 단위 스냅숏에서는 여러 문장에 걸친 읽기 치우침이 생긴다.</li>
+    <li>스냅숏 격리의 첫 커밋 승리 규칙은 같은 항목을 동시에 쓴 두 트랜잭션 중 하나만 커밋시켜 갱신 손실을 막는다. PostgreSQL은 앞 쓰기를 기다린 뒤 그것이 커밋하면 직렬화 실패(40001)로 철회하므로 재시도 코드가 필요하다.</li>
+    <li>스냅숏 격리는 직렬 가능하지 않다. 서로 다른 행을 고치되 상대가 고친 행을 근거로 판단하는 쓰기 치우침(당직 의사)은 첫 커밋 승리에 걸리지 않는다.</li>
+    <li>스냅숏 격리의 모든 비직렬 사이클에는 동시 트랜잭션 사이의 rw 의존 두 개가 연달아 있다. SSI는 읽은 것을 기록해 이 위험 구조를 찾아 철회하며, 보수적이라 오탐이 있다. PostgreSQL은 9.1부터 SERIALIZABLE을 SSI로 구현한다.</li>
+    <li>가장 오래된 스냅숏(청소 경계)보다 뒤에 죽은 버전은 치울 수 없다. 긴 트랜잭션은 PostgreSQL에서는 죽은 버전과 테이블 부풀림으로, InnoDB에서는 긴 언두 로그로 모두에게 비용을 떠넘긴다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>T5의 스냅숏이 xmin = 102, xmax = 105, xip = [103]이다. 어떤 행 버전의 xmin이 104이고 xmax는 비어 있으며, 104는 커밋했다. T5에게 이 버전이 보이는가?</p><div class="opts">
+      <button class="opt">안 보인다. 104가 스냅숏의 xmin(102)보다 크다</button><button class="opt" data-correct>보인다. 104는 xmax보다 작고 진행 중 목록에 없으니 스냅숏 전에 커밋했다</button><button class="opt">안 보인다. 104는 103보다 나중에 시작했다</button><button class="opt">104가 지금 커밋했는지에 따라 달라진다</button>
+    </div><div class="quiz-exp">104 &lt; 105이므로 스냅숏 전에 시작했고, xip에 없으므로 스냅숏을 찍을 때 이미 끝나 있었다. 지금 커밋 상태이니 보인다. 스냅숏의 xmin은 “이보다 작으면 확실히 끝났다”는 빠른 판정용이지 보이는 버전의 상한이 아니다. 103이 아직 진행 중이어도 104와는 상관없다. 스냅숏 전에 끝났으므로 지금 상태가 곧 그때의 상태다.</div></div>
+    <div class="quiz-q"><p>PostgreSQL READ COMMITTED에서 두 요청이 거의 동시에 <code>SELECT qty</code>로 재고 10을 읽고, 응용 프로그램이 각자 <code>UPDATE stock SET qty = 9 WHERE book_id = 7</code>을 보낸 뒤 커밋했다. 무슨 일이 생기는가?</p><div class="opts">
+      <button class="opt">둘째 UPDATE가 직렬화 실패로 철회된다</button><button class="opt">둘째 UPDATE가 최신 값을 다시 읽어 8을 쓴다</button><button class="opt">교착 상태로 하나가 철회된다</button><button class="opt" data-correct>재고가 9로 남아 판매 한 건이 사라진다</button>
+    </div><div class="quiz-exp">READ COMMITTED는 동시 갱신을 오류로 만들지 않는다. 둘째 UPDATE는 앞의 것이 커밋할 때까지 기다린 뒤 최신 버전을 다시 확인하지만, 쓰는 값 9는 응용 프로그램이 옛 값으로 계산한 상수라 그대로 덮어쓴다. 다시 읽어 8이 되는 것은 <code>SET qty = qty - 1</code>일 때다. 직렬화 실패는 REPEATABLE READ 이상에서 나고, 행 하나만 고치므로 교착 상태는 없다.</div></div>
+    <div class="quiz-q"><p>당직 의사 예에서 스냅숏 격리가 두 트랜잭션을 모두 커밋시키는 직접적인 이유는?</p><div class="opts">
+      <button class="opt" data-correct>두 트랜잭션이 쓴 행이 겹치지 않아 첫 커밋 승리 규칙에 걸리지 않는다</button><button class="opt">COUNT(*)는 행을 잠그지 않는 집계라서 예외로 처리된다</button><button class="opt">스냅숏 격리는 더티 읽기를 허용하기 때문이다</button><button class="opt">둘이 거의 동시에 커밋해서 순서를 정할 수 없기 때문이다</button>
+    </div><div class="quiz-exp">스냅숏 격리가 막는 쓰기 충돌은 같은 항목을 함께 쓴 경우뿐이다. 앨리스와 밥은 각자 자기 행만 고치므로 충돌이 없다. 읽기는 원래 아무것도 막지 않으며(집계라서 특별한 것이 아니다), 스냅숏 격리는 더티 읽기를 허용하지 않는다. 커밋 시각이 거의 같아도 순서는 정해진다.</div></div>
+    <div class="quiz-q"><p>SERIALIZABLE(SSI)로 바꾼 뒤 직렬화 실패가 늘었다. 실패한 트랜잭션 몇 개를 조사해 보니 그대로 커밋했어도 결과가 직렬 가능했다. 왜 이런 일이 생기는가?</p><div class="opts">
+      <button class="opt">SSI에 버그가 있어서다</button><button class="opt">SSI가 읽기마다 공유 잠금을 잡아서 교착 상태가 생겼다</button><button class="opt" data-correct>SSI는 사이클의 필요조건인 rw 의존 두 개의 모양만 보고 철회하므로, 사이클이 없어도 철회할 수 있다</button><button class="opt">스냅숏이 오래되어 옛 버전이 VACUUM으로 지워졌다</button>
+    </div><div class="quiz-exp">위험 구조(들어오는 rw와 나가는 rw를 함께 가진 트랜잭션)는 비직렬 사이클이 있으면 반드시 있지만, 있다고 해서 사이클이 있는 것은 아니다. 사이클을 끝까지 추적하는 것보다 싸게 판정하는 대신 오탐을 받아들이는 설계다. SIREAD는 아무도 기다리게 하지 않는 표시라 교착 상태를 만들지 않고, 스냅숏이 쓰는 버전은 VACUUM이 지우지 않는다.</div></div>
+    <div class="quiz-q"><p>초당 50번 갱신하는 테이블에서 20분짜리 보고서 트랜잭션이 스냅숏을 쥐고 있다. 청소는 자주 돈다고 하자. 보고서가 끝날 무렵 치우지 못한 죽은 버전은 적어도 몇 개인가?</p><div class="opts">
+      <button class="opt">약 1,000개(청소 간격만큼)</button><button class="opt">0개. 청소가 자주 돌기 때문이다</button><button class="opt">약 3,000개(1분 치)</button><button class="opt" data-correct>약 60,000개</button>
+    </div><div class="quiz-exp">보고서가 시작된 뒤 죽은 버전은 그 스냅숏이 아직 볼 수 있어서 경계 뒤에 있다. 청소를 몇 번 하든 치울 수 없으므로 50 × 1,200초 = 60,000개가 쌓인다. 청소 간격만큼만 쌓이는 것은 긴 트랜잭션이 없을 때의 이야기다.</div></div>
+    <div class="quiz-q"><p>MySQL InnoDB 서버에서 몇 시간째 열린 트랜잭션이 있다. 가장 먼저 커지는 것은?</p><div class="opts">
+      <button class="opt">테이블 파일 안의 죽은 행 버전</button><button class="opt" data-correct>언두 로그(history list)</button><button class="opt">리두 로그</button><button class="opt">보조 인덱스의 중복 항목</button>
+    </div><div class="quiz-exp">InnoDB는 행을 제자리에서 고치고 옛 값을 언두 로그에 둔다. 열린 트랜잭션의 읽기 뷰가 옛 버전을 필요로 할 수 있어 퍼지 스레드가 언두 레코드를 지우지 못하고 history list가 길어진다. 힙에 죽은 버전이 쌓이는 것은 PostgreSQL의 방식이고, 리두 로그는 장애 회복용이다(<a href="recovery.html">18장</a>).</div></div>
+    <div class="quiz-q"><p>PostgreSQL READ COMMITTED에서 이체가 계속 커밋되는 중에 <code>SELECT SUM(balance) FROM account</code> 한 문장을 실행했다. 결과는?</p><div class="opts">
+      <button class="opt">이체 중간 상태가 섞여 합이 틀릴 수 있다</button><button class="opt">이체가 모두 끝날 때까지 기다렸다가 계산한다</button><button class="opt">REPEATABLE READ가 아니면 오류가 난다</button><button class="opt" data-correct>문장 시작 때의 스냅숏으로 계산하므로 합이 맞다</button>
+    </div><div class="quiz-exp">READ COMMITTED도 문장 하나 안에서는 그 문장의 스냅숏 하나를 쓴다. 그래서 한 문장의 합은 어떤 순간의 일관된 상태다. 읽기 치우침은 두 계좌를 서로 다른 문장으로 읽을 때 생긴다. MVCC에서 읽기는 쓰기를 기다리지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 스케줄 글자 → 연산 목록. R1(x) 읽기, W1(x=5) 값 쓰기, W1(x-1) 지금 값에 더하기, C1 커밋, A1 철회
+  function parseOps(text) {
+    const toks = String(text == null ? "" : text).trim().split(/[\s,;]+/).filter(Boolean), ops = [], ended = {};
+    if (!toks.length) return { ok: false, ops, error: "연산이 없다. 예: W1(x=9) C1 R2(x)" };
+    for (const tk of toks) {
+      const m = /^([RWCA])([1-5])(?:\(([a-z][a-z0-9_]*)(?:(=)(-?\d{1,6})|([+-])(\d{1,6}))?\))?$/i.exec(tk);
+      if (!m) return { ok: false, ops, error: `“${tk}”를 읽지 못했다. R1(x), W1(x=5), W1(x-1), C1, A1 꼴로 쓰고 트랜잭션 번호는 1~5다.` };
+      const op = m[1].toUpperCase(), t = +m[2], item = m[3] ? m[3].toLowerCase() : null;
+      if (ended[t]) return { ok: false, ops, error: `“${tk}”: T${t}은 이미 끝났다(${ended[t]}).` };
+      if ((op === "R" || op === "W") && !item) return { ok: false, ops, error: `“${tk}”: 읽기와 쓰기에는 항목 이름이 필요하다. 예: R${t}(x)` };
+      if ((op === "C" || op === "A") && item) return { ok: false, ops, error: `“${tk}”: 커밋과 철회에는 괄호를 쓰지 않는다. 예: C${t}` };
+      if (op === "R" && (m[4] || m[6])) return { ok: false, ops, error: `“${tk}”: 읽기에는 값을 쓰지 않는다. 예: R${t}(${item})` };
+      if (op === "W" && !m[4] && !m[6]) return { ok: false, ops, error: `“${tk}”: 쓸 값이 없다. W${t}(${item}=5)나 W${t}(${item}-1)처럼 쓴다.` };
+      const o = { t, op, item };
+      if (m[4]) o.val = +m[5];
+      if (m[6]) o.add = (m[6] === "-" ? -1 : 1) * +m[7];
+      if (op === "C") ended[t] = "커밋"; if (op === "A") ended[t] = "철회";
+      ops.push(o);
+    }
+    return { ok: true, ops };
+  }
+  // 스냅숏: xmin = 아직 진행 중인 가장 작은 xid, xmax = 다음에 줄 xid, xip = 진행 중인 다른 트랜잭션
+  function mvSnapshot(status, next, me) {
+    const act = Object.keys(status).map(Number).filter((x) => status[x] === "active");
+    return { xmin: Math.min(next, ...act), xmax: next, xip: act.filter((x) => x !== me).sort((a, b) => a - b) };
+  }
+  // 가시성 판정: 버전 {xmin, xmax}가 스냅숏 snap을 가진 트랜잭션 me에게 보이는가. status는 지금 상태(xid → active·committed·aborted)
+  function isVisible(v, snap, me, status) {
+    const seen = (x) => x !== me && status[x] === "committed" && x < snap.xmax && snap.xip.indexOf(x) < 0;
+    const why = (x) => (x >= snap.xmax ? `${x}은 스냅숏을 찍은 뒤에 시작했다` : snap.xip.indexOf(x) >= 0 ? (status[x] === "committed" ? `${x}은 스냅숏을 찍을 때 진행 중이었다(그 뒤의 커밋은 보지 않는다)` : `${x}은 아직 진행 중이다`) : `${x}은 철회되었다`);
+    if (v.xmin !== me && !seen(v.xmin)) return { vis: false, rule: 1, why: `만든 쪽(xmin) ${why(v.xmin)}` };
+    const mine = v.xmin === me ? "내가 만든 버전이고" : `만든 쪽 ${v.xmin}은 스냅숏 전에 커밋했고`;
+    if (v.xmax == null) return { vis: true, rule: 2, why: `${mine} 지운 쪽(xmax)이 없다` };
+    if (v.xmax === me) return { vis: false, rule: 3, why: "내가 이 버전을 고쳐 새 버전을 만들었다" };
+    if (status[v.xmax] === "aborted") return { vis: true, rule: 2, why: `${mine} 지운 쪽 ${v.xmax}은 철회되었다` };
+    if (seen(v.xmax)) return { vis: false, rule: 3, why: `지운 쪽(xmax) ${v.xmax}이 스냅숏 전에 커밋했다(이미 지난 버전)` };
+    return { vis: true, rule: 4, why: `${mine} 지운 쪽 ${v.xmax}의 커밋은 이 스냅숏에 보이지 않는다` };
+  }
+  // MVCC 실행기(PostgreSQL 방식): 버전마다 xmin·xmax, 같은 행을 고치는 쓰기는 앞선 쓰기가 끝날 때까지 기다린다.
+  // o.iso: "rc"(문장마다 스냅숏) | "si"(트랜잭션 스냅숏, 동시 갱신이면 철회) | "ssi"(si + rw 위험 구조 탐지), o.txIso로 트랜잭션별 지정
+  function mvccRun(ops, opts) {
+    const o = Object.assign({ iso: "si", init: { x: 10 } }, opts || {});
+    const S = { next: 101, status: { 100: "committed" }, ver: {}, tx: {}, edges: [], siread: {} }, trace = [], queue = {}, wait = {};
+    Object.keys(o.init).forEach((k) => { S.ver[k] = [{ val: o.init[k], xmin: 100, xmax: null }]; });
+    const isoOf = (t) => (o.txIso && o.txIso[t]) || o.iso;
+    const tx = (t) => {
+      if (!S.tx[t]) { S.tx[t] = { t, xid: S.next++, snap: null, reads: {}, readLog: [], status: "active", why: "" }; S.status[S.tx[t].xid] = "active"; }
+      return S.tx[t];
+    };
+    const tOf = (xid) => { for (const k in S.tx) if (S.tx[k].xid === xid) return +k; return 0; };
+    const copy = () => ({ ver: JSON.parse(JSON.stringify(S.ver)), status: Object.assign({}, S.status), tx: JSON.parse(JSON.stringify(S.tx)), edges: S.edges.map((e) => e.slice()), wait: Object.assign({}, wait) });
+    const log = (op, kind, extra) => trace.push(Object.assign({ op, kind }, extra || {}, copy()));
+    const live = (x) => S.status[x] !== "aborted";
+    const seenBy = (snap, x) => S.status[x] === "committed" && x < snap.xmax && snap.xip.indexOf(x) < 0;
+    const dangerous = () => {
+      const E = S.edges.filter(([a, b]) => live(a) && live(b));
+      for (const [, p] of E) if (E.some(([a]) => a === p)) return p;
+      return 0;
+    };
+    const addEdge = (from, to, item) => {
+      if (from === to || S.edges.some(([a, b, i]) => a === from && b === to && i === item)) return 0;
+      S.edges.push([from, to, item]);
+      return dangerous();
+    };
+    let wake = null;
+    const abort = (T, why) => { T.status = "aborted"; T.why = why; S.status[T.xid] = "aborted"; queue[T.t] = []; delete wait[T.t]; };
+    const exec = (op) => {
+      const T = tx(op.t), me = T.xid, iso = isoOf(op.t);
+      if (T.status !== "active") { log(op, "skip", { why: T.status === "aborted" ? `T${op.t}은 이미 철회되었다` : `T${op.t}은 이미 커밋했다` }); return null; }
+      if (op.op === "C") { T.status = "committed"; S.status[me] = "committed"; log(op, "commit"); wake(me); return null; }
+      if (op.op === "A") { abort(T, "ROLLBACK"); log(op, "abort", { why: "ROLLBACK" }); wake(me); return null; }
+      const snap = iso === "rc" || !T.snap ? mvSnapshot(S.status, S.next, me) : T.snap;
+      T.snap = snap;
+      if (!S.ver[op.item]) S.ver[op.item] = [];
+      const chain = S.ver[op.item], verdicts = chain.map((v) => isVisible(v, snap, me, S.status));
+      let idx = -1;
+      verdicts.forEach((v, i) => { if (v.vis) idx = i; });
+      if (op.op === "R") {
+        const val = idx >= 0 ? chain[idx].val : null;
+        T.reads[op.item] = val; T.readLog.push([op.item, val]);
+        let victim = 0;
+        if (iso === "ssi" || o.track) {
+          (S.siread[op.item] = S.siread[op.item] || []).indexOf(me) < 0 && S.siread[op.item].push(me);
+          chain.forEach((v) => { if ((!victim || iso !== "ssi") && v.xmin !== me && v.xmin !== 100 && live(v.xmin) && !seenBy(snap, v.xmin)) victim = addEdge(me, v.xmin, op.item) || victim; });
+        }
+        log(op, "read", { val, idx, verdicts, snap });
+        if (victim && iso === "ssi") { abort(T, `rw 위험 구조(가운데 T${tOf(victim)})`); log(op, "abort", { why: T.why, ssi: true }); wake(me); }
+        return null;
+      }
+      if (op.when && !op.when(T.reads)) { log(op, "nowrite", { why: "조건이 맞지 않아 쓰지 않았다", snap, verdicts, idx }); return null; }
+      const target = idx >= 0 ? chain[idx] : null;
+      if (target && target.xmax != null && target.xmax !== me && S.status[target.xmax] === "active") {
+        log(op, "wait", { on: target.xmax, snap, verdicts, idx });
+        return target.xmax;
+      }
+      if (target && target.xmax != null && target.xmax !== me && S.status[target.xmax] === "committed") {
+        abort(T, `동시 갱신: T${tOf(target.xmax)}이 먼저 고치고 커밋했다`);
+        log(op, "abort", { why: T.why, fcw: true, snap, verdicts, idx }); wake(me); return null;
+      }
+      const val = op.calc ? op.calc(T.reads) : op.val != null ? op.val : (target ? target.val : 0) + op.add;
+      if (target) target.xmax = me;
+      chain.push({ val, xmin: me, xmax: null });
+      let victim = 0;
+      if (iso === "ssi" || o.track) (S.siread[op.item] || []).forEach((r) => { if ((!victim || iso !== "ssi") && r !== me && live(r) && !seenBy(snap, r)) victim = addEdge(r, me, op.item) || victim; });
+      log(op, "write", { val, idx, verdicts, snap, from: target ? target.val : null });
+      if (victim && iso === "ssi") { abort(T, `rw 위험 구조(가운데 T${tOf(victim)})`); log(op, "abort", { why: T.why, ssi: true }); wake(me); }
+      return null;
+    };
+    const run = (t) => {
+      while (queue[t] && queue[t].length && wait[t] == null) {
+        const on = exec(queue[t][0]);
+        if (on == null) { queue[t].shift(); continue; }
+        wait[t] = on;
+        // 교착 상태: 기다림을 따라가다 자기에게 돌아오면 요청한 쪽을 철회한다
+        let x = tOf(on), hops = 0;
+        while (x && wait[x] != null && hops++ < 20) { if (x === t) break; x = tOf(wait[x]); }
+        if (x === t) { const T = S.tx[t]; const op = queue[t][0]; abort(T, "교착 상태"); log(op, "abort", { why: "교착 상태: 서로 기다린다" }); wake(T.xid); }
+        break;
+      }
+    };
+    wake = (xid) => { Object.keys(wait).forEach((k) => { if (wait[k] === xid) { delete wait[k]; log(null, "wake", { t: +k }); run(+k); } }); };
+    for (const op of ops) {
+      if (wait[op.t] != null || (queue[op.t] && queue[op.t].length)) { (queue[op.t] = queue[op.t] || []).push(op); log(op, "queued", { why: `T${op.t}은 기다리는 중이다` }); continue; }
+      queue[op.t] = [op]; run(op.t);
+    }
+    const final = {}, fs = { xmin: S.next, xmax: S.next, xip: [] };
+    Object.keys(S.ver).forEach((k) => { let v = null; S.ver[k].forEach((x) => { if (isVisible(x, fs, -1, S.status).vis) v = x.val; }); final[k] = v; });
+    const names = {}; Object.keys(S.tx).forEach((k) => { names[S.tx[k].xid] = +k; });
+    return { trace, final, names, tx: S.tx, ver: S.ver, edges: S.edges, status: S.status, waiting: Object.keys(wait).map(Number) };
+  }
+  // 직접 해보기 문제: 한 행의 버전 사슬과 T3의 스냅숏을 실제 실행으로 만든다
+  function seeProblem(seed) {
+    for (let s = seed * 31 + 7, tries = 0; tries < 80; s++, tries++) {
+      const r = DB.rng(s), ops = [], wr = [1, 2, 4, 5].slice(0, 3 + r.int(2)), pos = [];
+      let val = 10;
+      wr.forEach((t) => { const end = r() < 0.6 ? "C" : r() < 0.6 ? "A" : ""; pos.push({ t, w: r(), e: end }); });
+      const ev = [];
+      pos.forEach((p) => { val -= 1 + r.int(3); ev.push([p.w, { t: p.t, op: "W", item: "x", val }]); if (p.e) ev.push([p.w + 0.05 + r() * 0.5, { t: p.t, op: p.e }]); });
+      ev.push([0.15 + r() * 0.7, { t: 3, op: "R", item: "y" }]);
+      ev.sort((a, b) => a[0] - b[0]);
+      const list = ev.map((e) => e[1]).concat([{ t: 3, op: "R", item: "x" }]);
+      const res = mvccRun(list, { iso: "rc", txIso: { 3: "si" }, init: { x: 10, y: 0 } }), last = res.trace[res.trace.length - 1];
+      if (!last || last.kind !== "read" || last.op.t !== 3) continue;
+      const chain = last.ver.x;
+      if (chain.length < 3 || last.idx < 0) continue;
+      if (seed % 3 !== 0 && last.idx === chain.length - 1) continue;
+      return { seed, ops: list, chain, snap: last.snap, me: last.tx[3].xid, status: last.status, names: res.names, answer: last.idx };
+    }
+    return null;
+  }
+  function judgeSee(p, pick) {
+    const v = isVisible(p.chain[pick], p.snap, p.me, p.status);
+    if (pick === p.answer) return { ok: true, why: v.why };
+    if (v.vis) return { ok: false, why: v.why };
+    return { ok: false, why: `${v.why}. 그래서 이 버전은 보이지 않는다` };
+  }
+  // 청소(VACUUM) 모형: 초당 u번 갱신(갱신마다 죽은 버전 1개), every초마다 청소, 긴 트랜잭션이 [start, start + len) 동안 청소 경계를 붙잡는다
+  function vacuumSim(o) {
+    const T = Math.max(1, Math.round(o.total || 3600)), u = Math.max(0, o.rate || 0), every = Math.max(1, Math.round(o.every || 60));
+    const s0 = Math.round(o.start || 0), s1 = s0 + Math.max(0, Math.round(o.len || 0)), perPage = o.perPage || 80, rows = o.rows || 0;
+    const dead = [], born = [];   // born[t] = t초에 생긴 죽은 버전 수(아직 안 치운 것)
+    let total = 0, maxDead = 0, removed = 0, peakVersions = rows;
+    for (let t = 0; t < T; t++) {
+      born.push(u); total += u;
+      maxDead = Math.max(maxDead, total); peakVersions = Math.max(peakVersions, rows + total);
+      if ((t + 1) % every === 0) {
+        const horizon = o.len > 0 && t >= s0 && t < s1 ? s0 : t + 1;   // 이 시각 전에 죽은 버전만 치울 수 있다
+        for (let k = 0; k < horizon && k < born.length; k++) { removed += born[k]; total -= born[k]; born[k] = 0; }
+      }
+      dead.push([t + 1, total]);
+    }
+    return { dead, maxDead, removed, pages: Math.ceil(peakVersions / perPage), basePages: Math.ceil(rows / perPage) };
+  }
+  // 무작위 스케줄: 트랜잭션 n개가 항목 k개에 연산 m개씩. 쓰기 값은 그때까지 읽은 값의 합 + 10t(읽은 것에 따라 쓰는 응용 프로그램)
+  function randomSched(seed, n, k, m) {
+    const r = DB.rng(seed), items = "abcdef".slice(0, k).split(""), per = [];
+    for (let t = 1; t <= n; t++) {
+      const ops = [];
+      for (let j = 0; j < m; j++) {
+        const item = items[r.int(k)];
+        if (j < m - 1 && r() < 0.55) ops.push({ t, op: "R", item });
+        else ops.push({ t, op: "W", item, calc: (rd) => Object.keys(rd).reduce((s, x) => s + (rd[x] || 0), 0) + 10 * t });
+      }
+      ops.push({ t, op: "C" });
+      per.push(ops);
+    }
+    const out = [], at = per.map(() => 0);
+    while (out.length < n * (m + 1)) { const live = per.map((o, i) => i).filter((i) => at[i] < per[i].length), i = live[r.int(live.length)]; out.push(per[i][at[i]++]); }
+    const init = {}; items.forEach((x, i) => { init[x] = i + 1; });
+    return { ops: out, init };
+  }
+  // 커밋한 트랜잭션만 놓고 어떤 직렬 순서로 돌려도 같은 읽기 값과 같은 최종 상태가 나오는가(순서를 모두 시도한다)
+  function mvSerializable(ops, res, init) {
+    const ts = Object.keys(res.tx).map(Number).filter((t) => res.tx[t].status === "committed").sort((a, b) => a - b);
+    const perm = (a) => (a.length <= 1 ? [a] : a.flatMap((x, i) => perm(a.slice(0, i).concat(a.slice(i + 1))).map((p) => [x].concat(p))));
+    for (const order of perm(ts)) {
+      const db = Object.assign({}, init);
+      let ok = true;
+      for (const t of order) {
+        const reads = {}, log = [];
+        ops.filter((o) => o.t === t).forEach((o) => {
+          if (o.op === "R") { reads[o.item] = db[o.item] == null ? null : db[o.item]; log.push([o.item, reads[o.item]]); }
+          else if (o.op === "W" && (!o.when || o.when(reads))) db[o.item] = o.calc ? o.calc(reads) : o.val != null ? o.val : (db[o.item] || 0) + o.add;
+        });
+        if (JSON.stringify(log) !== JSON.stringify(res.tx[t].readLog)) { ok = false; break; }
+      }
+      if (ok && Object.keys(res.final).every((x) => res.final[x] === (db[x] == null ? null : db[x]))) return { ok: true, order };
+    }
+    return { ok: false, order: null };
+  }
+  function ssiStats(seed, n, k, m, runs) {
+    const out = { si: { bad: 0, aborts: 0, commits: 0 }, ssi: { bad: 0, aborts: 0, commits: 0 }, runs, skew: 0 };
+    for (let i = 0; i < runs; i++) {
+      const S = randomSched(seed * 1000 + i, n, k, m);
+      ["si", "ssi"].forEach((iso) => {
+        const res = mvccRun(S.ops, { iso, init: S.init }), o = out[iso];
+        Object.values(res.tx).forEach((T) => { if (T.status === "aborted") o.aborts++; else if (T.status === "committed") o.commits++; });
+        if (!mvSerializable(S.ops, res, S.init).ok) o.bad++;
+      });
+    }
+    return out;
+  }
+
+  /* ---------- 화면 도우미 ---------- */
+  const TC = (t) => "var(--c" + (((t - 1) % 5) + 1) + ")";
+  const nameOf = (names, xid) => (xid === 100 ? "적재" : names[xid] ? "T" + names[xid] : String(xid));
+  const ST_KO = { active: "진행 중", committed: "커밋", aborted: "철회" };
+  const snapStr = (s) => (s ? `xmin ${s.xmin}, xmax ${s.xmax}, xip [${s.xip.join(", ")}]` : "—");
+  const opStr = (op) => (!op ? "" : op.op === "C" || op.op === "A" ? op.op + op.t : op.op === "R" ? `R${op.t}(${op.item})` : `W${op.t}(${op.item}${op.val != null ? "=" + op.val : op.add != null ? (op.add < 0 ? "−" + -op.add : "+" + op.add) : op.calc ? "=…" : ""})`);
+  const namesOf = (st) => { const n = {}; Object.keys(st.tx || {}).forEach((k) => { n[st.tx[k].xid] = +k; }); return n; };
+  function verHTML(v, i, names, status, o) {
+    const tag = o.tag || "div", cr = names[v.xmin], col = cr ? TC(o.colorOf ? o.colorOf(cr) : cr) : "var(--border)";
+    const xm = v.xmax == null ? "—" : `${v.xmax}(${nameOf(names, v.xmax)}${status[v.xmax] === "aborted" ? "·철회" : ""})`;
+    const cls = "ver" + (status[v.xmin] === "aborted" ? " dead" : "") + (o.vis ? " vis" : "") + (o.on ? " on" : "") + (o.hint ? " hint" : "");
+    return `<${tag} class="${cls}" style="border-color:${col}"${o.attr || ""}><span class="vv">${v.val == null ? "NULL" : v.val}</span><span class="vd">xmin ${v.xmin}(${nameOf(names, v.xmin)})</span><span class="vd">xmax ${xm}</span></${tag}>`;
+  }
+  const evText = (ev, names) => {
+    if (!ev) return "처음 상태";
+    const T = ev.op ? "T" + ev.op.t : "";
+    switch (ev.kind) {
+      case "read": return `${T}이 ${ev.op.item} = ${ev.val == null ? "없음" : ev.val}을 읽음`;
+      case "write": return `${T}이 ${ev.op.item} = ${ev.val}인 새 버전을 만듦`;
+      case "nowrite": return `${T}: ${ev.why}`;
+      case "wait": return `${T}이 ${ev.on}(${nameOf(names, ev.on)})의 끝을 기다림`;
+      case "queued": return `${opStr(ev.op)}: ${ev.why}`;
+      case "commit": return `${T} 커밋`;
+      case "abort": return `${T} 철회: ${ev.why}`;
+      case "wake": return `T${ev.t}이 깨어나 다시 시도`;
+      case "skip": return `${opStr(ev.op)} 건너뜀: ${ev.why}`;
+      default: return "";
+    }
+  };
+
+  /* ---------- 버전 사슬 재생기 ---------- */
+  {
+    const PRE = { basic: "W1(x=9) C1 W2(x=8) R3(x) C2 R3(x)", lost: "R1(x) R2(x) W1(x=9) C1 W2(x=9) C2 R3(x)", wait: "R1(x) R2(x) W1(x-1) W2(x-1) C1 C2 R3(x)", dead: "W1(x=1) W2(y=1) W1(y=2) W2(x=2) C1 C2 R3(x) R3(y)" };
+    const INIT = { x: 10, y: 0 };
+    let res = null, sp = null;
+    const init0 = () => ({ ver: Object.fromEntries(Object.keys(INIT).map((k) => [k, [{ val: INIT[k], xmin: 100, xmax: null }]])), status: { 100: "committed" }, tx: {} });
+    const build = () => {
+      const p = parseOps($("ch-ops").value);
+      $("ch-err").textContent = p.ok ? "" : p.error;
+      if (!p.ok) return false;
+      res = mvccRun(p.ops, { iso: iso(), init: INIT });
+      if (sp) sp.reset();
+      return true;
+    };
+    const iso = ST.seg("ch-iso", () => build());
+    ST.seg("ch-pre", (v) => { $("ch-ops").value = PRE[v]; build(); });
+    $("ch-run").onclick = () => build();
+    $("ch-ops").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); build(); } });
+    const lineOf = (ev) => {
+      if (!ev) return 0;
+      if (ev.kind === "read") { const v = (ev.verdicts || []).find((x) => x.vis); return !v ? 2 : v.rule === 4 ? 5 : 3; }
+      if (ev.kind === "write") return 6;
+      if (ev.kind === "wait" || ev.kind === "queued" || (ev.kind === "abort" && ev.fcw)) return 7;
+      if (ev.kind === "commit" || ev.kind === "abort" || ev.kind === "wake") return 8;
+      return -1;
+    };
+    const show = (k) => {
+      if (!res) return;
+      const ev = k > 0 ? res.trace[k - 1] : null, st = ev || init0(), names = namesOf(st);
+      [...$("ch-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === lineOf(ev)));
+      const focus = ev && ev.op && ev.op.item && ev.verdicts ? ev.op.item : null;
+      $("ch-view").innerHTML = Object.keys(st.ver).sort().map((item) => {
+        const ch = st.ver[item];
+        const cards = ch.map((v, i) => {
+          const isF = item === focus, vis = isF && ev.verdicts[i] && ev.verdicts[i].vis;
+          const on = isF && ((ev.kind === "write" && i === ch.length - 1) || ((ev.kind === "read" || ev.kind === "wait") && i === ev.idx));
+          return verHTML(v, i, names, st.status, { vis, on });
+        });
+        return `<div class="row"><span class="iname">${item}</span>${cards.join('<span class="arr">→</span>')}</div>`;
+      }).join("");
+      $("ch-why").innerHTML = focus ? ev.verdicts.map((d, i) => `<div>${focus}의 ${i + 1}번째 버전(${st.ver[focus][i] ? st.ver[focus][i].val : "새"}): <b>${d.vis ? "보임" : "안 보임"}</b> · ${d.why}</div>`).join("") : "";
+      const T = ev && ev.op ? st.tx[ev.op.t] : null;
+      $("ch-vars").innerHTML = ev ? `연산 <b>${ev.kind === "wake" ? "T" + ev.t + " 깨어남" : opStr(ev.op)}</b>${T ? ` &nbsp; xid <b>${T.xid}</b>` : ""}${ev.snap ? ` &nbsp; 스냅숏 <b>${snapStr(ev.snap)}</b>` : ""}` : `처음 상태: ${Object.keys(INIT).map((x) => x + " = " + INIT[x]).join(", ")}(xid 100이 적재)`;
+      const rows = Object.keys(st.tx).sort().map((t) => {
+        const x = st.tx[t], rd = Object.keys(x.reads).map((i) => `${i}=${x.reads[i] == null ? "없음" : x.reads[i]}`).join(" ");
+        return `<tr><td><span class="tdot" style="background:${TC(+t)}"></span>T${t}</td><td>${x.xid}</td><td>${ST_KO[x.status]}${st.wait && st.wait[t] != null ? " · 기다림" : ""}</td><td>${snapStr(x.snap)}</td><td>${rd || "—"}</td><td>${x.why || ""}</td></tr>`;
+      });
+      $("ch-tx").innerHTML = `<tr><th>트랜잭션</th><th>xid</th><th>상태</th><th>마지막 스냅숏</th><th>읽은 값</th><th>비고</th></tr>` + (rows.join("") || `<tr><td colspan="6">아직 시작한 트랜잭션이 없다</td></tr>`);
+      const cnt = (s) => Object.values(st.tx).filter((x) => x.status === s).length;
+      ST.stat("ch-o1", evText(ev, names));
+      ST.stat("ch-o2", `${cnt("committed")} / ${cnt("aborted")}`);
+      ST.stat("ch-o3", Object.keys(res.final).sort().map((x) => `${x} = ${res.final[x] == null ? "없음" : res.final[x]}`).join(", ") + (res.waiting.length ? ` · 기다리다 끝난 T${res.waiting.join(", T")}` : ""));
+    };
+    build();
+    sp = ST.stepper("ch-step", { total: () => (res ? res.trace.length : 0), onStep: show, speed: 1.5 });
+  }
+
+  /* ---------- 직접 해보기: T3이 보는 버전 ---------- */
+  {
+    let seed = 1, prob = null, right = 0, tries = 0, solved = false, hint = false;
+    const msg = (t, cls) => { const el = $("see-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const render = () => {
+      const p = prob, names = p.names;
+      $("see-view").innerHTML = `<div class="row"><span class="iname">x</span>${p.chain.map((v, i) => verHTML(v, i, names, p.status, { tag: "button", attr: ` data-i="${i}" type="button" aria-label="${i + 1}번째 버전, 값 ${v.val}"`, hint: hint && i === p.answer, vis: solved && i === p.answer })).join('<span class="arr">→</span>')}</div>`;
+      const ts = Object.keys(names).map(Number).sort((a, b) => a - b);
+      $("see-tx").innerHTML = `<tr><th>트랜잭션</th><th>xid</th><th>지금 상태</th><th>T3의 스냅숏에서</th></tr>` + ts.map((x) => {
+        const t = names[x], me = x === p.me, inS = x >= p.snap.xmax ? "스냅숏 뒤에 시작" : p.snap.xip.indexOf(x) >= 0 ? "진행 중이었다" : me ? "나" : "이미 끝났다";
+        return `<tr><td><span class="tdot" style="background:${TC(t)}"></span>T${t}${me ? "(나)" : ""}</td><td>${x}</td><td>${ST_KO[p.status[x]]}</td><td>${inS}</td></tr>`;
+      }).join("");
+      ST.stat("see-o1", `${right} / ${tries}`); ST.stat("see-o2", snapStr(p.snap)); ST.stat("see-o3", `${seed}번`);
+    };
+    const fresh = () => { prob = null; for (let s = seed; !prob; s++) { prob = seeProblem(s); if (prob) seed = s; } solved = false; hint = false; msg("T3에게 보이는 버전을 누르자. 사슬의 버전은 옛 것에서 새 것 순서다."); render(); };
+    $("see-view").addEventListener("click", (e) => {
+      const b = e.target.closest("button.ver"); if (!b || !prob) return;
+      if (solved) { msg("이미 맞혔다. ‘새 문제’를 누르자."); return; }
+      const i = +b.dataset.i, j = judgeSee(prob, i);
+      tries++;
+      if (j.ok) { right++; solved = true; msg(`정답. ${i + 1}번째 버전(값 ${prob.chain[i].val}): ${j.why}.`, "ok"); }
+      else msg(`아니다. ${i + 1}번째 버전: ${j.why}.`, "bad");
+      render();
+    });
+    $("see-hint").onclick = () => {
+      if (!prob) return;
+      const p = prob, ok = p.chain.map((v, i) => [i, v]).filter(([, v]) => v.xmin === p.me || (p.status[v.xmin] === "committed" && v.xmin < p.snap.xmax && p.snap.xip.indexOf(v.xmin) < 0)).map(([i]) => i + 1);
+      hint = true; msg(`먼저 만든 쪽(xmin)이 보이는 버전만 남긴다: ${ok.join(", ")}번째. 그중 지운 쪽(xmax)이 보이지 않는 버전이 답이다(점선).`); render();
+    };
+    $("see-new").onclick = () => { seed++; fresh(); };
+    fresh();
+  }
+
+  /* ---------- 문장 단위 vs 트랜잭션 단위 ---------- */
+  {
+    const draw = () => {
+      const p = +when(), ab = ord() === "ab" ? ["a", "b"] : ["b", "a"];
+      const t2 = [{ t: 2, op: "W", item: "a", add: -100 }, { t: 2, op: "W", item: "b", add: 100 }, { t: 2, op: "C" }];
+      const t1 = [{ t: 1, op: "R", item: ab[0] }, { t: 1, op: "R", item: ab[1] }, { t: 1, op: "C" }];
+      const ops = t1.slice(0, p).concat(t2, t1.slice(p));
+      const sums = {};
+      $("st-two").innerHTML = ["rc", "si"].map((iso) => {
+        const r = mvccRun(ops, { iso, init: { a: 500, b: 500 } }), T1 = r.tx[1];
+        sums[iso] = T1.reads.a + T1.reads.b;
+        const lines = r.trace.filter((e) => e.kind === "read" || e.kind === "write" || e.kind === "commit").map((e) => `<tr><td><span class="tdot" style="background:${TC(e.op.t)}"></span>${opStr(e.op)}</td><td>${e.kind === "read" ? "→ " + e.val : e.kind === "write" ? "→ " + e.val : "커밋"}</td><td>${e.kind === "read" ? snapStr(e.snap) : ""}</td></tr>`).join("");
+        return `<div><h4>${iso === "rc" ? "READ COMMITTED(문장마다 스냅숏)" : "스냅숏 격리(첫 문장의 스냅숏)"}</h4><div class="table-wrap"><table class="txt"><tr><th>연산</th><th>값</th><th>읽기의 스냅숏</th></tr>${lines}</table></div><p class="why">T1이 본 합: <b>${ST.num(sums[iso])}원</b></p></div>`;
+      }).join("");
+      const tag = (v) => `${ST.num(v)}원 ${v === 1000 ? "✓" : "✗"}`;
+      ST.stat("st-o1", tag(sums.rc)); ST.stat("st-o2", tag(sums.si));
+    };
+    const when = ST.seg("st-when", draw), ord = ST.seg("st-ord", draw);
+    draw();
+  }
+
+  /* ---------- 갱신 손실과 첫 커밋 승리 ---------- */
+  {
+    const draw = () => {
+      const iso = isoSel(), form = formSel(), during = ordSel() === "during";
+      const W = (t) => (form === "app" ? { t, op: "W", item: "x", calc: (rd) => rd.x - 1 } : { t, op: "W", item: "x", add: -1 });
+      let ops = during ? [{ t: 1, op: "R", item: "x" }, { t: 2, op: "R", item: "x" }, W(1), W(2), { t: 1, op: "C" }, { t: 2, op: "C" }]
+        : [{ t: 1, op: "R", item: "x" }, { t: 2, op: "R", item: "x" }, W(1), { t: 1, op: "C" }, W(2), { t: 2, op: "C" }];
+      let r = mvccRun(ops, { iso, init: { x: 10 } });
+      if ($("fc-retry").checked && r.tx[2].status === "aborted") { ops = ops.concat([{ t: 3, op: "R", item: "x" }, W(3), { t: 3, op: "C" }]); r = mvccRun(ops, { iso, init: { x: 10 } }); }
+      const names = r.names, cols = Object.keys(r.tx).map(Number).sort();
+      const rows = r.trace.map((e, i) => {
+        const t = e.op ? e.op.t : e.t;
+        return `<tr><td>${i + 1}</td>${cols.map((c) => `<td>${c === t ? evText(e, names) + (e.kind === "write" && e.from != null ? ` (보인 값 ${e.from})` : "") : ""}</td>`).join("")}</tr>`;
+      }).join("");
+      $("fc-tab").innerHTML = `<tr><th>#</th>${cols.map((c) => `<th><span class="tdot" style="background:${TC(c)}"></span>T${c}${c === 3 ? "(T2 재시도)" : ""}</th>`).join("")}</tr>${rows}`;
+      const sold = cols.filter((c) => r.tx[c].status === "committed").length, want = 10 - sold;
+      ST.stat("fc-o1", String(r.final.x)); ST.stat("fc-o2", `${want}(커밋한 구매 ${sold}건)`);
+      ST.stat("fc-o3", r.final.x === want ? (r.tx[2].status === "aborted" && !r.tx[3] ? "맞음 ✓(T2는 오류를 받음)" : "맞음 ✓") : "갱신 손실 ✗");
+    };
+    const isoSel = ST.seg("fc-iso", draw), formSel = ST.seg("fc-form", draw), ordSel = ST.seg("fc-ord", draw);
+    $("fc-retry").addEventListener("change", draw);
+    draw();
+  }
+
+  /* ---------- 당직 의사 ---------- */
+  {
+    let res = null, n = 2, view = null;
+    const ITEMS = ["a", "b", "c"];
+    const opsFor = (n, conc) => {
+      const items = ITEMS.slice(0, n), when = (rd) => items.reduce((s, x) => s + (rd[x] || 0), 0) >= 2;
+      const reads = (t) => items.map((x) => ({ t, op: "R", item: x })), wr = (t) => ({ t, op: "W", item: items[t - 1], val: 0, when }), cm = (t) => ({ t, op: "C" });
+      const ts = items.map((x, i) => i + 1);
+      return conc ? ts.flatMap(reads).concat(ts.map(wr), ts.map(cm)) : ts.flatMap((t) => reads(t).concat([wr(t), cm(t)]));
+    };
+    const run = () => {
+      n = +nSel();
+      const iso = isoSel(), base = opsFor(n, ordSel() === "conc"), init = {};
+      ITEMS.slice(0, n).forEach((x) => { init[x] = 1; });
+      let r = mvccRun(base, { iso, init, track: true });
+      const ab = Object.keys(r.tx).map(Number).filter((t) => r.tx[t].status === "aborted");
+      if (ab.length) {
+        const items = ITEMS.slice(0, n), when = (rd) => items.reduce((s, x) => s + (rd[x] || 0), 0) >= 2;
+        const retry = ab.flatMap((t) => items.map((x) => ({ t: t + n, op: "R", item: x })).concat([{ t: t + n, op: "W", item: items[t - 1], val: 0, when }, { t: t + n, op: "C" }]));
+        r = mvccRun(base.concat(retry), { iso, init, track: true });
+      }
+      res = r;
+      const L = (t) => (t > n ? `T${t - n}′` : `T${t}`);
+      $("sk-log").innerHTML = r.trace.filter((e) => e.kind !== "queued").map((e) => {
+        const t = e.op ? e.op.t : e.t;
+        let s = evText(e, r.names).replace(/T(\d)/g, (m, d) => L(+d));
+        if (e.kind === "read") s = `${L(t)}: ${e.op.item} 당직 = ${e.val}`;
+        if (e.kind === "write") s = `${L(t)}: ${e.op.item} 당직 해제(0)`;
+        return `<div>${s}</div>`;
+      }).join("");
+      const on = ITEMS.slice(0, n).reduce((s, x) => s + r.final[x], 0), live = r.edges.filter(([a, b]) => r.status[a] !== "aborted" && r.status[b] !== "aborted");
+      ST.stat("sk-o1", `${on}명`);
+      ST.stat("sk-o2", r.edges.length ? r.edges.map(([a, b, x]) => `${L(r.names[a])}→${L(r.names[b])}(${x})`).join(" ") : "없음");
+      ST.stat("sk-o3", on >= 1 ? "지킴 ✓" : "깨짐 ✗");
+      res.live = live; res.L = L;
+      if (view) view.redraw();
+    };
+    const nSel = ST.seg("sk-n", run), isoSel = ST.seg("sk-iso", run), ordSel = ST.seg("sk-ord", run);
+    run();
+    view = ST.canvas("#cv-sk", (ctx, w, h) => {
+      if (!res) return;
+      const P = ST.palette(), r = res, small = w < 480, R = small ? 22 : 28;
+      const ts = Object.keys(r.tx).map(Number).filter((t) => t <= n);
+      const pos = n === 2 ? [[w * 0.27, h * 0.5], [w * 0.73, h * 0.5]] : [[w * 0.5, h * 0.2], [w * 0.22, h * 0.76], [w * 0.78, h * 0.76]];
+      const xidPos = {}; ts.forEach((t) => { xidPos[r.tx[t].xid] = pos[t - 1]; });
+      const pivots = new Set(); r.edges.forEach(([a, b]) => { if (r.edges.some(([c, d]) => c === b)) pivots.add(b); });
+      r.edges.forEach(([a, b, item]) => {
+        const A = xidPos[a], B = xidPos[b]; if (!A || !B) return;
+        const both = r.edges.some(([c, d]) => c === b && d === a), dx = B[0] - A[0], dy = B[1] - A[1], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d, off = both ? 10 : 0;
+        const ox = -uy * off, oy = ux * off, dead = r.status[a] === "aborted" || r.status[b] === "aborted";
+        ST.arrow(ctx, A[0] + ux * (R + 4) + ox, A[1] + uy * (R + 4) + oy, B[0] - ux * (R + 6) + ox, B[1] - uy * (R + 6) + oy, { color: dead ? P.faint : P.text, lw: 1.8, dash: [6, 4], head: 9 });
+        ST.text(ctx, `rw(${item})`, (A[0] + B[0]) / 2 + ox * 2.4, (A[1] + B[1]) / 2 + oy * 2.4, { align: "center", size: small ? 11 : 12.5, mono: true, color: dead ? P.faint : P.dim });
+      });
+      ts.forEach((t) => {
+        const [x, y] = pos[t - 1], T = r.tx[t], c = P["c" + t], ab = T.status === "aborted";
+        ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fillStyle = c; ctx.fill();
+        ctx.lineWidth = pivots.has(T.xid) || ab ? 4 : 1.5; ctx.strokeStyle = ab ? P.bad : pivots.has(T.xid) ? P.warn : c; ctx.stroke();
+        ST.text(ctx, `T${t}`, x, y + 1, { align: "center", size: small ? 13 : 15, bold: true, color: P.onAccent });
+        const retry = r.tx[t + n];
+        const sub = ab ? `철회${retry ? " → T" + t + "′ " + ST_KO[retry.status] : ""}` : ST_KO[T.status];
+        ST.text(ctx, sub, x, y + R + 14, { align: "center", size: small ? 11 : 12.5, bold: ab, color: ab ? P.bad : P.dim });
+      });
+    }, { aspect: 0.5, minHeight: 220, maxHeight: 300 });
+  }
+
+  /* ---------- 무작위 스케줄: SI vs SSI ---------- */
+  {
+    let seed = 1, out = null, view = null;
+    const calc = () => { out = ssiStats(seed, ni(), ki(), mi(), 200); const tot = (o) => o.aborts + o.commits;
+      ST.stat("ss-o1", `${out.si.bad} / ${out.ssi.bad} (실행 200개 중)`);
+      ST.stat("ss-o2", `${ST.pct(out.si.aborts / tot(out.si), 1)} / ${ST.pct(out.ssi.aborts / tot(out.ssi), 1)}`);
+      ST.stat("ss-o3", `${out.ssi.aborts - out.si.aborts}개`);
+      if (view) view.redraw(); };
+    const ni = ST.range("ss-n", (v) => v + "개", calc), ki = ST.range("ss-k", (v) => v + "개", calc), mi = ST.range("ss-m", (v) => v + "개", calc);
+    $("ss-new").onclick = () => { seed++; calc(); };
+    calc();
+    view = ST.canvas("#cv-ss", (ctx, w, h) => {
+      if (!out) return;
+      const P = ST.palette(), tot = (o) => o.aborts + o.commits;
+      const v = [[out.si.bad / out.runs, out.ssi.bad / out.runs], [out.si.aborts / tot(out.si), out.ssi.aborts / tot(out.ssi)]].map((p) => p.map((x) => x * 100));
+      const top = Math.max(10, Math.ceil(Math.max(...v.flat()) / 10) * 10);
+      const ch = ST.chart(ctx, null, { x: [0, 2], y: [0, top], xTicks: [0.5, 1.5], xFmt: (x) => (x < 1 ? "직렬 불가능한 실행" : "철회된 트랜잭션"), yLabel: "비율(%)", yFmt: (y) => y + "%" });
+      const bars = [[0.12, 0.48, v[0][0]], [0.52, 0.88, v[0][1]], [1.12, 1.48, v[1][0]], [1.52, 1.88, v[1][1]]];
+      ST.bars(ctx, ch, bars, { color: (i) => (i % 2 ? P.c2 : P.c1), alpha: 0.9 });
+      bars.forEach(([a, b, y]) => ST.text(ctx, ST.num(y, 1) + "%", ch.X((a + b) / 2), ch.Y(y) - 9, { align: "center", size: 11.5, mono: true, color: P.text }));
+    }, { aspect: 0.5, minHeight: 220, maxHeight: 300 });
+  }
+
+  /* ---------- 청소 경계 ---------- */
+  {
+    const EV = [10, 30, 60, 300, 600];
+    let view = null;
+    const lenI = ST.range("vc-len", (v) => (v ? v + "분" : "없음"), () => view && view.redraw());
+    const rateI = ST.range("vc-rate", (v) => ST.num(v) + "번", () => view && view.redraw());
+    const evI = ST.range("vc-ev", (i) => (EV[i] < 60 ? EV[i] + "초" : EV[i] / 60 + "분"), () => view && view.redraw());
+    view = ST.canvas("#cv-vc", (ctx, w, h) => {
+      const P = ST.palette(), o = { total: 3600, rate: rateI(), every: EV[evI()], start: 600, rows: 300000, perPage: 80 };
+      const a = vacuumSim(Object.assign({}, o, { len: 0 })), b = vacuumSim(Object.assign({}, o, { len: lenI() * 60 }));
+      const top = Math.max(100, b.maxDead, a.maxDead) * 1.1, step = w < 480 ? 6 : 2, thin = (d) => d.filter((p, i) => i % step === 0 || i === d.length - 1);
+      ST.chart(ctx, null, { x: [0, 60], y: [0, top], xLabel: "시간(분)", yLabel: "죽은 버전(개)", yFmt: (y) => ST.kn ? ST.kn(y) : String(y), series: [{ data: thin(b.dead).map(([t, y]) => [t / 60, y]), color: P.c2, width: 2 }, { data: thin(a.dead).map(([t, y]) => [t / 60, y]), color: P.c1, width: 2 }], bands: lenI() ? [{ x0: 10, x1: Math.min(60, 10 + lenI()), color: "rgba(127,127,127,0.10)" }] : [] });
+      ST.stat("vc-o1", `${ST.num(a.maxDead)} / ${ST.num(b.maxDead)}`);
+      ST.stat("vc-o2", `${ST.num(a.basePages)} → ${ST.num(b.pages)}`);
+      ST.stat("vc-o3", `${ST.pct(b.pages / a.basePages - 1, 0)} 증가`);
+    }, { aspect: 0.5, minHeight: 230, maxHeight: 320 });
+  }
+})();
+</script>
+</body>
+</html>

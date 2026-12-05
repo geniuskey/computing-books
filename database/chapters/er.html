@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>개념 설계와 ER 모델 · DatabaseBook</title>
+<meta name="description" content="요구 사항 문장에서 개체·속성·관계를 찾고, 카디널리티 비율과 참여 제약을 정해 ER 다이어그램을 테이블로 바꾼다. 바꾼 CREATE TABLE을 실제로 돌려 어떤 규칙이 지켜지는지 확인한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .er-req { font-size: 15px; line-height: 1.7; padding: 12px 16px; border-top: 1px solid var(--border); }
+  .er-req b { color: var(--accent); }
+  .er-tog { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); align-items: center; }
+  .er-tog .k { font-size: 13px; color: var(--text-dim); margin-right: 4px; }
+  .er-tog button.cell { cursor: pointer; font: inherit; font-family: var(--mono); font-size: 12.5px; padding: 5px 9px; }
+  .er-tog button.cell.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+  .er-tab td, .er-tab th { font-size: 13px; padding: 4px 8px; white-space: nowrap; }
+  .er-tab tr { cursor: pointer; }
+  .er-tab tr.sel td { background: var(--accent-soft); }
+  .er-tab .v-ok { color: var(--ok); font-weight: 700; }
+  .er-tab .v-warn { color: var(--warn); font-weight: 700; }
+  .er-tab .v-bad { color: var(--bad); font-weight: 700; }
+  .er-two { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .er-two h4 { margin: 4px 0 6px; font-size: 14px; color: var(--text-dim); }
+  .er-ddl { max-height: 300px; overflow: auto; margin: 0; }
+  #cv-map { touch-action: manipulation; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="er">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 07</div>
+    <h1>개념 설계와 ER 모델</h1>
+    <p class="lead">책다락의 기획자가 요구 사항 메모 한 장을 건넨다. “회원은 여러 번 주문할 수 있다. 주문 하나에는 여러 도서가 담긴다. 도서는 저자 여럿이 함께 쓰기도 한다.” 이 문장들을 테이블로 바꾸는 일이 데이터베이스 설계다. 많은 개발자가 CREATE TABLE부터 쓰기 시작하지만, 열 이름보다 먼저 정할 것이 있다. 무엇이 따로 존재하는 대상인가, 대상끼리 몇 대 몇으로 이어지는가, 짝이 없어도 되는가. 이 장은 그 결정을 그림으로 적는 개체-관계 모델을 배우고, 그림을 테이블로 바꾸는 규칙을 실제 SQL로 돌려 어떤 규칙이 지켜지고 어떤 규칙이 빠져나가는지 확인한다.</p>
+    <ul class="objectives">
+      <li>요구 사항 문장에서 개체·속성·관계를 골라내고, 속성의 종류(단순·복합·다중 값·유도)에 맞게 열이나 테이블로 옮긴다.</li>
+      <li>카디널리티 비율과 참여 제약을 문장에서 읽어 첸 표기법과 까마귀발 표기법으로 그린다.</li>
+      <li>관계를 외래 키나 연결 테이블로 바꾸고, 어떤 제약이 선언만으로 지켜지고 어떤 제약이 빠져나가는지 SQL로 확인한다.</li>
+      <li>약한 개체, 관계의 속성, 3항 관계, 일반화·특수화를 테이블로 옮기고 상속 매핑 세 가지를 NULL과 조인 수로 비교한다.</li>
+      <li>쉼표로 이은 목록, 관계를 속성처럼 적기, 3항 관계 쪼개기 같은 설계의 흔한 실수를 알아본다.</li>
+    </ul>
+  </header>
+
+  <section id="entity">
+    <h2>요구 사항에서 개체와 속성 찾기</h2>
+    <p>책다락(1장에서 소개한 가상의 온라인 서점)의 요구 사항 메모에서 일부를 옮기면 이렇다.</p>
+    <div class="callout"><strong>책다락 요구 사항 메모(일부)</strong><p>회원은 회원 번호로 구별하고 이름, 주소, 전화번호, 생년월일을 받는다. 전화번호는 여러 개를 등록할 수 있다. 회원은 여러 번 주문할 수 있고, 주문은 반드시 한 회원이 한다. 주문 하나에는 여러 도서가 담기며 도서마다 수량을 적는다. 도서는 저자 여럿이 함께 쓰기도 한다. 도서는 한 출판사에서 나온다.</p></div>
+    <p>이 메모를 테이블로 옮기기 전에, 그 사이에 한 단계를 둔다. 1976년 피터 첸(Peter Chen)이 제안한 <span class="term">개체-관계 모델</span><span class="en">(entity-relationship model, ER 모델)</span>은 세상을 세 가지로 본다. 따로 존재하며 서로 구별되는 대상인 <span class="term">개체</span><span class="en">(entity)</span>, 개체를 설명하는 <span class="term">속성</span><span class="en">(attribute)</span>, 개체 사이의 연관인 <span class="term">관계</span><span class="en">(relationship)</span>다. 같은 속성을 가진 개체들의 모임을 <span class="term">개체 집합</span><span class="en">(entity set)</span>이라고 하고, 개체 집합 하나가 나중에 테이블 하나가 된다. 회원 김하늘은 개체이고, 모든 회원의 모임이 개체 집합 ‘회원’이다. 개체 집합 안에서 개체를 하나로 가려내는 속성(들)이 키이며, <a href="relational.html">2장</a>의 후보 키와 같은 뜻이다.</p>
+    <p>메모의 명사를 하나씩 보며 개체인지 속성인지 가르는 기준은 이렇다. <b>따로 식별해야 하고 그 자신을 설명하는 속성이 있으면 개체</b>, 다른 것을 설명하기만 하면 속성이다. ‘출판사’가 이름 하나뿐이고 아무도 출판사 자체를 조회하지 않는다면 도서의 속성으로 충분하다. 그런데 출판사의 주소와 담당자를 관리하고 “이 출판사의 도서 모두”를 묻는다면 개체로 올려야 한다. 같은 명사라도 요구 사항에 따라 답이 바뀐다는 점이 설계를 어렵게 만든다.</p>
+    <h3>속성의 네 가지 구분</h3>
+    <p>속성은 모양에 따라 나뉘고, 모양에 따라 테이블로 옮기는 방법이 다르다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>구분</th><th>뜻</th><th>책다락의 예</th><th>테이블로 옮기기</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">단순 속성</span><span class="en">(simple attribute)</span></td><td>더 나누지 않는 값</td><td>이름, 회원 번호</td><td>열 하나</td></tr>
+        <tr><td><span class="term">복합 속성</span><span class="en">(composite attribute)</span></td><td>하위 속성으로 나뉘는 값</td><td>주소 = 시 + 구 + 도로명</td><td>하위 속성마다 열 하나(복합 속성 자체는 열이 되지 않는다)</td></tr>
+        <tr><td><span class="term">다중 값 속성</span><span class="en">(multivalued attribute)</span></td><td>한 개체에 값이 여러 개</td><td>전화번호</td><td>별도 테이블(주인의 키, 값), 기본 키는 둘을 묶은 것</td></tr>
+        <tr><td><span class="term">유도 속성</span><span class="en">(derived attribute)</span></td><td>다른 값에서 계산되는 값</td><td>나이 ← 생년월일, 주문 총액 ← 주문 상품</td><td>보통 저장하지 않고 질의나 뷰에서 계산</td></tr>
+      </tbody>
+    </table></div>
+    <p>첸 표기법은 개체 집합을 사각형, 속성을 타원으로 그리고, 키 속성에 밑줄을 긋는다. 다중 값 속성은 이중 타원, 유도 속성은 점선 타원이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 290" style="min-width:560px" role="img" aria-label="회원 개체와 키·복합·다중 값·유도 속성을 첸 표기법으로 그린 그림">
+        <g class="s-line" stroke-width="1.5">
+          <line x1="215" y1="82" x2="310" y2="130"/><line x1="360" y1="70" x2="360" y2="128"/><line x1="410" y1="140" x2="548" y2="118"/>
+          <line x1="630" y1="104" x2="672" y2="62"/><line x1="636" y1="112" x2="672" y2="130"/><line x1="626" y1="122" x2="666" y2="200"/>
+          <line x1="410" y1="162" x2="520" y2="222"/><line x1="226" y1="226" x2="310" y2="170"/><line x1="212" y1="150" x2="300" y2="150"/>
+        </g>
+        <rect x="300" y="128" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/>
+        <text x="360" y="155" text-anchor="middle" class="t" style="font-size:16px;font-weight:700">회원</text>
+        <ellipse cx="160" cy="70" rx="64" ry="20" class="f-surface s-line"/><text x="160" y="75" text-anchor="middle" class="t" text-decoration="underline" style="font-size:14px">회원 번호</text>
+        <ellipse cx="360" cy="50" rx="44" ry="20" class="f-surface s-line"/><text x="360" y="55" text-anchor="middle" class="t" style="font-size:14px">이름</text>
+        <ellipse cx="590" cy="112" rx="44" ry="20" class="f-surface s-line"/><text x="590" y="117" text-anchor="middle" class="t" style="font-size:14px">주소</text>
+        <ellipse cx="700" cy="50" rx="36" ry="17" class="f-surface s-line"/><text x="700" y="55" text-anchor="middle" class="t" style="font-size:13px">시</text>
+        <ellipse cx="704" cy="135" rx="36" ry="17" class="f-surface s-line"/><text x="704" y="140" text-anchor="middle" class="t" style="font-size:13px">구</text>
+        <ellipse cx="680" cy="215" rx="46" ry="17" class="f-surface s-line"/><text x="680" y="220" text-anchor="middle" class="t" style="font-size:13px">도로명</text>
+        <ellipse cx="560" cy="240" rx="62" ry="22" class="f-surface s-line"/><ellipse cx="560" cy="240" rx="56" ry="17" class="s-line" style="fill:none"/><text x="560" y="245" text-anchor="middle" class="t" style="font-size:14px">전화번호</text>
+        <ellipse cx="170" cy="240" rx="62" ry="20" class="f-surface s-line"/><text x="170" y="245" text-anchor="middle" class="t" style="font-size:14px">생년월일</text>
+        <ellipse cx="170" cy="150" rx="42" ry="20" class="f-surface s-line" stroke-dasharray="5 4"/><text x="170" y="155" text-anchor="middle" class="t" style="font-size:14px">나이</text>
+        <text x="20" y="22" class="t-dim" style="font-size:12px">밑줄 = 키 · 이중 타원 = 다중 값 · 점선 타원 = 유도 · 가지 친 타원 = 복합</text>
+      </svg></div>
+      <figcaption><b>그림 7-1.</b> 첸 표기법으로 그린 개체 집합 ‘회원’. 회원 번호는 키, 주소는 시·구·도로명으로 나뉘는 복합 속성, 전화번호는 다중 값 속성, 나이는 생년월일에서 계산하는 유도 속성이다.</figcaption>
+    </figure>
+    <p>그림을 테이블로 옮기면 다음과 같다. 주소는 열 셋으로 펼쳐지고, 전화번호는 회원 테이블을 떠나 따로 테이블을 얻고, 나이는 어디에도 저장하지 않는다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> member (
+  member_id  <span class="k">INTEGER PRIMARY KEY</span>,
+  name       <span class="k">TEXT NOT NULL</span>,
+  city       <span class="k">TEXT</span>,          <span class="c">-- 복합 속성 ‘주소’를 하위 속성마다 열로</span>
+  district   <span class="k">TEXT</span>,
+  street     <span class="k">TEXT</span>,
+  birth_date <span class="k">DATE</span>           <span class="c">-- 나이는 저장하지 않는다(유도 속성)</span>
+);
+<span class="k">CREATE TABLE</span> member_phone (   <span class="c">-- 다중 값 속성은 별도 테이블로</span>
+  member_id <span class="k">INTEGER NOT NULL REFERENCES</span> member(member_id),
+  phone     <span class="k">TEXT NOT NULL</span>,
+  <span class="k">PRIMARY KEY</span> (member_id, phone)
+);</pre>
+    <p>나이를 저장하지 않는 이유는 시간이 흐르면 저장한 값이 틀리기 때문이다. 생년월일에서 그때그때 계산하면 틀릴 일이 없다. 반대로 주문 총액처럼 계산 비용이 크고 자주 읽는 값은 일부러 저장하기도 한다. 그때는 주문 상품이 바뀔 때마다 총액도 함께 고쳐야 하는 책임이 생긴다(<a href="normal.html">8장</a>의 비정규화).</p>
+    <p>다중 값 속성을 별도 테이블로 빼는 규칙이 지나치게 보일 수 있다. 전화번호 정도는 쉼표로 이어 한 칸에 넣거나 phone1, phone2, phone3 열을 두면 되지 않을까? 아래 시뮬레이터에서 세 방법으로 같은 회원 다섯 명을 넣고 같은 질문 세 가지를 실제 SQL로 던져 보자.</p>
+
+    <div class="sim" id="sim-attr">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>다중 값 속성을 어디에 둘까: 쉼표 목록 · 열 셋 · 별도 테이블</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>전화번호를 담는 방법</span><div class="seg" id="at-mode"><button data-value="csv">쉼표로 이은 한 칸</button><button data-value="cols">phone1~phone3 열</button><button data-value="table" class="on">별도 테이블</button></div></div>
+        <div class="ctrl"><span>질문</span><div class="seg" id="at-task"><button data-value="find" class="on">번호 02-555-6666의 주인</button><button data-value="count">회원별 번호 수</button><button data-value="add">최민준에게 번호 하나 더</button></div></div>
+      </div>
+      <div class="sim-panel er-two">
+        <div><h4>만든 테이블과 넣은 행</h4><pre class="codebox er-ddl" id="at-ddl"></pre></div>
+        <div><h4>질문을 푸는 SQL</h4><pre class="codebox er-ddl" id="at-sql"></pre><div id="at-res"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">테이블 수</span><span class="v" id="at-o1">—</span></div>
+        <div class="stat"><span class="k">NULL 칸</span><span class="v" id="at-o2">—</span></div>
+        <div class="stat"><span class="k">넣지 못한 번호</span><span class="v" id="at-o3">—</span></div>
+        <div class="stat"><span class="k">정답과 비교</span><span class="v" id="at-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘쉼표로 이은 한 칸’에서 번호를 찾으면 정유나도 나온다. 그의 0502-555-6666 안에 02-555-6666이라는 글자가 들어 있기 때문이다. ② ‘phone1~phone3 열’은 번호가 넷인 최민준의 마지막 번호를 넣을 곳이 없고, 번호를 더하는 UPDATE는 한 행도 바꾸지 못한다. ③ 별도 테이블은 세 질문 모두 평범한 SQL 한 줄로 끝난다. 회원은 다섯 명, 전화번호는 모두 아홉 개다. 정답은 회원 데이터에서 따로 계산한 값과 비교한다.</div>
+    </div>
+  </section>
+
+  <section id="rel">
+    <h2>관계, 카디널리티 비율, 참여 제약</h2>
+    <p>“회원은 여러 번 주문할 수 있고, 주문은 반드시 한 회원이 한다.” 이 문장에는 개체 집합 둘(회원, 주문)과 둘을 잇는 관계 ‘주문한다’가 있다. 관계로 이어진 개체들의 짝(김하늘, 주문 101번)의 모임을 <span class="term">관계 집합</span><span class="en">(relationship set)</span>이라고 하고, 관계에 참여하는 개체 집합의 수를 관계의 <span class="term">차수</span><span class="en">(degree)</span>라고 한다. 둘이면 이항, 셋이면 3항이다. 같은 개체 집합이 두 번 참여할 수도 있다. ‘직원이 직원을 관리한다’에서는 한쪽이 관리자, 다른 쪽이 부하라는 <b>역할 이름</b>으로 구별한다. 이런 관계를 재귀 관계라고 하며, 책다락 미니 데이터의 employees.manager_id가 그 예다.</p>
+    <p>관계에는 두 가지 제약을 붙인다. 첫째는 개체 하나가 상대편 개체 몇 개와 이어질 수 있는가의 <b>최댓값</b>이다. 이것을 <span class="term">카디널리티 비율</span><span class="en">(cardinality ratio)</span>이라고 한다. 이 책에서 ‘카디널리티’는 두 뜻으로 쓰인다. 여기서는 관계의 대응 수(1:N)이고, <a href="optimizer.html">14장</a>의 카디널리티 추정에서는 결과 행 수다.</p>
+    <ul>
+      <li><b>1:1</b> — A 하나는 B 많아야 하나와, B 하나도 A 많아야 하나와 이어진다(회원과 장바구니).</li>
+      <li><b>1:N</b> — A 하나는 B 여럿과 이어질 수 있지만, B 하나는 A 많아야 하나와 이어진다(회원과 주문).</li>
+      <li><b>M:N</b> — 양쪽 모두 여럿과 이어질 수 있다(도서와 저자).</li>
+    </ul>
+    <p>둘째는 <b>최솟값</b>, 곧 짝이 없어도 되는가다. 개체 집합의 모든 개체가 관계에 참여해야 하면 <span class="term">전체 참여</span><span class="en">(total participation)</span>, 참여하지 않는 개체가 있어도 되면 <span class="term">부분 참여</span><span class="en">(partial participation)</span>라고 한다. 둘을 묶어 <span class="term">참여 제약</span><span class="en">(participation constraint)</span>이라고 한다. 주문은 회원 없이 존재할 수 없으니 전체 참여이고, 회원은 한 번도 주문하지 않을 수 있으니 부분 참여다. 최솟값과 최댓값을 한꺼번에 적는 <b>(min, max) 표기</b>도 쓴다. 회원 쪽은 (0, N)(주문을 0번부터 여러 번), 주문 쪽은 (1, 1)(회원 정확히 한 명)이다.</p>
+    <p>같은 내용을 그리는 표기법이 여럿이다. 첸 표기법은 관계를 마름모로 그리고, 선 옆에 1·N을 적고, 전체 참여를 이중선으로 그린다. 실무 도구에서 더 흔한 <span class="term">까마귀발 표기법</span><span class="en">(crow's foot notation)</span>은 마름모 없이 선 끝의 기호로 말한다. 선 끝 바로 앞 기호가 최댓값(막대 = 하나, 까마귀발 = 여럿), 그 바깥 기호가 최솟값(막대 = 하나 이상, 동그라미 = 없어도 됨)이다. 주의할 점은 읽는 방향이다. 주문 쪽 끝에 그린 기호는 <b>회원 한 명이 주문 몇 개와</b> 이어지는지를 말한다. 기호를 상대편 끝에서 읽기 때문에 ‘건너 읽기’라고 부르기도 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 250" style="min-width:560px" role="img" aria-label="회원과 주문의 1대N 관계를 첸 표기법과 까마귀발 표기법으로 그린 그림">
+        <text x="20" y="22" class="t-dim" style="font-size:13px;font-weight:700">첸 표기법</text>
+        <line x1="180" y1="70" x2="315" y2="70" class="s-line" stroke-width="1.6"/>
+        <line x1="445" y1="67" x2="580" y2="67" class="s-line" stroke-width="1.6"/><line x1="445" y1="73" x2="580" y2="73" class="s-line" stroke-width="1.6"/>
+        <rect x="60" y="48" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="120" y="75" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">회원</text>
+        <polygon points="315,70 380,40 445,70 380,100" class="f-surface s-line" stroke-width="1.6"/><text x="380" y="75" text-anchor="middle" class="t" style="font-size:14px">주문한다</text>
+        <rect x="580" y="48" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="640" y="75" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">주문</text>
+        <text x="200" y="60" class="t-acc t-mono" style="font-size:15px;font-weight:700">1</text>
+        <text x="556" y="58" class="t-acc t-mono" style="font-size:15px;font-weight:700">N</text>
+        <text x="200" y="92" class="t-dim t-mono" style="font-size:12px">(0, N)</text>
+        <text x="518" y="94" class="t-dim t-mono" style="font-size:12px">(1, 1)</text>
+        <text x="512" y="120" class="t-dim" style="font-size:12px">이중선 = 주문은 전체 참여</text>
+        <line x1="20" y1="138" x2="740" y2="138" class="s-axis" stroke-dasharray="4 4"/>
+        <text x="20" y="160" class="t-dim" style="font-size:13px;font-weight:700">까마귀발 표기법</text>
+        <line x1="180" y1="200" x2="580" y2="200" class="s-line" stroke-width="1.6"/>
+        <rect x="60" y="178" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="120" y="205" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">회원</text>
+        <rect x="580" y="178" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="640" y="205" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">주문</text>
+        <g class="s-acc" stroke-width="2"><line x1="190" y1="190" x2="190" y2="210"/><line x1="200" y1="190" x2="200" y2="210"/><line x1="562" y1="200" x2="580" y2="189"/><line x1="562" y1="200" x2="580" y2="200"/><line x1="562" y1="200" x2="580" y2="211"/></g>
+        <circle cx="550" cy="200" r="6" class="f-surface s-acc" stroke-width="2"/>
+        <text x="380" y="192" text-anchor="middle" class="t" style="font-size:13px">주문한다</text>
+        <text x="196" y="236" class="t-dim" style="font-size:12px">주문 하나의 회원: 정확히 하나</text>
+        <text x="600" y="243" text-anchor="end" class="t-dim" style="font-size:12px">회원 한 명의 주문: 0개 이상</text>
+      </svg></div>
+      <figcaption><b>그림 7-2.</b> 같은 관계의 두 표기. 첸 표기법은 선 옆의 1·N과 이중선(전체 참여)으로, 까마귀발 표기법은 선 끝 기호로 말한다. 까마귀발의 주문 쪽 끝(동그라미 + 까마귀발)은 회원 한 명이 주문 0개 이상과 이어진다는 뜻이다. (min, max)는 그 개체 하나가 관계에 몇 번 참여하는지를 그 개체 쪽에 적는다.</figcaption>
+    </figure>
+    <p>이제 이 제약을 테이블로 옮긴다. 1:N 관계는 N 쪽 테이블에 1 쪽을 가리키는 외래 키 열을 둔다. 주문 하나의 회원은 하나뿐이니 열 하나로 충분하다. 반대로 회원 테이블에 order_id 열을 두면 회원 한 명의 여러 주문을 담을 수 없다. 전체 참여는 그 외래 키에 NOT NULL을 붙여 지킨다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> orders (
+  order_id  <span class="k">INTEGER PRIMARY KEY</span>,
+  member_id <span class="k">INTEGER NOT NULL REFERENCES</span> member(member_id),  <span class="c">-- 1:N의 N 쪽에 외래 키, NOT NULL = 전체 참여</span>
+  ordered_at <span class="k">DATE NOT NULL</span>
+);</pre>
+    <p>1:1이면 외래 키 열에 UNIQUE를 더해 상대가 두 번 나오지 못하게 하고, M:N이면 외래 키 열 하나로는 여럿을 담을 수 없으니 두 키를 담는 <span class="term">연결 테이블</span><span class="en">(junction table)</span>을 따로 만든다. 그런데 모든 제약이 이렇게 선언 하나로 옮겨지지는 않는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">회원–주문(1:N)에서 회원 쪽도 전체 참여로 바꾼다. “모든 회원은 적어도 한 번 주문한 사람이어야 한다.” 위의 CREATE TABLE에 무엇을 더하면 DBMS가 이 규칙을 지켜 줄까?</p><p class="wi-hint">아래 시뮬레이터에서 회원 쪽 참여를 ‘전체’로 바꾸고 인스턴스 ‘a1이 b 둘과’를 눌러 보자.</p><div class="opts">
+      <button class="opt">member 테이블에 order_id INTEGER NOT NULL 열을 더한다</button><button class="opt">orders.member_id에 UNIQUE를 더한다</button><button class="opt" data-correct>CREATE TABLE의 열·표 제약만으로는 지킬 수 없다</button>
+    </div><div class="quiz-exp">“회원 행마다 그를 가리키는 주문 행이 있어야 한다”는 다른 테이블의 행이 <b>있어야 함</b>을 요구한다. 외래 키는 가리키는 행이 있는지만 검사하고, NOT NULL·UNIQUE·CHECK는 자기 행만 본다. member에 order_id 열을 두면 회원의 여러 주문 중 하나만 담을 수 있고, 회원과 첫 주문을 동시에 넣어야 하는 닭과 달걀 문제가 생긴다. UNIQUE를 더하면 회원이 주문을 한 번밖에 못 한다. 이런 규칙은 트리거, 지연 제약을 쓴 상호 참조, 애플리케이션 검사로 따로 지킨다.</div></div>
+
+    <div class="sim" id="sim-map">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>ER 다이어그램에서 CREATE TABLE로: 제약을 바꾸고 실제로 넣어 보기</h3></div>
+      <div class="sim-view"><canvas id="cv-map"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>관계</span><div class="seg" id="mp-pair"><button data-value="mo" class="on">회원–주문</button><button data-value="dm">부서–직원(관리)</button><button data-value="ba">도서–저자</button><button data-value="mc">회원–장바구니</button></div></div>
+        <div class="ctrl"><span>카디널리티 비율 (A : B)</span><div class="seg" id="mp-card"><button data-value="1:1">1 : 1</button><button data-value="1:N" class="on">1 : N</button><button data-value="N:1">N : 1</button><button data-value="M:N">M : N</button></div></div>
+        <div class="ctrl"><span>A 쪽 참여</span><div class="seg" id="mp-pa"><button data-value="partial" class="on">부분</button><button data-value="total">전체</button></div></div>
+        <div class="ctrl"><span>B 쪽 참여</span><div class="seg" id="mp-pb"><button data-value="partial">부분</button><button data-value="total" class="on">전체</button></div></div>
+        <div class="ctrl"><span>표기법</span><div class="seg" id="mp-not"><button data-value="chen" class="on">첸</button><button data-value="crow">까마귀발</button><button data-value="mm">(min, max)</button></div></div>
+      </div>
+      <div class="sim-panel er-two">
+        <div><h4>생성한 CREATE TABLE</h4><pre class="codebox er-ddl" id="mp-ddl"></pre></div>
+        <div><h4>인스턴스 여섯 개를 넣어 본 결과 <small>(행을 누르면 아래에 자세히)</small></h4><div class="table-wrap" style="margin:0"><table class="er-tab" id="mp-tab"></table></div></div>
+      </div>
+      <div class="er-tog" id="mp-tog"><span class="k">지금 인스턴스의 짝(누르면 켜고 끈다)</span></div>
+      <div class="sim-panel"><pre class="codebox er-ddl" id="mp-ins"></pre><div id="mp-msg"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">외래 키를 둔 곳</span><span class="v" id="mp-o1">—</span></div>
+        <div class="stat"><span class="k">규칙을 어긴 인스턴스 중 DB가 막은 것</span><span class="v" id="mp-o2">—</span></div>
+        <div class="stat"><span class="k">선언으로 못 지키는 규칙</span><span class="v" id="mp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 개체 A 둘(a1, a2)과 B 둘(b1, b2) 사이의 짝을 정한 인스턴스 여섯 개를 생성한 CREATE TABLE에 실제로 INSERT한다(이 책의 SQL 엔진 DB.sql이 실행한다). ① 기본값(회원 1 : N 주문, 주문 전체 참여)에서 규칙을 어긴 인스턴스는 모두 막힌다. ② 회원 쪽 참여를 ‘전체’로 바꾸면 짝 없는 회원만 있는 인스턴스 ‘a1이 b 둘과’가 ‘못 막음’이 된다. ③ M : N으로 바꾸면 외래 키가 연결 테이블로 옮겨 가고, 양쪽 전체 참여 모두 선언으로 지킬 수 없다. ④ 1 : 1에서 UNIQUE를 눈여겨보자. 규칙을 지킨 인스턴스를 DB가 거부하는 경우(‘잘못 막음’)는 어떤 조합에서도 나오지 않아야 한다.</div>
+    </div>
+    <p>시뮬레이터가 보여 주듯 테이블로 옮긴 설계는 ER 다이어그램의 제약 중 <b>최댓값은 모두</b>(외래 키 열이 하나뿐이라는 구조, UNIQUE, 연결 테이블의 기본 키로), <b>최솟값은 외래 키를 가진 쪽만</b>(NOT NULL로) 지킨다. 외래 키를 갖지 않은 쪽의 전체 참여는 테이블 정의 밖에서 지켜야 한다. 1:1 관계에서 외래 키를 전체 참여 쪽에 두는 이유도 여기에 있다. 그쪽에 두어야 NOT NULL로 최솟값까지 지킬 수 있다. 양쪽이 모두 전체 참여인 1:1이라면 두 개체 집합을 테이블 하나로 합치는 것도 방법이다.</p>
+  </section>
+
+  <section id="weak">
+    <h2>약한 개체, 관계의 속성, 3항 관계</h2>
+    <p>주문서의 한 줄(“도서 3번 1권”, “도서 7번 2권”)을 생각해 보자. 줄마다 줄 번호 1, 2, 3을 붙이면 줄 번호만으로는 줄을 구별할 수 없다. 주문 101의 1번 줄과 주문 102의 1번 줄이 다르기 때문이다. 이렇게 자기 속성만으로는 키를 만들 수 없고 다른 개체에 기대야 식별되는 개체를 <span class="term">약한 개체</span><span class="en">(weak entity)</span>라고 한다. 기대는 개체(주문)를 소유 개체, 둘을 잇는 관계를 <span class="term">식별 관계</span><span class="en">(identifying relationship)</span>라고 하고, 소유 개체 안에서만 구별해 주는 속성(줄 번호)을 <span class="term">부분 키</span><span class="en">(partial key)</span>라고 한다. 약한 개체는 소유 개체 없이 존재할 수 없으므로 식별 관계에 언제나 전체 참여한다. 첸 표기법은 약한 개체를 이중 사각형, 식별 관계를 이중 마름모로 그리고, 부분 키에 점선 밑줄을 긋는다.</p>
+    <p>테이블로 옮길 때 약한 개체의 기본 키는 <b>소유 개체의 키 + 부분 키</b>다. 소유 개체의 키는 외래 키이기도 하며, 소유 개체가 사라지면 약한 개체도 의미가 없으므로 보통 ON DELETE CASCADE를 붙인다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> order_line (
+  order_id <span class="k">INTEGER NOT NULL REFERENCES</span> orders(order_id) <span class="k">ON DELETE CASCADE</span>,
+  line_no  <span class="k">INTEGER NOT NULL</span>,              <span class="c">-- 부분 키</span>
+  book_id  <span class="k">INTEGER NOT NULL</span>,
+  qty      <span class="k">INTEGER NOT NULL CHECK</span> (qty &gt; <span class="n">0</span>),
+  <span class="k">PRIMARY KEY</span> (order_id, line_no)          <span class="c">-- 소유 개체의 키 + 부분 키</span>
+);</pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 260" style="min-width:560px" role="img" aria-label="약한 개체 주문 줄과 식별 관계, 그리고 택배사·창고·지역의 3항 관계 배송">
+        <g class="s-line" stroke-width="1.5">
+          <line x1="85" y1="65" x2="85" y2="108"/><line x1="140" y1="130" x2="195" y2="130"/>
+          <line x1="285" y1="127" x2="330" y2="127"/><line x1="285" y1="133" x2="330" y2="133"/>
+          <line x1="390" y1="65" x2="390" y2="108"/><line x1="390" y1="152" x2="390" y2="190"/>
+        </g>
+        <ellipse cx="85" cy="45" rx="54" ry="19" class="f-surface s-line"/><text x="85" y="50" text-anchor="middle" class="t" text-decoration="underline" style="font-size:13px">주문 번호</text>
+        <rect x="30" y="108" width="110" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="85" y="135" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">주문</text>
+        <polygon points="195,130 240,102 285,130 240,158" class="f-surface s-line" stroke-width="1.6"/><polygon points="205,130 240,108 275,130 240,152" class="s-line" style="fill:none"/>
+        <text x="240" y="135" text-anchor="middle" class="t" style="font-size:13px">포함</text>
+        <rect x="330" y="108" width="120" height="44" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><rect x="335" y="113" width="110" height="34" rx="1" class="s-acc" style="fill:none"/>
+        <text x="390" y="135" text-anchor="middle" class="t" style="font-size:15px;font-weight:700">주문 줄</text>
+        <ellipse cx="390" cy="45" rx="48" ry="19" class="f-surface s-line"/><text x="390" y="50" text-anchor="middle" class="t" style="font-size:13px">줄 번호</text><line x1="364" y1="54" x2="416" y2="54" class="s-line" stroke-dasharray="3 3"/>
+        <ellipse cx="390" cy="210" rx="40" ry="19" class="f-surface s-line"/><text x="390" y="215" text-anchor="middle" class="t" style="font-size:13px">수량</text>
+        <text x="152" y="122" class="t-acc t-mono" style="font-size:13px;font-weight:700">1</text><text x="306" y="120" class="t-acc t-mono" style="font-size:13px;font-weight:700">N</text>
+        <line x1="478" y1="20" x2="478" y2="240" class="s-axis" stroke-dasharray="4 4"/>
+        <g class="s-line" stroke-width="1.5"><line x1="620" y1="58" x2="620" y2="100"/><line x1="580" y1="140" x2="545" y2="196"/><line x1="660" y1="140" x2="695" y2="196"/></g>
+        <rect x="565" y="18" width="110" height="40" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="620" y="43" text-anchor="middle" class="t" style="font-size:14px;font-weight:700">택배사</text>
+        <polygon points="570,128 620,100 670,128 620,156" class="f-surface s-line" stroke-width="1.6"/><text x="620" y="133" text-anchor="middle" class="t" style="font-size:13px">배송</text>
+        <rect x="492" y="196" width="106" height="40" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="545" y="221" text-anchor="middle" class="t" style="font-size:14px;font-weight:700">창고</text>
+        <rect x="642" y="196" width="106" height="40" rx="2" class="f-acc-soft s-acc" stroke-width="2"/><text x="695" y="221" text-anchor="middle" class="t" style="font-size:14px;font-weight:700">지역</text>
+      </svg></div>
+      <figcaption><b>그림 7-3.</b> 왼쪽: 약한 개체 ‘주문 줄’(이중 사각형)은 식별 관계 ‘포함’(이중 마름모)으로 주문에 기대며, 줄 번호(점선 밑줄)는 주문 안에서만 줄을 구별하는 부분 키다. 오른쪽: 택배사·창고·지역 셋이 한꺼번에 참여하는 3항 관계 ‘배송’.</figcaption>
+    </figure>
+    <p>아래 시뮬레이터에서 약한 개체 테이블에 직접 SQL을 던져 보자. 같은 주문 안에서 줄 번호가 겹치면 기본 키가 막고, 다른 주문이면 같은 줄 번호가 허용되고, 주문을 지우면 그 줄들이 함께 사라진다.</p>
+    <div class="sim" id="sim-weak">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>약한 개체 테이블에 SQL 던지기: 부분 키와 연쇄 삭제</h3></div>
+      <div class="sim-panel">
+        <div class="btn-row" id="wk-pre" style="margin-bottom:8px">
+          <button class="btn" data-q="0">주문 줄 보기</button><button class="btn" data-q="1">주문 101에 줄 번호 2를 또</button><button class="btn" data-q="2">주문 102에 줄 번호 2</button><button class="btn" data-q="3">없는 주문 104의 줄</button><button class="btn" data-q="4">주문 103 지우기</button><button class="btn" data-q="5">주문별 줄 수</button>
+        </div>
+        <textarea class="sql-input" id="wk-sql" spellcheck="false" rows="3">SELECT * FROM order_line ORDER BY order_id, line_no</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="wk-run">실행</button><button class="btn" id="wk-reset">처음 상태로</button></div>
+        <div id="wk-res"></div>
+      </div>
+      <div class="sim-panel er-two">
+        <div><h4>orders</h4><div id="wk-t1"></div></div>
+        <div><h4>order_line</h4><div id="wk-t2"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">주문 수</span><span class="v" id="wk-o1">—</span></div>
+        <div class="stat"><span class="k">주문 줄 수</span><span class="v" id="wk-o2">—</span></div>
+        <div class="stat"><span class="k">실행한 문장 / 거부된 문장</span><span class="v" id="wk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 처음 상태는 주문 3건과 주문 줄 6행이다. ① ‘주문 101에 줄 번호 2를 또’는 기본 키 (order_id, line_no) 위반으로 거부된다. ② ‘주문 102에 줄 번호 2’는 들어간다. 부분 키는 소유 개체 안에서만 유일하면 된다. ③ ‘주문 103 지우기’를 누르면 주문 103의 줄 3행이 ON DELETE CASCADE로 함께 지워진다. 직접 SQL을 써도 된다(잘못 쓰면 오류 위치를 알려 준다). 처음 상태로 버튼은 테이블을 되돌린다.</div>
+    </div>
+    <h3>관계의 속성</h3>
+    <p>주문 상품의 ‘수량’은 주문의 속성일까 도서의 속성일까? 둘 다 아니다. 수량은 <b>어떤 주문</b>에서 <b>어떤 도서</b>를 샀느냐에 따라 정해지므로 관계 ‘담는다’(주문 M:N 도서)의 속성이다. M:N 관계의 속성은 연결 테이블의 열이 된다. 책다락 미니의 order_items(order_id, book_id, qty, unit_price)가 바로 그것이다. unit_price는 주문할 때의 가격으로, 도서의 정가(books.price)가 나중에 바뀌어도 과거 주문의 금액은 그대로여야 하므로 관계 쪽에 따로 둔다. 1:N 관계의 속성은 N 쪽 테이블(외래 키가 있는 곳)로 옮겨도 된다. 주문한 날짜는 ‘회원이 주문한다’의 속성이지만 orders.ordered_at에 둔다.</p>
+    <h3>3항 관계</h3>
+    <p>“A택배는 김포 창고의 물건을 부산으로 배송한다.” 택배사·창고·지역 셋이 한 사실에 함께 들어 있다. 이것을 그림 7-3 오른쪽처럼 셋이 한꺼번에 참여하는 3항 관계 하나로 둘 수도 있고, 택배사–창고, 창고–지역, 택배사–지역의 이항 관계 셋으로 쪼갤 수도 있다. 두 설계는 같은 정보를 담을까? 3항 관계를 테이블로 옮기면 세 키를 모두 담은 테이블 하나가 되고, 기본 키는 보통 세 열 전체다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> delivery (
+  courier   <span class="k">TEXT</span>,
+  warehouse <span class="k">TEXT</span>,
+  region    <span class="k">TEXT</span>,
+  <span class="k">PRIMARY KEY</span> (courier, warehouse, region)
+);
+<span class="c">-- 이항 관계 셋으로 쪼갠 설계: 각 쌍만 기억한다</span>
+<span class="k">CREATE TABLE</span> cw <span class="k">AS SELECT DISTINCT</span> courier, warehouse <span class="k">FROM</span> delivery;
+<span class="k">CREATE TABLE</span> wr <span class="k">AS SELECT DISTINCT</span> warehouse, region <span class="k">FROM</span> delivery;
+<span class="k">CREATE TABLE</span> cr <span class="k">AS SELECT DISTINCT</span> courier, region <span class="k">FROM</span> delivery;
+<span class="k">SELECT</span> * <span class="k">FROM</span> cw <span class="k">NATURAL JOIN</span> wr <span class="k">NATURAL JOIN</span> cr;   <span class="c">-- 원래 사실을 되살릴 수 있을까?</span></pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">배송 사실이 (A택배, 김포, 부산), (A택배, 이천, 서울), (B택배, 김포, 서울) 세 행이다. 세 쌍 테이블 cw, wr, cr을 자연 조인하면 몇 행이 나올까?</p><p class="wi-hint">아래 시뮬레이터의 처음 상태가 이 세 행이다.</p><div class="opts">
+      <button class="opt">3행. 세 쌍이 모두 맞는 조합은 원래 행뿐이다</button><button class="opt" data-correct>4행. 원래 없던 (A택배, 김포, 서울)이 생긴다</button><button class="opt">2행. 쪼개면서 정보가 줄어 행도 준다</button><button class="opt">8행. 가능한 조합이 모두 나온다</button>
+    </div><div class="quiz-exp">A택배–김포(첫 행), 김포–서울(셋째 행), A택배–서울(둘째 행) 쌍이 각각 다른 사실에서 왔지만 셋이 모두 있으므로 (A택배, 김포, 서울)이 조인 결과에 들어간다. 실제로 A택배는 김포에서 서울로 배송하지 않는다. 쌍만 기억하는 설계는 “셋이 한 사실에 함께 있었는가”를 잃는다. 조인 결과는 원래 행을 늘 포함하므로 행이 줄지는 않는다.</div></div>
+
+    <div class="sim" id="sim-tern">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>3항 관계를 이항 관계로 쪼개면 생기는 가짜 사실</h3></div>
+      <div class="er-tog" id="tn-tog"><span class="k">배송 사실(누르면 켜고 끈다)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>쪼개는 방법</span><div class="seg" id="tn-parts"><button data-value="3" class="on">세 쌍 cw · wr · cr</button><button data-value="2">두 쌍 cw · wr</button></div></div>
+        <div class="btn-row"><button class="btn" id="tn-reset">처음 세 행으로</button><button class="btn" id="tn-all">모두 켜기</button></div>
+      </div>
+      <div class="sim-panel er-two">
+        <div><h4>delivery(3항 관계)</h4><div id="tn-orig"></div></div>
+        <div><h4>쪼갠 테이블을 자연 조인한 결과 <small>(강조 = 가짜 행)</small></h4><div id="tn-join"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">원래 행</span><span class="v" id="tn-o1">—</span></div>
+        <div class="stat"><span class="k">조인 결과 행</span><span class="v" id="tn-o2">—</span></div>
+        <div class="stat"><span class="k">가짜 행</span><span class="v" id="tn-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 택배사 2곳 × 창고 2곳 × 지역 2곳의 조합 8개 중 사실인 것을 켠다. 시뮬레이터는 delivery를 만들고, CREATE TABLE … AS SELECT DISTINCT로 쌍 테이블을 만든 뒤 자연 조인을 실제로 실행한다. ① 사실을 하나씩 더하며 가짜 행이 생겼다 사라지는 것을 보자. 8개를 모두 켜면 가짜 행이 없다. ② ‘두 쌍’은 택배사–지역 쌍마저 잃어 가짜 행이 더 많아질 수 있다. 가짜 행이 0인 사실 집합도 있다. 그런 데이터에서는 쪼개도 정보가 보존되지만, 그것은 우연이 아니라 데이터가 따르는 규칙이 있을 때다(<a href="normal.html">8장</a>의 무손실 분해).</div>
+    </div>
+    <p>쪼갠 설계가 언제나 틀린 것은 아니다. “택배사가 어느 창고와 계약했는가”와 “창고가 어느 지역을 맡는가”가 서로 독립된 사실이고, 계약한 창고가 맡은 지역이면 어디든 배송한다는 업무 규칙이 있다면 쪼갠 설계가 오히려 맞다. 3항 관계로 둘지 쪼갤지는 요구 사항이 정한다. “세 가지가 동시에 맞아야 하는 사실인가”를 기획자에게 물어야 한다.</p>
+  </section>
+
+  <section id="gen">
+    <h2>일반화와 특수화: 상속을 테이블로</h2>
+    <p>책다락이 종이책 말고도 전자책과 오디오북을 팔기 시작했다. 셋 모두 제목과 가격이 있지만, 종이책에는 쪽수와 무게, 전자책에는 파일 크기와 DRM 여부, 오디오북에는 재생 시간과 낭독자가 따로 있다. 공통 속성을 상위 개체 집합 ‘상품’으로 모으는 것을 <span class="term">일반화</span><span class="en">(generalization)</span>, 거꾸로 상위 집합을 하위 집합으로 나누는 것을 <span class="term">특수화</span><span class="en">(specialization)</span>라고 한다. 하위 개체는 상위 개체의 속성과 관계를 물려받는다. 특수화에는 두 가지 제약이 붙는다. 상품 하나가 둘 이상의 하위 집합에 속할 수 있으면 겹침(overlapping), 하나에만 속하면 분리(disjoint)이고, 모든 상품이 어느 하위 집합에든 속해야 하면 전체, 아니어도 되면 부분 특수화다. 여기서는 분리·전체 특수화(상품은 셋 중 정확히 하나)를 다룬다.</p>
+    <p>관계형 테이블에는 상속이 없으므로 셋 중 하나로 흉내 낸다. 마틴 파울러의 『Patterns of Enterprise Application Architecture』(2002)가 붙인 이름이 널리 쓰이고, 자바의 JPA는 같은 세 가지를 SINGLE_TABLE, JOINED, TABLE_PER_CLASS로 부른다.</p>
+    <ul>
+      <li><span class="term">단일 테이블 상속</span><span class="en">(single table inheritance)</span> — 모든 상품을 테이블 하나에 넣고 종류 열(kind)로 가른다. 자기 종류가 아닌 열은 NULL이다.</li>
+      <li><span class="term">클래스 테이블 상속</span><span class="en">(class table inheritance)</span> — 상위 테이블(공통 열)과 하위 테이블(고유 열)을 따로 두고, 하위 테이블의 기본 키가 상위 테이블을 가리키는 외래 키다.</li>
+      <li><span class="term">구체 테이블 상속</span><span class="en">(concrete table inheritance)</span> — 하위 집합마다 공통 열까지 모두 담은 테이블을 따로 둔다. 상위 테이블이 없다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 300" style="min-width:600px" role="img" aria-label="상품과 종이책·전자책·오디오북을 단일 테이블, 클래스 테이블, 구체 테이블 상속으로 옮긴 세 가지 테이블 구성">
+        <text x="20" y="22" class="t" style="font-size:13px;font-weight:700">① 단일 테이블</text>
+        <rect x="20" y="34" width="200" height="24" class="f-acc s-acc"/><text x="30" y="51" style="font-size:13px;font-weight:700;fill:var(--on-accent)" class="t-mono">product</text>
+        <rect x="20" y="58" width="200" height="80" class="f-surface s-line"/>
+        <text x="30" y="76" class="t-mono" style="font-size:12px">id (PK) · kind</text><text x="30" y="96" class="t-mono" style="font-size:12px">title · price</text>
+        <rect x="20" y="138" width="200" height="120" class="f-warn-soft s-line"/>
+        <text x="30" y="158" class="t-mono" style="font-size:12px">pages · weight_g</text><text x="30" y="180" class="t-mono" style="font-size:12px">file_mb · drm</text><text x="30" y="202" class="t-mono" style="font-size:12px">minutes · narrator</text>
+        <text x="30" y="240" class="t-dim" style="font-size:11.5px">행마다 남의 열 4칸이 NULL</text>
+        <text x="270" y="22" class="t" style="font-size:13px;font-weight:700">② 클래스 테이블</text>
+        <rect x="270" y="34" width="200" height="24" class="f-acc s-acc"/><text x="280" y="51" style="font-size:13px;font-weight:700;fill:var(--on-accent)" class="t-mono">product</text>
+        <rect x="270" y="58" width="200" height="44" class="f-surface s-line"/><text x="280" y="76" class="t-mono" style="font-size:12px">id (PK) · kind</text><text x="280" y="94" class="t-mono" style="font-size:12px">title · price</text>
+        <g class="s-line" stroke-width="1.3"><line x1="300" y1="102" x2="300" y2="246"/><line x1="300" y1="138" x2="312" y2="138"/><line x1="300" y1="192" x2="312" y2="192"/><line x1="300" y1="246" x2="312" y2="246"/></g>
+        <rect x="312" y="126" width="158" height="44" class="f-surface s-line"/><text x="320" y="143" class="t-mono" style="font-size:11.5px;font-weight:700">paper_book</text><text x="320" y="161" class="t-mono" style="font-size:11.5px">id(FK) · pages · weight_g</text>
+        <rect x="312" y="180" width="158" height="44" class="f-surface s-line"/><text x="320" y="197" class="t-mono" style="font-size:11.5px;font-weight:700">ebook</text><text x="320" y="215" class="t-mono" style="font-size:11.5px">id(FK) · file_mb · drm</text>
+        <rect x="312" y="234" width="158" height="44" class="f-surface s-line"/><text x="320" y="251" class="t-mono" style="font-size:11.5px;font-weight:700">audiobook</text><text x="320" y="269" class="t-mono" style="font-size:11.5px">id(FK) · minutes · narr…</text>
+        <text x="520" y="22" class="t" style="font-size:13px;font-weight:700">③ 구체 테이블</text>
+        <rect x="520" y="34" width="220" height="64" class="f-surface s-line"/><text x="528" y="52" class="t-mono" style="font-size:11.5px;font-weight:700">paper_book</text><rect x="526" y="58" width="208" height="18" class="f-acc2-soft"/><text x="530" y="71" class="t-mono" style="font-size:11.5px">id · title · price</text><text x="530" y="91" class="t-mono" style="font-size:11.5px">pages · weight_g</text>
+        <rect x="520" y="110" width="220" height="64" class="f-surface s-line"/><text x="528" y="128" class="t-mono" style="font-size:11.5px;font-weight:700">ebook</text><rect x="526" y="134" width="208" height="18" class="f-acc2-soft"/><text x="530" y="147" class="t-mono" style="font-size:11.5px">id · title · price</text><text x="530" y="167" class="t-mono" style="font-size:11.5px">file_mb · drm</text>
+        <rect x="520" y="186" width="220" height="64" class="f-surface s-line"/><text x="528" y="204" class="t-mono" style="font-size:11.5px;font-weight:700">audiobook</text><rect x="526" y="210" width="208" height="18" class="f-acc2-soft"/><text x="530" y="223" class="t-mono" style="font-size:11.5px">id · title · price</text><text x="530" y="243" class="t-mono" style="font-size:11.5px">minutes · narrator</text>
+        <text x="520" y="278" class="t-dim" style="font-size:11.5px">공통 열이 세 번 반복, 상위 테이블 없음</text>
+      </svg></div>
+      <figcaption><b>그림 7-4.</b> 상속 매핑 세 가지. ① 테이블 하나에 모든 열(주황 부분은 종류에 따라 NULL), ② 공통 열은 상위 테이블에, 고유 열은 하위 테이블에(하위의 id가 상위를 가리키는 외래 키), ③ 종류마다 공통 열까지 담은 독립 테이블(보라 부분이 반복).</figcaption>
+    </figure>
+    <p>무엇이 더 나을까? 비용은 질문에 따라 다르다. “상품 전체 목록”은 단일 테이블과 클래스 테이블에서는 테이블 하나를 읽으면 되지만, 구체 테이블에서는 세 테이블을 UNION ALL로 합쳐야 한다. “전자책과 파일 크기”는 구체 테이블에서 가장 쉽고, 클래스 테이블에서는 조인이 필요하다. “상품 번호 하나의 모든 정보”처럼 종류를 모르고 묻는 질문은 클래스 테이블에서 하위 테이블 셋을 외부 조인해야 한다. 단일 테이블은 질의가 가장 단순하지만 NULL이 많고, 하위 종류의 열에 NOT NULL을 걸 수 없다(종이책 행의 file_mb는 NULL이어야 하므로). 하위 종류마다 다른 제약은 kind를 보는 CHECK로 써야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">상품 번호는 모든 상품에서 유일해야 한다. 이미 종이책 1번이 있는데 실수로 전자책 1번을 넣었다. 어느 설계에서 DBMS가 이 INSERT를 받아들일까?</p><p class="wi-hint">아래 시뮬레이터의 ‘같은 id 넣기’ 줄을 보자. 1번과 다른 종류로 1번을 또 넣어 본다.</p><div class="opts">
+      <button class="opt">단일 테이블</button><button class="opt">클래스 테이블</button><button class="opt" data-correct>구체 테이블</button><button class="opt">세 설계 모두 받아들인다</button>
+    </div><div class="quiz-exp">단일 테이블은 product의 기본 키가, 클래스 테이블은 상위 테이블 product의 기본 키가 중복을 막는다(전자책 1번을 넣으려면 product에 1번을 먼저 넣어야 한다). 구체 테이블에서는 paper_book과 ebook이 서로 다른 테이블이라 각 테이블의 기본 키는 자기 안의 중복만 본다. 그래서 전자책 1번이 그대로 들어간다. 이를 막으려면 공유 시퀀스로 번호를 나눠 주거나 별도 장치가 필요하다.</div></div>
+
+    <div class="sim" id="sim-inherit">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>상속 매핑 세 가지 비교: NULL, 테이블, 조인</h3></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>종이책 <output id="ih-p-out"></output></span><input type="range" id="ih-p" min="0" max="30" value="6"></label>
+        <label class="ctrl"><span>전자책 <output id="ih-e-out"></output></span><input type="range" id="ih-e" min="0" max="30" value="3"></label>
+        <label class="ctrl"><span>오디오북 <output id="ih-a-out"></output></span><input type="range" id="ih-a" min="0" max="30" value="1"></label>
+        <div class="ctrl"><span>SQL을 볼 설계</span><div class="seg" id="ih-show"><button data-value="single" class="on">단일 테이블</button><button data-value="joined">클래스 테이블</button><button data-value="concrete">구체 테이블</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap" style="margin:0"><table class="er-tab" id="ih-tab"></table></div></div>
+      <div class="sim-panel er-two">
+        <div><h4>CREATE TABLE</h4><pre class="codebox er-ddl" id="ih-ddl"></pre></div>
+        <div><h4>세 질문의 SQL</h4><pre class="codebox er-ddl" id="ih-q"></pre></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">상품 수</span><span class="v" id="ih-o1">—</span></div>
+        <div class="stat"><span class="k">단일 테이블의 NULL 칸</span><span class="v" id="ih-o2">—</span></div>
+        <div class="stat"><span class="k">세 설계의 질의 결과</span><span class="v" id="ih-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 종류마다 상품 수를 정하면 세 설계의 테이블을 실제로 만들고 행을 넣은 뒤 같은 질문 세 개를 실행한다. ‘읽은 행’은 이 책의 SQL 엔진이 기본 테이블에서 읽은 행 수다(이 엔진은 인덱스를 쓰지 않고 다 읽는다. 실제 DBMS라면 번호로 찾는 질문은 인덱스로 몇 페이지만 읽는다). ① 단일 테이블의 NULL 칸은 언제나 상품 수의 4배다. ② 클래스 테이블의 ‘상품 하나’ 질문에는 외부 조인이 셋 필요하다. ③ 세 설계의 질의 결과가 서로 같은지도 확인한다. 같은 정보를 담는 설계라는 뜻이다.</div>
+    </div>
+    <p>실무의 선택은 대개 이렇다. 하위 종류가 몇 개 안 되고 고유 열이 적으며 전체 목록을 자주 읽으면 단일 테이블이 편하다. 하위 종류의 고유 열이 많고 각자 제약이 중요하면 클래스 테이블이 깔끔하다. 종류끼리 함께 읽을 일이 거의 없으면 구체 테이블도 괜찮지만, 상위 개체를 가리키는 외래 키(예: 리뷰가 ‘상품’을 가리키기)를 걸 곳이 없다는 약점이 크다. 책다락이 상품 300,000종을 단일 테이블에 두면 NULL 칸은 1,200,000개다. NULL 칸 자체는 PostgreSQL에서 행 머리의 NULL 비트맵으로만 표시되어 공간을 거의 차지하지 않으므로(<a href="storage.html">9장</a>), 걱정할 것은 공간보다 제약을 쓰기 어렵다는 점이다.</p>
+  </section>
+
+  <section id="rules">
+    <h2>ER 다이어그램을 테이블로: 규칙과 연습</h2>
+    <p>지금까지의 규칙을 한 번에 모으면, ER 다이어그램을 테이블로 바꾸는 절차가 된다. 순서대로 적용하면 어떤 다이어그램이든 테이블 집합이 나온다.</p>
+    <ol class="steps-box">
+      <li><b>강한 개체 집합</b>마다 테이블을 만든다. 단순 속성은 열, 복합 속성은 하위 속성마다 열, 키는 기본 키다. 유도 속성은 저장하지 않는 것을 기본으로 한다.</li>
+      <li><b>약한 개체 집합</b>마다 테이블을 만들고, 소유 개체의 키를 외래 키로 더한다. 기본 키는 (소유 개체의 키, 부분 키)이고, 보통 ON DELETE CASCADE를 붙인다.</li>
+      <li><b>1:1 관계</b>는 한쪽 테이블에 상대의 키를 외래 키로 더하고 UNIQUE를 붙인다. 전체 참여 쪽에 두어 NOT NULL까지 붙이는 것이 좋다. 양쪽 모두 전체 참여면 두 테이블을 합치는 것도 고려한다.</li>
+      <li><b>1:N 관계</b>는 N 쪽 테이블에 1 쪽의 키를 외래 키로 더한다. N 쪽이 전체 참여면 NOT NULL. 관계의 속성도 N 쪽 테이블로 간다.</li>
+      <li><b>M:N 관계</b>는 연결 테이블을 만든다. 열은 양쪽 키(각각 외래 키)와 관계의 속성이고, 기본 키는 양쪽 키를 묶은 것이다.</li>
+      <li><b>다중 값 속성</b>은 (주인의 키, 값) 테이블로 뺀다. 기본 키는 둘을 묶은 것이다.</li>
+      <li><b>n항 관계</b>(n ≥ 3)는 참여하는 개체 집합의 키를 모두 담은 테이블로 만든다. 기본 키는 보통 키 전체이고, 어떤 참여자가 나머지로 정해지면 그 참여자를 뺀 조합이 된다.</li>
+      <li><b>일반화·특수화</b>는 단일 테이블·클래스 테이블·구체 테이블 중 질의 모양과 제약의 중요도에 따라 고른다.</li>
+      <li>마지막으로 <b>외래 키를 갖지 않은 쪽의 전체 참여</b>처럼 테이블 정의로 지키지 못한 규칙을 목록으로 적어 둔다. 트리거나 애플리케이션 검사로 지킬지, 지키지 않을지를 정한다.</li>
+    </ol>
+    <p>책다락 미니(이 책의 예제 데이터)는 이 규칙으로 만든 스키마다. 저자와 도서의 M:N은 연결 테이블 book_authors(book_id, author_id), 회원과 주문의 1:N은 orders.member_id NOT NULL, 주문과 도서의 M:N은 속성 qty·unit_price를 가진 연결 테이블 order_items, 도서와 창고의 재고는 속성 qty를 가진 연결 테이블 stock이다. 분류의 상위 분류(categories.parent_id)와 직원의 관리자(employees.manager_id)는 재귀 1:N 관계이고, 꼭대기 분류와 대표에게는 상위가 없으므로 NULL을 허용한다. 리뷰의 작성자 reviews.member_id는 NULL을 허용하고 ON DELETE SET NULL이 붙어 있다. 탈퇴한 회원의 리뷰를 작성자 없이 남긴다는 부분 참여의 결정이 그대로 드러난다.</p>
+    <p>규칙은 기계적이지만, 규칙에 넣을 카디널리티 비율과 참여를 요구 사항에서 읽어 내는 일은 그렇지 않다. 문장 하나에 두 방향의 정보가 섞여 있고, “여러”나 “반드시” 같은 낱말이 어느 쪽 개체에 걸리는지 따져야 한다. 아래에서 연습해 보자.</p>
+    <div class="sim" id="sim-req">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>요구 사항 문장에서 비율과 참여를 읽고 외래 키 자리 고르기</h3></div>
+      <div class="er-req" id="rq-text"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span id="rq-l1">카디널리티 비율 (A : B)</span><div class="seg" id="rq-card"><button data-value="1:1" class="on">1 : 1</button><button data-value="1:N">1 : N</button><button data-value="N:1">N : 1</button><button data-value="M:N">M : N</button></div></div>
+        <div class="ctrl"><span id="rq-l2">A 쪽 참여</span><div class="seg" id="rq-pa"><button data-value="partial" class="on">부분</button><button data-value="total">전체</button></div></div>
+        <div class="ctrl"><span id="rq-l3">B 쪽 참여</span><div class="seg" id="rq-pb"><button data-value="partial" class="on">부분</button><button data-value="total">전체</button></div></div>
+        <div class="ctrl"><span>외래 키를 둘 곳</span><div class="seg" id="rq-fk"><button data-value="A" class="on">A 테이블</button><button data-value="B">B 테이블</button><button data-value="R">연결 테이블</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="rq-check">확인</button><button class="btn" id="rq-hint">힌트</button><button class="btn" id="rq-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="rq-msg">문장을 읽고 네 가지를 고른 뒤 확인을 누른다.</div>
+      <div class="sim-panel"><pre class="codebox er-ddl" id="rq-ddl">-- 맞히면 이 관계를 옮긴 CREATE TABLE이 여기에 나온다</pre></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="rq-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="rq-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 문장의 첫 개체가 A, 둘째 개체가 B다. 비율은 “A 하나가 B 몇 개와, B 하나가 A 몇 개와 이어지는가”의 최댓값, 참여는 그 개체가 짝 없이 있어도 되는가다. 외래 키 자리는 위 판단 순서의 3~5번 규칙을 따른다(1:1이면 전체 참여 쪽, 양쪽이 같으면 B 쪽). 틀리면 어느 부분이 왜 틀렸는지 한 문장으로 알려 준다. 힌트는 정답을 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="mistakes">
+    <h2>표기법 정리와 설계의 흔한 실수</h2>
+    <p>표기법은 도구와 교재마다 다르다. 첸 표기법은 개념을 가르치기 좋고, 까마귀발 표기법은 테이블과 외래 키에 가까워 실무 도구(데이터베이스 모델링 도구, 다이어그램 도구)에서 흔하다. UML 클래스 다이어그램은 연관 끝에 0..1, 1..*처럼 다중성을 적는다. 이것은 (min, max)와 같은 정보지만 <b>상대편 끝에</b> 적으므로 까마귀발처럼 건너 읽는다. 어느 표기를 쓰든 담는 정보는 같다. 관계마다 최댓값 둘과 최솟값 둘, 모두 네 개다. 다이어그램을 읽을 때 이 넷을 말로 옮겨 보면 오해를 줄일 수 있다.</p>
+    <p>다음은 설계 검토에서 자주 보는 실수다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>실수</th><th>무엇이 문제인가</th><th>바로잡기</th></tr></thead>
+      <tbody>
+        <tr><td>M:N 관계를 쉼표 목록 열로(books.author_ids = '3,12')</td><td>외래 키를 걸 수 없고, 저자 3의 책을 찾는 LIKE '%3%'가 13, 23까지 잡는다. 조인·집계에 쓸 수 없다</td><td>연결 테이블 book_authors</td></tr>
+        <tr><td>다중 값 속성을 번호 붙은 열로(phone1~phone3)</td><td>넷째 값을 넣을 곳이 없고, 찾을 때 열마다 OR를 써야 하며, NULL이 많다</td><td>(주인 키, 값) 테이블</td></tr>
+        <tr><td>관계를 상대 개체의 속성으로(books.author_name)</td><td>저자 이름이 도서마다 반복되어 고칠 때 한 곳만 바뀌는 불일치가 생긴다(<a href="normal.html">8장</a>의 갱신 이상)</td><td>저자를 개체로 올리고 관계로 잇기</td></tr>
+        <tr><td>1:N의 외래 키를 1 쪽에(members.order_id)</td><td>회원 한 명의 여러 주문을 담을 수 없다</td><td>N 쪽(orders)에 member_id</td></tr>
+        <tr><td>3항 관계를 의미 확인 없이 이항 셋으로 쪼개기</td><td>다시 조인하면 없던 사실이 생긴다</td><td>“셋이 동시에 맞아야 하는 사실인가”를 확인</td></tr>
+        <tr><td>유도 속성을 아무 장치 없이 저장(age, order_total)</td><td>원본이 바뀌어도 그대로라 틀린 값이 남는다</td><td>계산해서 쓰거나, 저장한다면 갱신 책임을 정한다</td></tr>
+        <tr><td>모든 참여를 부분으로 두기(외래 키마다 NULL 허용)</td><td>주인 없는 주문 같은 데이터가 들어온다</td><td>요구 사항에서 “반드시”를 찾아 NOT NULL로</td></tr>
+      </tbody>
+    </table></div>
+    <p>첫 줄의 쉼표 목록은 다중 값 속성 시뮬레이터에서 본 문제가 관계에서 다시 나타난 것이다. 열 하나에 값 여러 개를 넣으면 <a href="normal.html">8장</a>에서 다룰 제1정규형(원자 값)도 깨진다.</p>
+    <div class="callout warn"><strong>ER 다이어그램이 다 말해 주지 않는 것</strong><p>ER 모델은 “무엇이 있고 어떻게 이어지는가”를 그리지만 속성 사이의 세밀한 규칙, 예를 들어 “우편번호가 같으면 시·구가 같다”는 그리지 못한다. 이런 규칙(함수 종속)으로 테이블을 다시 검사해 중복과 이상 현상을 찾는 일이 다음 장의 정규화다. 개념 설계로 큰 뼈대를 세우고, 정규화로 테이블 하나하나를 다듬는다고 생각하면 된다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>핵심 정리</h2>
+    <ol>
+      <li>ER 모델은 요구 사항을 개체·속성·관계로 적는다. 따로 식별해야 하고 자기 속성이 있으면 개체, 다른 것을 설명하기만 하면 속성이다.</li>
+      <li>복합 속성은 하위 속성마다 열로, 다중 값 속성은 (주인 키, 값) 테이블로 옮긴다. 유도 속성은 보통 저장하지 않는다. 쉼표 목록이나 번호 붙은 열은 찾기·세기·더하기를 모두 어렵게 만든다.</li>
+      <li>카디널리티 비율(1:1, 1:N, M:N)은 짝 수의 최댓값, 참여 제약(전체·부분)은 최솟값이다. 까마귀발 표기는 선 끝 기호를 상대편에서 건너 읽는다.</li>
+      <li>1:N은 N 쪽에 외래 키, 1:1은 외래 키 + UNIQUE(전체 참여 쪽에), M:N은 연결 테이블로 옮긴다. 외래 키 쪽의 전체 참여는 NOT NULL로 지킨다.</li>
+      <li>테이블 정의는 최댓값을 모두 지키지만, 외래 키를 갖지 않은 쪽의 전체 참여는 지키지 못한다. 이런 규칙은 따로 목록으로 적고 다른 방법으로 지킨다.</li>
+      <li>약한 개체의 기본 키는 소유 개체의 키 + 부분 키이고, 소유 개체를 지우면 함께 지운다. M:N 관계의 속성(수량, 주문 때 가격)은 연결 테이블의 열이 된다.</li>
+      <li>3항 관계를 이항 관계로 쪼개면 다시 조인할 때 없던 사실이 생길 수 있다. 세 가지가 동시에 맞아야 하는 사실인지 요구 사항으로 확인한다.</li>
+      <li>상속은 단일 테이블(NULL이 많고 제약이 어려움), 클래스 테이블(조인이 많음), 구체 테이블(전체 목록에 UNION, 상위 키의 유일성을 못 지킴) 중에서 질의 모양에 맞춰 고른다.</li>
+    </ol>
+  </section>
+
+  <section class="quiz-sec" id="quiz">
+    <h2>확인 퀴즈</h2>
+    <div class="quiz">
+      <div class="quiz-q"><p>1. “부서에는 여러 직원이 속하고, 직원은 반드시 한 부서에 속한다.” 이 관계를 테이블로 옮긴 것으로 가장 알맞은 것은?</p><div class="opts">
+        <button class="opt">dept에 employee_id INTEGER REFERENCES employee 열을 둔다</button>
+        <button class="opt" data-correct>employee에 dept_id INTEGER NOT NULL REFERENCES dept 열을 둔다</button>
+        <button class="opt">employee에 dept_id INTEGER UNIQUE REFERENCES dept 열을 둔다</button>
+        <button class="opt">dept_employee(dept_id, employee_id) 연결 테이블만 둔다</button>
+      </div><div class="quiz-exp">부서 1 : N 직원이므로 N 쪽인 employee에 외래 키를 두고, 직원이 전체 참여이므로 NOT NULL을 붙인다. dept에 열을 두면 부서 하나의 여러 직원을 담을 수 없다. UNIQUE를 붙이면 부서마다 직원이 한 명뿐이 된다. 연결 테이블만 두면 직원이 여러 부서에 속하는 것도, 부서가 없는 것도 막지 못한다.</div></div>
+      <div class="quiz-q"><p>2. 까마귀발 표기로 ‘회원 ┼┼────○< 주문’이라고 그렸다. 주문 쪽 끝의 동그라미가 뜻하는 것은?</p><div class="opts">
+        <button class="opt">주문은 회원 없이 존재할 수 있다</button>
+        <button class="opt">주문 하나에 회원이 여럿일 수 있다</button>
+        <button class="opt" data-correct>회원 한 명이 주문을 하나도 하지 않을 수 있다</button>
+        <button class="opt">주문이 회원보다 적다</button>
+      </div><div class="quiz-exp">까마귀발 기호는 건너 읽는다. 주문 쪽 끝의 기호는 회원 한 명이 주문 몇 개와 이어지는지를 말하고, 동그라미는 최솟값 0, 까마귀발은 최댓값 여럿이다. 주문 하나의 회원 수는 회원 쪽 끝의 두 막대(정확히 하나)가 말한다. 그래서 주문은 회원 없이 존재할 수 없다.</div></div>
+      <div class="quiz-q"><p>3. 회원의 ‘관심 분야’는 회원마다 0개부터 여러 개다. 어떻게 저장하는 것이 좋은가?</p><div class="opts">
+        <button class="opt" data-correct>member_interest(member_id, interest) 테이블, 기본 키 (member_id, interest)</button>
+        <button class="opt">member.interests 열에 '소설,역사'처럼 쉼표로 이어 넣는다</button>
+        <button class="opt">member에 interest1~interest5 열을 둔다</button>
+        <button class="opt">interest 테이블에 member_id를 UNIQUE로 둔다</button>
+      </div><div class="quiz-exp">다중 값 속성은 (주인의 키, 값) 테이블로 뺀다. 둘을 묶은 기본 키가 같은 관심 분야의 중복을 막는다. 쉼표 목록은 찾을 때 부분 문자열이 섞이고 세기·조인이 어렵다. 번호 붙은 열은 여섯째 관심 분야를 담지 못하고 NULL이 많다. member_id를 UNIQUE로 두면 회원마다 하나만 담긴다.</div></div>
+      <div class="quiz-q"><p>4. 약한 개체 ‘주문 줄’(부분 키 line_no)의 테이블 기본 키로 알맞은 것은?</p><div class="opts">
+        <button class="opt">line_no</button>
+        <button class="opt">(line_no, book_id)</button>
+        <button class="opt">새 대리 키 line_id만 두고 다른 제약은 두지 않는다</button>
+        <button class="opt" data-correct>(order_id, line_no)</button>
+      </div><div class="quiz-exp">약한 개체의 키는 소유 개체의 키와 부분 키를 묶은 것이다. line_no만으로는 주문마다 1, 2, 3이 반복되어 구별되지 않는다. (line_no, book_id)는 주문이 달라도 같은 값이 나올 수 있다. 대리 키를 쓰는 것 자체는 흔하지만, 그래도 (order_id, line_no)에 UNIQUE를 걸어야 같은 주문에서 줄 번호가 겹치지 않는다.</div></div>
+      <div class="quiz-q"><p>5. 종이책·전자책·오디오북(각자 고유 열 2개)을 단일 테이블 상속으로 product 테이블 하나에 담았다. 상품이 1,000개면 고유 열 때문에 생기는 NULL 칸은 몇 개인가?</p><div class="opts">
+        <button class="opt">2,000</button>
+        <button class="opt" data-correct>4,000</button>
+        <button class="opt">6,000</button>
+        <button class="opt">0. NULL은 비트맵이라 칸으로 세지 않는다</button>
+      </div><div class="quiz-exp">고유 열은 모두 6개이고, 행마다 자기 종류의 2개를 뺀 4개가 NULL이다. 1,000 × 4 = 4,000칸이다. 6,000은 고유 열 전부, 2,000은 자기 열의 수다. PostgreSQL이 NULL을 비트맵으로 표시해 공간이 거의 들지 않는 것은 맞지만, 논리적으로 NULL 칸이 4,000개인 것은 변하지 않는다.</div></div>
+      <div class="quiz-q"><p>6. books.author_ids에 '1,12', '3', '21,4'처럼 저자 번호를 쉼표로 이어 넣었다. 저자 1의 책을 WHERE author_ids LIKE '%1%'로 찾으면 몇 행이 나오는가?</p><div class="opts">
+        <button class="opt">1행</button>
+        <button class="opt">0행</button>
+        <button class="opt">3행</button>
+        <button class="opt" data-correct>2행</button>
+      </div><div class="quiz-exp">'1,12'와 '21,4'에 글자 1이 들어 있으므로 2행이 나온다. 둘째 행은 저자 21의 책인데 잘못 잡혔다. 쉼표 목록은 부분 문자열 검색이 엉뚱한 값을 잡는다. 연결 테이블 book_authors(book_id, author_id)에서 author_id = 1로 찾으면 정확히 1행이다.</div></div>
+      <div class="quiz-q"><p>7. 회원–주문(1:N)에서 “모든 회원은 적어도 한 번 주문해야 한다”는 규칙을 더했다. 테이블 정의만으로는 지켜지지 않는 이유로 가장 알맞은 것은?</p><div class="opts">
+        <button class="opt" data-correct>제약이 자기 행이나 가리키는 행만 보고, ‘나를 가리키는 행이 있어야 함’은 검사하지 않기 때문이다</button>
+        <button class="opt">외래 키에 NOT NULL을 붙일 수 없기 때문이다</button>
+        <button class="opt">1:N 관계에는 참여 제약이 없기 때문이다</button>
+        <button class="opt">회원 테이블에 기본 키가 있기 때문이다</button>
+      </div><div class="quiz-exp">NOT NULL·UNIQUE·CHECK는 자기 행만, 외래 키는 가리키는 행이 있는지만 본다. 회원 쪽 전체 참여는 다른 테이블에 자기를 가리키는 행이 있어야 한다는 규칙이라 선언으로 표현할 수 없다. 외래 키에는 NOT NULL을 얼마든지 붙일 수 있고(주문 쪽의 전체 참여), 1:N 관계도 양쪽에 참여 제약이 있다.</div></div>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const setMsg = (id, t, cls) => { const el = $(id); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+  const PEOPLE = [[1, "김하늘", ["010-1111-2222"]], [2, "이도윤", ["010-3333-4444", "02-555-6666"]], [3, "박서연", []], [4, "최민준", ["010-7777-8888", "010-9999-0000", "031-222-3333", "010-1212-3434"]], [5, "정유나", ["010-5656-7878", "0502-555-6666"]]];
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 전화번호(다중 값 속성)를 세 방법으로 담는 SQL과 세 질문
+  function phoneDesign(mode, people) {
+    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'", stmts = [], lost = [];
+    if (mode === "csv") {
+      stmts.push("CREATE TABLE member (member_id INTEGER PRIMARY KEY, name TEXT NOT NULL, phones TEXT)");
+      people.forEach(([id, nm, ph]) => stmts.push(`INSERT INTO member VALUES (${id}, ${q(nm)}, ${ph.length ? q(ph.join(",")) : "NULL"})`));
+    } else if (mode === "cols") {
+      stmts.push("CREATE TABLE member (member_id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone1 TEXT, phone2 TEXT, phone3 TEXT)");
+      people.forEach(([id, nm, ph]) => { ph.slice(3).forEach((p) => lost.push([nm, p])); stmts.push(`INSERT INTO member VALUES (${id}, ${q(nm)}, ${[0, 1, 2].map((i) => (ph[i] ? q(ph[i]) : "NULL")).join(", ")})`); });
+    } else {
+      stmts.push("CREATE TABLE member (member_id INTEGER PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE member_phone (member_id INTEGER NOT NULL REFERENCES member(member_id), phone TEXT NOT NULL, PRIMARY KEY (member_id, phone))");
+      people.forEach(([id, nm]) => stmts.push(`INSERT INTO member VALUES (${id}, ${q(nm)})`));
+      people.forEach(([id, , ph]) => ph.forEach((p) => stmts.push(`INSERT INTO member_phone VALUES (${id}, ${q(p)})`)));
+    }
+    const T = {
+      csv: {
+        find: "SELECT name FROM member\nWHERE phones LIKE '%02-555-6666%'\nORDER BY member_id",
+        count: "SELECT name,\n  CASE WHEN phones IS NULL THEN 0\n       ELSE LENGTH(phones) - LENGTH(REPLACE(phones, ',', '')) + 1 END AS n\nFROM member ORDER BY member_id",
+        add: "UPDATE member SET phones = phones || ',010-0000-1111'\nWHERE member_id = 4;\nSELECT phones FROM member WHERE member_id = 4",
+      },
+      cols: {
+        find: "SELECT name FROM member\nWHERE phone1 = '02-555-6666' OR phone2 = '02-555-6666'\n   OR phone3 = '02-555-6666'\nORDER BY member_id",
+        count: "SELECT name,\n  (CASE WHEN phone1 IS NULL THEN 0 ELSE 1 END)\n+ (CASE WHEN phone2 IS NULL THEN 0 ELSE 1 END)\n+ (CASE WHEN phone3 IS NULL THEN 0 ELSE 1 END) AS n\nFROM member ORDER BY member_id",
+        add: "UPDATE member SET phone3 = '010-0000-1111'\nWHERE member_id = 4 AND phone3 IS NULL;\nSELECT phone1, phone2, phone3 FROM member WHERE member_id = 4",
+      },
+      table: {
+        find: "SELECT m.name FROM member m\nJOIN member_phone p ON p.member_id = m.member_id\nWHERE p.phone = '02-555-6666'\nORDER BY m.member_id",
+        count: "SELECT m.name, COUNT(p.phone) AS n\nFROM member m LEFT JOIN member_phone p ON p.member_id = m.member_id\nGROUP BY m.member_id, m.name ORDER BY m.member_id",
+        add: "INSERT INTO member_phone VALUES (4, '010-0000-1111');\nSELECT phone FROM member_phone WHERE member_id = 4 ORDER BY phone",
+      },
+    };
+    return { stmts, lost, tasks: T[mode] };
+  }
+  // 질문의 정답(회원 데이터에서 직접 계산): find → 이름들, count → 수들, add → 그 회원의 번호 수
+  function phoneTruth(task, people) {
+    if (task === "find") return people.filter(([, , ph]) => ph.includes("02-555-6666")).map(([, nm]) => nm);
+    if (task === "count") return people.map(([, , ph]) => ph.length);
+    return people.find(([id]) => id === 4)[2].length + 1;
+  }
+  // 한 방법으로 테이블을 만들고 질문을 실행한 결과
+  function phoneRun(mode, task, people) {
+    const d = phoneDesign(mode, people), db = DB.createDB(), r0 = DB.sql(d.stmts.join(";\n"), db);
+    let nulls = 0;
+    Object.values(db.tables).forEach((t) => t.rows.forEach((row) => row.forEach((v) => { if (v === null) nulls++; })));
+    const sql = d.tasks[task], r = DB.sql(sql, db), want = phoneTruth(task, people);
+    let got = null;
+    if (r.ok) {
+      if (task === "find") got = r.rows.map((x) => x[0]);
+      else if (task === "count") got = r.rows.map((x) => x[1]);
+      else got = mode === "csv" ? (r.rows[0][0] == null ? 0 : String(r.rows[0][0]).split(",").length) : mode === "cols" ? r.rows[0].filter((v) => v != null).length : r.rowCount;
+    }
+    const right = r.ok && JSON.stringify(got) === JSON.stringify(want);
+    return { setupOk: r0.ok, tables: Object.keys(db.tables).length, nulls, lost: d.lost, sql, result: r, got, want, right, design: d };
+  }
+  // 1:1·1:N·N:1·M:N과 참여로 외래 키 자리 정하기: "A" | "B" | "R"(연결 테이블)
+  function fkSide(card, pa, pb) {
+    if (card === "M:N") return "R";
+    if (card === "1:N") return "B";
+    if (card === "N:1") return "A";
+    return pa === "total" && pb !== "total" ? "A" : "B";
+  }
+  // ER 관계 → CREATE TABLE 문들과 선언으로 못 지키는 규칙
+  function erTables(card, pa, pb, N) {
+    const fk = fkSide(card, pa, pb), uniq = card === "1:1" ? " UNIQUE" : "";
+    const ent = (T, k, extra) => `CREATE TABLE ${T} (\n  ${k} INTEGER PRIMARY KEY,\n  name TEXT NOT NULL${extra ? ",\n  " + extra : ""}\n)`;
+    const stmts = [], unenforced = [];
+    if (fk === "R") {
+      stmts.push(ent(N.A, N.aKey), ent(N.B, N.bKey), `CREATE TABLE ${N.R} (\n  ${N.aKey} INTEGER NOT NULL REFERENCES ${N.A}(${N.aKey}),\n  ${N.bKey} INTEGER NOT NULL REFERENCES ${N.B}(${N.bKey}),\n  PRIMARY KEY (${N.aKey}, ${N.bKey})\n)`);
+      if (pa === "total") unenforced.push("totA");
+      if (pb === "total") unenforced.push("totB");
+    } else if (fk === "B") {
+      stmts.push(ent(N.A, N.aKey), ent(N.B, N.bKey, `${N.aKey} INTEGER${pb === "total" ? " NOT NULL" : ""}${uniq} REFERENCES ${N.A}(${N.aKey})`));
+      if (pa === "total") unenforced.push("totA");
+    } else {
+      stmts.push(ent(N.B, N.bKey), ent(N.A, N.aKey, `${N.bKey} INTEGER${pa === "total" ? " NOT NULL" : ""}${uniq} REFERENCES ${N.B}(${N.bKey})`));
+      if (pb === "total") unenforced.push("totB");
+    }
+    return { stmts, fk, unenforced };
+  }
+  // 인스턴스(짝 목록)가 ER 규칙을 지키는가: 어긴 규칙 목록
+  function erLegal(pairs, card, pa, pb, nA, nB) {
+    const out = [], maxB = card.split(":")[1] === "1" ? 1 : Infinity, maxA = card.split(":")[0] === "1" ? 1 : Infinity;
+    for (let a = 1; a <= nA; a++) {
+      const k = pairs.filter((p) => p[0] === a).length;
+      if (k > maxB) out.push({ rule: "maxB", who: "a" + a, n: k });
+      if (k === 0 && pa === "total") out.push({ rule: "totA", who: "a" + a, n: 0 });
+    }
+    for (let b = 1; b <= nB; b++) {
+      const k = pairs.filter((p) => p[1] === b).length;
+      if (k > maxA) out.push({ rule: "maxA", who: "b" + b, n: k });
+      if (k === 0 && pb === "total") out.push({ rule: "totB", who: "b" + b, n: 0 });
+    }
+    return out;
+  }
+  // 인스턴스를 INSERT 문으로. 외래 키 열 하나에 담을 수 없으면 sql = null
+  function erInsert(fk, pairs, N, nA, nB) {
+    const rowsA = [], rowsB = [], rowsR = [];
+    for (let a = 1; a <= nA; a++) {
+      const part = pairs.filter((p) => p[0] === a).map((p) => p[1]);
+      if (fk === "A" && part.length > 1) return { sql: null, why: `${N.Ak} a${a}의 짝이 ${N.Bk} ${part.length}개인데 ${N.A} 행에는 ${N.bKey} 칸이 하나뿐이다` };
+      rowsA.push(`INSERT INTO ${N.A} VALUES (${a}, '${N.Ak} a${a}'${fk === "A" ? ", " + (part.length ? part[0] : "NULL") : ""})`);
+    }
+    for (let b = 1; b <= nB; b++) {
+      const part = pairs.filter((p) => p[1] === b).map((p) => p[0]);
+      if (fk === "B" && part.length > 1) return { sql: null, why: `${N.Bk} b${b}의 짝이 ${N.Ak} ${part.length}개인데 ${N.B} 행에는 ${N.aKey} 칸이 하나뿐이다` };
+      rowsB.push(`INSERT INTO ${N.B} VALUES (${b}, '${N.Bk} b${b}'${fk === "B" ? ", " + (part.length ? part[0] : "NULL") : ""})`);
+    }
+    if (fk === "R") pairs.forEach(([a, b]) => rowsR.push(`INSERT INTO ${N.R} VALUES (${a}, ${b})`));
+    const order = fk === "A" ? rowsB.concat(rowsA) : rowsA.concat(rowsB, rowsR);
+    return { sql: order.join(";\n"), why: "" };
+  }
+  // 한 인스턴스를 실제로 넣어 본 판정: pass(지킴·받음) block(어김·막음) miss(어김·받음) wrong(지킴·거부)
+  function erVerdict(card, pa, pb, pairs, N) {
+    const d = erTables(card, pa, pb, N), v = erLegal(pairs, card, pa, pb, 2, 2), ins = erInsert(d.fk, pairs, N, 2, 2);
+    let accepted = false, error = ins.why;
+    if (ins.sql != null) { const r = DB.sql(d.stmts.join(";\n") + ";\n" + ins.sql, DB.createDB()); accepted = r.ok; error = r.ok ? "" : r.error; }
+    const legal = v.length === 0, cls = legal ? (accepted ? "pass" : "wrong") : accepted ? "miss" : "block";
+    return { legal, violations: v, accepted, structural: ins.sql == null, error, sql: ins.sql, cls, design: d };
+  }
+  // 3항 관계와 쪼갠 쌍 테이블의 자연 조인
+  function ternSQL(triples, parts) {
+    const s = ["CREATE TABLE delivery (courier TEXT, warehouse TEXT, region TEXT, PRIMARY KEY (courier, warehouse, region))"];
+    if (triples.length) s.push("INSERT INTO delivery VALUES " + triples.map(([c, w, r]) => `('${c}', '${w}', '${r}')`).join(", "));
+    s.push("CREATE TABLE cw AS SELECT DISTINCT courier, warehouse FROM delivery", "CREATE TABLE wr AS SELECT DISTINCT warehouse, region FROM delivery");
+    if (parts === 3) s.push("CREATE TABLE cr AS SELECT DISTINCT courier, region FROM delivery");
+    const join = "SELECT courier, warehouse, region FROM cw NATURAL JOIN wr" + (parts === 3 ? " NATURAL JOIN cr" : "") + " ORDER BY courier, warehouse, region";
+    return { setup: s, join };
+  }
+  function ternRun(triples, parts) {
+    const q = ternSQL(triples, parts), db = DB.createDB(), r0 = DB.sql(q.setup.join(";\n"), db);
+    const orig = DB.sql("SELECT courier, warehouse, region FROM delivery ORDER BY courier, warehouse, region", db), j = DB.sql(q.join, db);
+    const have = new Set(triples.map((t) => t.join("|"))), fake = [];
+    if (j.ok) j.rows.forEach((row, i) => { if (!have.has(row.join("|"))) fake.push(i); });
+    return { ok: r0.ok && j.ok, orig, join: j, fake, sql: q };
+  }
+  // 상속 매핑: 상품 행을 만들고 세 설계의 테이블·질문
+  function inheritRows(counts) {
+    const rows = [];
+    let id = 0;
+    for (let i = 1; i <= counts[0]; i++) { id++; rows.push({ id, kind: "paper", title: "종이책 " + i, price: 12000 + 1000 * (id % 5), x: [200 + 20 * i, 300 + 10 * i] }); }
+    for (let i = 1; i <= counts[1]; i++) { id++; rows.push({ id, kind: "ebook", title: "전자책 " + i, price: 9000 + 1000 * (id % 4), x: [2 + (i % 7), i % 2 === 0] }); }
+    for (let i = 1; i <= counts[2]; i++) { id++; rows.push({ id, kind: "audio", title: "오디오북 " + i, price: 15000 + 1000 * (id % 3), x: [300 + 15 * i, "낭독자 " + ((i % 3) + 1)] }); }
+    return rows;
+  }
+  function inheritSQL(strategy, counts) {
+    const rows = inheritRows(counts), lit = (v) => (v === null ? "NULL" : typeof v === "string" ? `'${v}'` : String(v));
+    const SUB = { paper: ["paper_book", "pages INTEGER, weight_g INTEGER", ["pages", "weight_g"]], ebook: ["ebook", "file_mb INTEGER, drm BOOLEAN", ["file_mb", "drm"]], audio: ["audiobook", "minutes INTEGER, narrator TEXT", ["minutes", "narrator"]] };
+    const KINDS = ["paper", "ebook", "audio"], stmts = [], ins = [];
+    const oneId = rows.length ? 1 : 0, dk = rows.length && rows[0].kind === "ebook" ? "paper" : "ebook";
+    let q;
+    if (strategy === "single") {
+      stmts.push("CREATE TABLE product (\n  id INTEGER PRIMARY KEY,\n  kind TEXT NOT NULL CHECK (kind IN ('paper', 'ebook', 'audio')),\n  title TEXT NOT NULL, price INTEGER NOT NULL,\n  pages INTEGER, weight_g INTEGER,\n  file_mb INTEGER, drm BOOLEAN,\n  minutes INTEGER, narrator TEXT\n)");
+      rows.forEach((r) => { const v = KINDS.flatMap((k) => (k === r.kind ? r.x : [null, null])); ins.push(`INSERT INTO product VALUES (${[r.id, r.kind, r.title, r.price].concat(v).map(lit).join(", ")})`); });
+      q = {
+        all: "SELECT id, title, price FROM product ORDER BY id",
+        ebook: "SELECT id, title, file_mb FROM product WHERE kind = 'ebook' ORDER BY id",
+        one: `SELECT id, kind, title, price, pages, weight_g, file_mb, drm, minutes, narrator FROM product WHERE id = ${oneId}`,
+      };
+      return { stmts, ins, q, dup: dk === "ebook" ? "INSERT INTO product VALUES (1, 'ebook', '중복', 1000, NULL, NULL, 1, false, NULL, NULL)" : "INSERT INTO product VALUES (1, 'paper', '중복', 1000, 100, 200, NULL, NULL, NULL, NULL)" };
+    }
+    if (strategy === "joined") {
+      stmts.push("CREATE TABLE product (\n  id INTEGER PRIMARY KEY,\n  kind TEXT NOT NULL CHECK (kind IN ('paper', 'ebook', 'audio')),\n  title TEXT NOT NULL, price INTEGER NOT NULL\n)");
+      KINDS.forEach((k) => stmts.push(`CREATE TABLE ${SUB[k][0]} (\n  id INTEGER PRIMARY KEY REFERENCES product(id),\n  ${SUB[k][1]}\n)`));
+      rows.forEach((r) => { ins.push(`INSERT INTO product VALUES (${[r.id, r.kind, r.title, r.price].map(lit).join(", ")})`); ins.push(`INSERT INTO ${SUB[r.kind][0]} VALUES (${[r.id].concat(r.x).map(lit).join(", ")})`); });
+      q = {
+        all: "SELECT id, title, price FROM product ORDER BY id",
+        ebook: "SELECT p.id, p.title, e.file_mb FROM product p JOIN ebook e ON e.id = p.id ORDER BY p.id",
+        one: `SELECT p.id, p.kind, p.title, p.price, b.pages, b.weight_g, e.file_mb, e.drm, a.minutes, a.narrator\nFROM product p\nLEFT JOIN paper_book b ON b.id = p.id\nLEFT JOIN ebook e ON e.id = p.id\nLEFT JOIN audiobook a ON a.id = p.id\nWHERE p.id = ${oneId}`,
+      };
+      return { stmts, ins, q, dup: `INSERT INTO product VALUES (1, '${dk}', '중복', 1000);\nINSERT INTO ${SUB[dk][0]} VALUES (1, ${dk === "ebook" ? "1, false" : "100, 200"})` };
+    }
+    KINDS.forEach((k) => stmts.push(`CREATE TABLE ${SUB[k][0]} (\n  id INTEGER PRIMARY KEY,\n  title TEXT NOT NULL, price INTEGER NOT NULL,\n  ${SUB[k][1]}\n)`));
+    rows.forEach((r) => ins.push(`INSERT INTO ${SUB[r.kind][0]} VALUES (${[r.id, r.title, r.price].concat(r.x).map(lit).join(", ")})`));
+    const br = (k, cols) => `SELECT ${cols} FROM ${SUB[k][0]}`;
+    const fill = (k) => KINDS.flatMap((j) => (j === k ? SUB[j][2] : SUB[j][2].map((c) => `CAST(NULL AS ${c === "narrator" ? "TEXT" : c === "drm" ? "BOOLEAN" : "INTEGER"}) AS ${c}`))).join(", ");
+    q = {
+      all: KINDS.map((k) => br(k, "id, title, price")).join("\nUNION ALL ") + "\nORDER BY id",
+      ebook: "SELECT id, title, file_mb FROM ebook ORDER BY id",
+      one: KINDS.map((k) => `SELECT id, '${k}' AS kind, title, price, ${fill(k)}\nFROM ${SUB[k][0]} WHERE id = ${oneId}`).join("\nUNION ALL "),
+    };
+    return { stmts, ins, q, dup: `INSERT INTO ${SUB[dk][0]} VALUES (1, '중복', 1000, ${dk === "ebook" ? "1, false" : "100, 200"})` };
+  }
+  function inheritRun(strategy, counts) {
+    const s = inheritSQL(strategy, counts), db = DB.createDB(), r0 = DB.sql(s.stmts.concat(s.ins).join(";\n"), db);
+    let nulls = 0, cells = 0;
+    Object.values(db.tables).forEach((t) => t.rows.forEach((row) => row.forEach((v) => { cells++; if (v === null) nulls++; })));
+    const qs = {};
+    Object.keys(s.q).forEach((k) => {
+      const r = DB.sql(s.q[k], db), sql = s.q[k];
+      qs[k] = { sql, ok: r.ok, rows: r.ok ? r.rows : [], rowCount: r.ok ? r.rowCount : 0, scanned: r.ok ? r.stats.rowsScanned : 0, joins: (sql.match(/\bJOIN\b/g) || []).length, unions: (sql.match(/\bUNION ALL\b/g) || []).length, error: r.ok ? "" : r.error };
+    });
+    const dup = DB.sql(s.dup, DB.cloneDB(db));
+    return { ok: r0.ok, error: r0.ok ? "" : r0.error, tables: Object.keys(db.tables).length, nulls, cells, q: qs, dupAccepted: dup.ok, dupError: dup.ok ? "" : dup.error, sql: s };
+  }
+  // 직접 해보기: 요구 사항 문장 문제와 판정
+  const REQ = [
+    { A: "회원", B: "주문", ta: "member", ka: "member_id", tb: "orders", kb: "order_id", tr: "member_order", text: "<b>회원</b>은 주문을 여러 번 할 수 있고, 아직 한 번도 주문하지 않은 회원도 있다. <b>주문</b>은 반드시 회원 한 명이 한다.", card: "1:N", pa: "partial", pb: "total" },
+    { A: "도서", B: "저자", ta: "book", ka: "book_id", tb: "author", kb: "author_id", tr: "book_author", text: "<b>도서</b> 한 권은 저자가 한 명 이상이고 공저도 있다. <b>저자</b>는 여러 권을 쓸 수 있으며, 책다락에서 파는 책이 아직 없는 저자도 미리 등록해 둔다.", card: "M:N", pa: "total", pb: "partial" },
+    { A: "도서", B: "출판사", ta: "book", ka: "book_id", tb: "publisher", kb: "publisher_id", tr: "book_publisher", text: "<b>도서</b>는 반드시 한 출판사에서 나온다. <b>출판사</b>는 여러 도서를 내지만, 책다락에 도서가 하나도 없는 출판사도 등록되어 있다.", card: "N:1", pa: "total", pb: "partial" },
+    { A: "회원", B: "장바구니", ta: "member", ka: "member_id", tb: "cart", kb: "cart_id", tr: "member_cart", text: "<b>회원</b> 한 명은 장바구니를 많아야 하나 가진다. 장바구니는 처음 담을 때 만들어지므로 장바구니가 없는 회원도 있다. <b>장바구니</b>는 언제나 회원 한 명의 것이다.", card: "1:1", pa: "partial", pb: "total" },
+    { A: "부서", B: "직원", ta: "dept", ka: "dept_id", tb: "employee", kb: "employee_id", tr: "dept_manager", text: "<b>부서</b>마다 관리자는 정확히 한 명이다. <b>직원</b>은 많아야 한 부서를 관리하고, 대부분의 직원은 아무 부서도 관리하지 않는다.", card: "1:1", pa: "total", pb: "partial" },
+    { A: "직원", B: "부서", ta: "employee", ka: "employee_id", tb: "dept", kb: "dept_id", tr: "employee_dept", text: "<b>직원</b>은 반드시 한 부서에 속한다. <b>부서</b>에는 여러 직원이 속하며, 새로 만든 부서에는 아직 직원이 없을 수 있다.", card: "N:1", pa: "total", pb: "partial" },
+    { A: "창고", B: "도서", ta: "warehouse", ka: "warehouse_id", tb: "book", kb: "book_id", tr: "stock", text: "<b>창고</b>에는 여러 도서가 쌓여 있고, 문을 연 창고는 모두 도서를 하나 이상 보관한다. <b>도서</b> 하나도 여러 창고에 나뉘어 있을 수 있고, 어느 창고에도 없는 품절 도서도 있다.", card: "M:N", pa: "total", pb: "partial" },
+    { A: "주문", B: "배송", ta: "orders", ka: "order_id", tb: "shipment", kb: "shipment_id", tr: "order_shipment", text: "<b>주문</b> 하나는 배송 하나로 보낸다(나눠 보내지 않는다고 하자). 취소된 주문처럼 배송이 없는 주문도 있다. <b>배송</b>은 반드시 주문 하나에 대한 것이다.", card: "1:1", pa: "partial", pb: "total" },
+    { A: "회원", B: "리뷰", ta: "member", ka: "member_id", tb: "review", kb: "review_id", tr: "member_review", text: "<b>회원</b>은 리뷰를 여러 개 쓸 수 있고 하나도 쓰지 않아도 된다. <b>리뷰</b>는 회원 한 명이 쓰지만, 탈퇴한 회원의 리뷰는 작성자 없이 남겨 둔다.", card: "1:N", pa: "partial", pb: "partial" },
+    { A: "쿠폰", B: "회원", ta: "coupon", ka: "coupon_id", tb: "member", kb: "member_id", tr: "member_coupon", text: "<b>쿠폰</b> 한 종류는 여러 회원에게 발급되고, <b>회원</b>도 여러 쿠폰을 받는다. 아직 아무에게도 발급하지 않은 쿠폰도, 쿠폰이 하나도 없는 회원도 있다.", card: "M:N", pa: "partial", pb: "partial" },
+  ];
+  function reqJudge(p, pick) {
+    const fk = fkSide(p.card, p.pa, p.pb), ko = { partial: "부분", total: "전체" }, side = { A: p.A + " 테이블", B: p.B + " 테이블", R: "연결 테이블" };
+    if (pick.card !== p.card) {
+      const [l, r] = p.card.split(":"), [pl, pr] = pick.card.split(":");
+      const why = pr !== r ? `${p.A} 하나와 이어지는 ${p.B}의 최댓값은 ${r === "1" ? "하나" : "여럿"}이다` : `${p.B} 하나와 이어지는 ${p.A}의 최댓값은 ${l === "1" ? "하나" : "여럿"}이다`;
+      return { ok: false, part: "card", why: `비율이 다르다. ${why}.` };
+    }
+    if (pick.pa !== p.pa) return { ok: false, part: "pa", why: `${p.A} 쪽 참여가 다르다. 문장에 따르면 ${p.A}${p.pa === "total" ? "은(는) 짝 없이 존재할 수 없으므로 전체" : "에는 짝이 없는 경우가 있으므로 부분"} 참여다.` };
+    if (pick.pb !== p.pb) return { ok: false, part: "pb", why: `${p.B} 쪽 참여가 다르다. 문장에 따르면 ${p.B}${p.pb === "total" ? "은(는) 짝 없이 존재할 수 없으므로 전체" : "에는 짝이 없는 경우가 있으므로 부분"} 참여다.` };
+    if (pick.fk !== fk) return { ok: false, part: "fk", why: fk === "R" ? "M : N은 외래 키 열 하나로 여럿을 담을 수 없으니 연결 테이블이 필요하다." : p.card === "1:1" ? `1 : 1에서는 전체 참여 쪽(${side[fk]})에 외래 키를 두어야 NOT NULL로 최솟값까지 지킨다.` : `1 : N에서는 N 쪽(${side[fk]})에 외래 키를 둔다. 반대쪽에 두면 여러 짝을 담을 수 없다.` };
+    return { ok: true, part: "", why: `정답이다. ${p.A} : ${p.B} = ${p.card.replace(":", " : ")}, ${p.A} ${ko[p.pa]} 참여, ${p.B} ${ko[p.pb]} 참여, 외래 키는 ${side[fk]}.` };
+  }
+
+  /* ---------- 다중 값 속성 ---------- */
+  {
+    let mode = "table", task = "find";
+    const draw = () => {
+      const R = phoneRun(mode, task, PEOPLE);
+      $("at-ddl").textContent = R.design.stmts.join(";\n") + ";";
+      $("at-sql").textContent = R.sql;
+      $("at-res").innerHTML = DB.renderResult(R.result, { maxRows: 20 });
+      ST.stat("at-o1", R.tables + "개");
+      ST.stat("at-o2", R.nulls + "칸");
+      ST.stat("at-o3", R.lost.length ? `${R.lost.length}개 <small>(${esc(R.lost.map((x) => x[0] + " " + x[1]).join(", "))})</small>` : "0개");
+      const want = task === "find" ? R.want.join(", ") : task === "count" ? R.want.join(", ") : R.want + "개";
+      ST.stat("at-o4", R.right ? `<span style="color:var(--ok)">✓ 같음</span>` : `<span style="color:var(--bad)">✗ 다름</span> <small>정답 ${esc(want)}</small>`);
+    };
+    ST.seg("at-mode", (v) => { mode = v; draw(); });
+    ST.seg("at-task", (v) => { task = v; draw(); });
+    draw();
+  }
+
+  /* ---------- ER → CREATE TABLE ---------- */
+  {
+    const PAIRS = {
+      mo: { A: "member", aKey: "member_id", Ak: "회원", B: "orders", bKey: "order_id", Bk: "주문", R: "member_order", Rk: "주문한다", card: "1:N", pa: "partial", pb: "total" },
+      dm: { A: "dept", aKey: "dept_id", Ak: "부서", B: "employee", bKey: "employee_id", Bk: "직원", R: "dept_manager", Rk: "관리한다", card: "1:1", pa: "total", pb: "partial" },
+      ba: { A: "book", aKey: "book_id", Ak: "도서", B: "author", bKey: "author_id", Bk: "저자", R: "book_author", Rk: "쓴다", card: "M:N", pa: "total", pb: "partial" },
+      mc: { A: "member", aKey: "member_id", Ak: "회원", B: "cart", bKey: "cart_id", Bk: "장바구니", R: "member_cart", Rk: "가진다", card: "1:1", pa: "partial", pb: "total" },
+    };
+    const PRESETS = [["한 쌍씩", [[1, 1], [2, 2]]], ["a1이 b 둘과", [[1, 1], [1, 2]]], ["b1이 a 둘과", [[1, 1], [2, 1]]], ["모두 서로", [[1, 1], [1, 2], [2, 1], [2, 2]]], ["짝 없는 a2·b2", [[1, 1]]], ["짝 없음", []]];
+    const ALL = [[1, 1], [1, 2], [2, 1], [2, 2]];
+    let N = PAIRS.mo, card = "1:N", pa = "partial", pb = "total", nota = "chen", cur = PRESETS[0][1].map((p) => p.slice()), sel = 0, view = null, lastV = null;
+    const ruleKo = (r) => ({ maxB: `${N.Ak} 하나의 ${N.Bk}는 많아야 하나`, maxA: `${N.Bk} 하나의 ${N.Ak}는 많아야 하나`, totA: `${N.Ak} 전체 참여`, totB: `${N.Bk} 전체 참여` }[r]);
+    const vText = (v) => v.map((x) => (x.rule === "totA" || x.rule === "totB" ? `${x.who} 짝 없음` : `${x.who} 짝 ${x.n}개`)).join(", ");
+    const clsKo = { pass: ["통과", "v-ok"], block: ["막음", "v-ok"], miss: ["못 막음", "v-warn"], wrong: ["잘못 막음", "v-bad"] };
+    const has = (p) => cur.some((q) => q[0] === p[0] && q[1] === p[1]);
+    const tog = $("mp-tog");
+    ALL.forEach((p, i) => { const b = document.createElement("button"); b.className = "cell"; b.dataset.i = i; tog.appendChild(b); b.addEventListener("click", () => { if (has(p)) cur = cur.filter((q) => !(q[0] === p[0] && q[1] === p[1])); else cur.push(p.slice()); sel = -1; draw(); }); });
+    function drawEnd(ctx, x, y, dir, max1, min1, col) {
+      ctx.strokeStyle = col; ctx.lineWidth = 2;
+      const line = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+      if (max1) line(x + dir * 9, y - 9, x + dir * 9, y + 9);
+      else { line(x + dir * 16, y, x, y - 9); line(x + dir * 16, y, x, y + 9); line(x + dir * 16, y, x, y); }
+      if (min1) line(x + dir * 24, y - 9, x + dir * 24, y + 9);
+      else { ctx.beginPath(); ctx.arc(x + dir * 28, y, 5.5, 0, 7); ctx.fillStyle = ST.palette().surface; ctx.fill(); ctx.stroke(); }
+    }
+    const paint = (ctx, w, h) => {
+      const P = ST.palette(), small = w < 480, bw = small ? 78 : 118, bh = 36, y1 = 48, fs = small ? 12 : 14;
+      const ax = 12, bx = w - 12 - bw, mid = w / 2, [l, r] = card.split(":"), maxB1 = r === "1", maxA1 = l === "1";
+      ST.text(ctx, "ER 다이어그램", 12, 14, { size: 12, color: P.dim, bold: true });
+      if (nota === "crow") {
+        ctx.strokeStyle = P.dim; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(ax + bw, y1); ctx.lineTo(bx, y1); ctx.stroke();
+        drawEnd(ctx, ax + bw, y1, 1, maxA1, pb === "total", P.accent);
+        drawEnd(ctx, bx, y1, -1, maxB1, pa === "total", P.accent);
+        ST.text(ctx, N.Rk, mid, y1 - 12, { align: "center", size: fs - 1, color: P.text });
+      } else {
+        const dw = small ? 70 : 104, dh = 40;
+        const ln = (x1, x2, dbl) => { ctx.strokeStyle = P.dim; ctx.lineWidth = 1.6; [-1, 1].slice(0, dbl ? 2 : 1).forEach((s) => { const o = dbl ? s * 3 : 0; ctx.beginPath(); ctx.moveTo(x1, y1 + o); ctx.lineTo(x2, y1 + o); ctx.stroke(); }); };
+        ln(ax + bw, mid - dw / 2, pa === "total"); ln(mid + dw / 2, bx, pb === "total");
+        ctx.beginPath(); ctx.moveTo(mid - dw / 2, y1); ctx.lineTo(mid, y1 - dh / 2); ctx.lineTo(mid + dw / 2, y1); ctx.lineTo(mid, y1 + dh / 2); ctx.closePath(); ctx.fillStyle = P.surface; ctx.fill(); ctx.strokeStyle = P.dim; ctx.stroke();
+        ST.text(ctx, N.Rk, mid, y1, { align: "center", size: fs - 2, color: P.text });
+        if (nota === "chen") {
+          ST.text(ctx, l, ax + bw + 10, y1 - 13, { size: 14, bold: true, color: P.accent, mono: true });
+          ST.text(ctx, r, bx - 10, y1 - 13, { size: 14, bold: true, color: P.accent, mono: true, align: "right" });
+        } else {
+          ST.text(ctx, `(${pa === "total" ? 1 : 0}, ${maxB1 ? 1 : "N"})`, ax + bw + 6, y1 + 17, { size: 12, bold: true, color: P.accent, mono: true });
+          ST.text(ctx, `(${pb === "total" ? 1 : 0}, ${maxA1 ? 1 : "N"})`, bx - 6, y1 + 17, { size: 12, bold: true, color: P.accent, mono: true, align: "right" });
+        }
+      }
+      ST.box(ctx, ax, y1 - bh / 2, bw, bh, { fill: P.surface, stroke: P.accent, text: N.Ak + " (A)", size: fs, bold: true, r: 3 });
+      ST.box(ctx, bx, y1 - bh / 2, bw, bh, { fill: P.surface, stroke: P.accent, text: N.Bk + " (B)", size: fs, bold: true, r: 3 });
+      // 인스턴스
+      const iy = 110, ys = [iy + 26, iy + 76], xa = small ? 60 : w * 0.28, xb = small ? w - 60 : w * 0.72;
+      ctx.strokeStyle = P.grid; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(10, iy - 10); ctx.lineTo(w - 10, iy - 10); ctx.stroke(); ctx.setLineDash([]);
+      ST.text(ctx, "지금 인스턴스", 12, iy + 4, { size: 12, color: P.dim, bold: true });
+      const v = lastV ? lastV.violations : [], bad = new Set(v.map((x) => x.who));
+      cur.forEach(([a, b]) => { ctx.strokeStyle = P.c1; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(xa, ys[a - 1]); ctx.lineTo(xb, ys[b - 1]); ctx.stroke(); });
+      [["a", xa], ["b", xb]].forEach(([s, x]) => [1, 2].forEach((i) => {
+        const who = s + i, isBad = bad.has(who), y = ys[i - 1];
+        ctx.beginPath(); ctx.arc(x, y, 15, 0, 7); ctx.fillStyle = isBad ? P.bad : P.surface; ctx.globalAlpha = isBad ? 0.18 : 1; ctx.fill(); ctx.globalAlpha = 1;
+        ctx.lineWidth = isBad ? 2.5 : 1.5; ctx.strokeStyle = isBad ? P.bad : P.border; ctx.stroke();
+        ST.text(ctx, who, x, y, { align: "center", size: 12.5, bold: true, mono: true });
+        const tag = v.filter((q) => q.who === who).map((q) => (q.n === 0 ? "짝 없음 ✗" : `짝 ${q.n}개 ✗`)).join(" ");
+        if (tag) ST.text(ctx, tag, s === "a" ? x - 20 : x + 20, y, { align: s === "a" ? "right" : "left", size: 11.5, color: P.bad, bold: true });
+      }));
+    };
+    const draw = () => {
+      const d = erTables(card, pa, pb, N);
+      $("mp-ddl").textContent = d.stmts.join(";\n") + ";";
+      const res = PRESETS.map(([, pairs]) => erVerdict(card, pa, pb, pairs, N));
+      $("mp-tab").innerHTML = `<thead><tr><th>인스턴스</th><th>ER 규칙</th><th>DB</th><th>판정</th></tr></thead><tbody>` + res.map((r, i) => `<tr data-i="${i}"${i === sel ? ' class="sel"' : ""}><td>${PRESETS[i][0]}</td><td>${r.legal ? "지킴" : "어김: " + esc(vText(r.violations))}</td><td>${r.accepted ? "받음" : r.structural ? "담을 칸 없음" : "거부"}</td><td class="${clsKo[r.cls][1]}">${clsKo[r.cls][0]}</td></tr>`).join("") + "</tbody>";
+      [...$("mp-tab").querySelectorAll("tbody tr")].forEach((tr) => tr.addEventListener("click", () => { sel = +tr.dataset.i; cur = PRESETS[sel][1].map((p) => p.slice()); draw(); }));
+      const V = erVerdict(card, pa, pb, cur, N); lastV = V;
+      [...tog.querySelectorAll("button")].forEach((b) => { const p = ALL[+b.dataset.i]; b.textContent = `a${p[0]}–b${p[1]}`; b.classList.toggle("on", has(p)); });
+      $("mp-ins").textContent = V.sql != null ? V.sql + ";" : "-- 이 인스턴스는 생성한 테이블에 담을 수 없다";
+      const head = V.legal ? "ER 규칙을 지킨 인스턴스다. " : `ER 규칙을 어겼다(${V.violations.map((x) => ruleKo(x.rule)).filter((x, i, a) => a.indexOf(x) === i).join(", ")}). `;
+      const tail = V.structural ? "담을 칸이 없다: " + V.error : V.accepted ? "DB는 모든 INSERT를 받아들였다." : "DB가 거부했다: " + V.error;
+      $("mp-msg").innerHTML = `<div class="${V.cls === "miss" ? "sql-error" : V.cls === "wrong" ? "sql-error" : "sql-msg"}">${esc(head + tail)}</div>`;
+      const ill = res.filter((r) => !r.legal), blk = ill.filter((r) => !r.accepted).length;
+      ST.stat("mp-o1", { A: N.A + " 테이블", B: N.B + " 테이블", R: "연결 테이블 " + N.R }[d.fk]);
+      ST.stat("mp-o2", `${blk} / ${ill.length}`);
+      ST.stat("mp-o3", d.unenforced.length ? d.unenforced.map(ruleKo).join(", ") : "없음");
+      if (view) view.redraw();
+    };
+    const sCard = ST.seg("mp-card", (v) => { card = v; draw(); }), sPa = ST.seg("mp-pa", (v) => { pa = v; draw(); }), sPb = ST.seg("mp-pb", (v) => { pb = v; draw(); });
+    ST.seg("mp-not", (v) => { nota = v; draw(); });
+    ST.seg("mp-pair", (v) => { N = PAIRS[v]; card = N.card; pa = N.pa; pb = N.pb; sCard.set(card, false); sPa.set(pa, false); sPb.set(pb, false); draw(); });
+    draw();
+    view = ST.canvas("#cv-map", paint, { height: 230 });
+  }
+
+  /* ---------- 약한 개체 ---------- */
+  {
+    const BASE = "CREATE TABLE orders (order_id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, ordered_at DATE NOT NULL);\n" +
+      "CREATE TABLE order_line (order_id INTEGER NOT NULL REFERENCES orders(order_id) ON DELETE CASCADE, line_no INTEGER NOT NULL, book_id INTEGER NOT NULL, qty INTEGER NOT NULL CHECK (qty > 0), PRIMARY KEY (order_id, line_no));\n" +
+      "INSERT INTO orders VALUES (101, 1, DATE '2026-03-02'), (102, 2, DATE '2026-03-02'), (103, 1, DATE '2026-03-05');\n" +
+      "INSERT INTO order_line VALUES (101, 1, 3, 1), (101, 2, 7, 2), (102, 1, 3, 1), (103, 1, 5, 1), (103, 2, 2, 1), (103, 3, 9, 3)";
+    const PRE = ["SELECT * FROM order_line ORDER BY order_id, line_no", "INSERT INTO order_line VALUES (101, 2, 4, 1)", "INSERT INTO order_line VALUES (102, 2, 4, 1)", "INSERT INTO order_line VALUES (104, 1, 3, 1)", "DELETE FROM orders WHERE order_id = 103", "SELECT order_id, COUNT(*) AS lines FROM order_line GROUP BY order_id ORDER BY order_id"];
+    let db = null, runs = 0, fails = 0;
+    const tables = () => {
+      const a = DB.sql("SELECT * FROM orders ORDER BY order_id", db), b = DB.sql("SELECT * FROM order_line ORDER BY order_id, line_no", db);
+      $("wk-t1").innerHTML = DB.renderResult(a); $("wk-t2").innerHTML = DB.renderResult(b);
+      ST.stat("wk-o1", a.rowCount + "건"); ST.stat("wk-o2", b.rowCount + "행"); ST.stat("wk-o3", `${runs} / ${fails}`);
+    };
+    const reset = () => { db = DB.createDB(); DB.sql(BASE, db); runs = 0; fails = 0; $("wk-res").innerHTML = ""; tables(); };
+    const run = () => {
+      const text = $("wk-sql").value;
+      if (!text.trim()) { $("wk-res").innerHTML = `<div class="sql-error">SQL을 입력하세요.</div>`; return; }
+      const r = DB.sql(text, db); runs++; if (!r.ok) fails++;
+      $("wk-res").innerHTML = DB.renderResult(r, { maxRows: 30 }); tables();
+    };
+    [...$("wk-pre").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => { $("wk-sql").value = PRE[+b.dataset.q]; run(); }));
+    $("wk-run").addEventListener("click", run);
+    $("wk-reset").addEventListener("click", reset);
+    reset();
+  }
+
+  /* ---------- 3항 관계 ---------- */
+  {
+    const C = ["A택배", "B택배"], W = ["김포", "이천"], R = ["서울", "부산"], ALL = [];
+    C.forEach((c) => W.forEach((w) => R.forEach((r) => ALL.push([c, w, r]))));
+    const START = ["A택배|김포|부산", "A택배|이천|서울", "B택배|김포|서울"];
+    let on = new Set(START), parts = 3;
+    const tog = $("tn-tog");
+    ALL.forEach((t) => { const b = document.createElement("button"); b.className = "cell"; b.textContent = t.join("·"); b.dataset.k = t.join("|"); tog.appendChild(b); b.addEventListener("click", () => { const k = b.dataset.k; if (on.has(k)) on.delete(k); else on.add(k); draw(); }); });
+    const draw = () => {
+      const triples = ALL.filter((t) => on.has(t.join("|"))), res = ternRun(triples, parts);
+      [...tog.querySelectorAll("button")].forEach((b) => b.classList.toggle("on", on.has(b.dataset.k)));
+      $("tn-orig").innerHTML = DB.renderResult(res.orig);
+      $("tn-join").innerHTML = DB.renderResult(res.join, { highlight: new Set(res.fake) });
+      ST.stat("tn-o1", res.orig.rowCount + "행"); ST.stat("tn-o2", (res.join.ok ? res.join.rowCount : 0) + "행");
+      ST.stat("tn-o3", res.fake.length ? `<span style="color:var(--bad)">${res.fake.length}행</span>` : `<span style="color:var(--ok)">0행</span>`);
+    };
+    ST.seg("tn-parts", (v) => { parts = +v; draw(); });
+    $("tn-reset").addEventListener("click", () => { on = new Set(START); draw(); });
+    $("tn-all").addEventListener("click", () => { on = new Set(ALL.map((t) => t.join("|"))); draw(); });
+    draw();
+  }
+
+  /* ---------- 상속 매핑 ---------- */
+  {
+    let show = "single";
+    const S3 = ["single", "joined", "concrete"], NAME = { single: "단일 테이블", joined: "클래스 테이블", concrete: "구체 테이블" };
+    const QN = { all: "① 상품 전체 목록", ebook: "② 전자책과 파일 크기", one: "③ 상품 1번의 모든 정보" };
+    const draw = () => {
+      const counts = [gp(), ge(), ga()], res = {};
+      S3.forEach((s) => { res[s] = inheritRun(s, counts); });
+      const cell = (q) => `${q.joins ? "조인 " + q.joins : q.unions ? "UNION " + q.unions : "단순"} · 읽은 행 ${q.scanned} · 결과 ${q.rowCount}`;
+      let h = `<thead><tr><th></th>${S3.map((s) => `<th>${NAME[s]}</th>`).join("")}</tr></thead><tbody>`;
+      h += `<tr><td>테이블 수</td>${S3.map((s) => `<td>${res[s].tables}</td>`).join("")}</tr>`;
+      h += `<tr><td>NULL 칸 / 전체 칸</td>${S3.map((s) => `<td>${res[s].nulls} / ${res[s].cells}</td>`).join("")}</tr>`;
+      Object.keys(QN).forEach((k) => { h += `<tr><td>${QN[k]}</td>${S3.map((s) => `<td>${cell(res[s].q[k])}</td>`).join("")}</tr>`; });
+      h += `<tr><td>같은 id 넣기(1번을 다른 종류로)</td>${S3.map((s) => (counts[0] + counts[1] + counts[2] === 0 ? "<td>—</td>" : res[s].dupAccepted ? `<td class="v-warn">받아들임 ⚠</td>` : `<td class="v-ok">거부 ✓</td>`)).join("")}</tr></tbody>`;
+      $("ih-tab").innerHTML = h;
+      const r = res[show];
+      $("ih-ddl").textContent = r.sql.stmts.join(";\n") + ";" + (r.sql.ins.length ? `\n-- INSERT ${r.sql.ins.length}개 (첫 문장)\n${r.sql.ins[0]};` : "");
+      $("ih-q").textContent = Object.keys(QN).map((k) => `-- ${QN[k]}\n${r.q[k].sql};`).join("\n\n");
+      const n = counts[0] + counts[1] + counts[2];
+      ST.stat("ih-o1", n + "개"); ST.stat("ih-o2", res.single.nulls + "칸");
+      const same = Object.keys(QN).every((k) => S3.every((s) => JSON.stringify(res[s].q[k].rows) === JSON.stringify(res.single.q[k].rows)));
+      ST.stat("ih-o3", same ? `<span style="color:var(--ok)">✓ 셋 모두 같음</span>` : `<span style="color:var(--bad)">✗ 다름</span>`);
+    };
+    const gp = ST.range("ih-p", (v) => v + "개", draw), ge = ST.range("ih-e", (v) => v + "개", draw), ga = ST.range("ih-a", (v) => v + "개", draw);
+    ST.seg("ih-show", (v) => { show = v; draw(); });
+    draw();
+  }
+
+  /* ---------- 직접 해보기: 요구 사항 ---------- */
+  {
+    let order = DB.rng(7).shuffle(REQ.map((_, i) => i)), at = 0, right = 0, tries = 0, solved = false;
+    const sCard = ST.seg("rq-card"), sPa = ST.seg("rq-pa"), sPb = ST.seg("rq-pb"), sFk = ST.seg("rq-fk");
+    const prob = () => REQ[order[at % order.length]];
+    const N = (p) => ({ A: p.ta, aKey: p.ka, B: p.tb, bKey: p.kb, R: p.tr });
+    const load = () => {
+      const p = prob(); solved = false;
+      $("rq-text").innerHTML = p.text;
+      $("rq-l1").textContent = `카디널리티 비율 (A = ${p.A} : B = ${p.B})`; $("rq-l2").textContent = `A(${p.A}) 쪽 참여`; $("rq-l3").textContent = `B(${p.B}) 쪽 참여`;
+      [sCard, sPa, sPb, sFk].forEach((s, i) => s.set(["1:1", "partial", "partial", "A"][i], false));
+      $("rq-ddl").textContent = "-- 맞히면 이 관계를 옮긴 CREATE TABLE이 여기에 나온다";
+      setMsg("rq-msg", "문장을 읽고 네 가지를 고른 뒤 확인을 누른다.");
+      ST.stat("rq-o2", `${(at % order.length) + 1} / ${order.length}`);
+    };
+    const showDDL = (p) => { $("rq-ddl").textContent = erTables(p.card, p.pa, p.pb, N(p)).stmts.join(";\n") + ";"; };
+    $("rq-check").addEventListener("click", () => {
+      const p = prob(), j = reqJudge(p, { card: sCard(), pa: sPa(), pb: sPb(), fk: sFk() });
+      if (!solved) { tries++; if (j.ok) { right++; solved = true; } }
+      setMsg("rq-msg", j.why, j.ok ? "ok" : "bad");
+      if (j.ok) showDDL(p);
+      ST.stat("rq-o1", `${right} / ${tries}`);
+    });
+    $("rq-hint").addEventListener("click", () => {
+      const p = prob(); sCard.set(p.card, false); sPa.set(p.pa, false); sPb.set(p.pb, false); sFk.set(fkSide(p.card, p.pa, p.pb), false);
+      if (!solved) { tries++; solved = true; ST.stat("rq-o1", `${right} / ${tries}`); }
+      setMsg("rq-msg", "정답을 표시했다. " + reqJudge(p, { card: p.card, pa: p.pa, pb: p.pb, fk: fkSide(p.card, p.pa, p.pb) }).why.replace(/^정답이다\. /, ""), "");
+      showDDL(p);
+    });
+    $("rq-new").addEventListener("click", () => { at++; load(); });
+    load();
+  }
+})();
+</script>
+</body>
+</html>

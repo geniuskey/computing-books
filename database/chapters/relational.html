@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>관계형 모델 · DatabaseBook</title>
+<meta name="description" content="표를 집합으로 보는 관계형 모델. 릴레이션과 튜플, 슈퍼키·후보 키·기본 키, 자연 키와 대리 키, 외래 키와 ON DELETE 규칙, 무결성 제약, NULL과 3값 논리를 실제 SQL로 어겨 보며 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .kchips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .kchip { font-family: var(--mono); font-size: 13px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .kchip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .kchip.found { border-color: var(--ok); }
+  table.mini { font-family: var(--mono); font-size: 12.5px; border-collapse: collapse; white-space: nowrap; }
+  table.mini th, table.mini td { padding: 2px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  table.mini th { color: var(--text-dim); font-weight: 600; background: var(--surface-2); }
+  table.mini th.on { background: var(--accent-soft); color: var(--accent); }
+  table.mini td.on { background: var(--accent-soft); }
+  table.mini tr.dup td { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+  table.mini td.num { text-align: right; }
+  .tv { font-family: var(--mono); font-weight: 700; font-size: 12px; padding: 1px 6px; border-radius: 4px; }
+  .tv.T { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .tv.F { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+  .tv.U { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+  .fk-rules { display: grid; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .fk-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+  .fk-rule code { font-size: 12.5px; min-width: 190px; }
+  .fk-cmp td, .fk-cmp th { text-align: center; }
+  .fk-cmp td:last-child { min-width: 240px; }
+  .scrollbox { max-height: 300px; overflow: auto; }
+  .q3 { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 15px; }
+  .q3 code { font-size: 14px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="relational">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 02</div>
+    <h1>관계형 모델</h1>
+    <p class="lead">책다락의 회원 표에 “김하늘”이 두 줄 있다. 같은 사람일까, 동명이인일까? 표만 보고는 알 수 없다. 데이터베이스는 이런 질문에 답할 수 있도록 표에 규칙을 건다. 어떤 열이 행을 하나로 가리키는지(키), 다른 표의 무엇을 가리키는지(외래 키), 어떤 값이 들어갈 수 있는지(제약)를 미리 선언하면, 규칙을 어기는 쓰기는 DBMS가 거절한다. 이 장에서는 1970년 코드가 제안한 관계형 모델의 정의에서 출발해, 키와 제약을 실제 SQL로 어겨 보고, 값이 없다는 표시인 NULL이 논리를 어떻게 셋으로 나누는지 확인한다.</p>
+    <ul class="objectives">
+      <li>릴레이션을 튜플의 집합으로 정의하고, 그래서 생기는 성질(순서 없음, 중복 없음)과 SQL 표와의 차이를 설명한다.</li>
+      <li>슈퍼키·후보 키·기본 키·대체 키를 구분하고, 인스턴스에서 키 후보를 찾고 반증한다.</li>
+      <li>자연 키와 대리 키의 장단점을 따져 기본 키를 고른다.</li>
+      <li>외래 키의 참조 무결성과 ON DELETE CASCADE·SET NULL·RESTRICT의 차이를 실행 결과로 비교한다.</li>
+      <li>NOT NULL·UNIQUE·CHECK 제약이 무엇을 막고 무엇을 통과시키는지, NULL이 섞인 조건의 참값을 3값 논리로 계산한다.</li>
+    </ul>
+  </header>
+
+  <section id="relation">
+    <h2>릴레이션: 표를 수학으로 보기</h2>
+    <p>1970년 IBM의 에드거 코드는 논문 「A Relational Model of Data for Large Shared Data Banks」에서 데이터를 <b>수학의 관계(relation)</b>로 보자고 제안했다. 그전의 데이터베이스는 레코드 사이를 포인터로 잇고, 프로그램은 그 포인터를 따라가며 데이터를 찾았다. 저장 구조를 바꾸면 프로그램도 고쳐야 했다. 코드의 생각은 데이터를 값만으로 이루어진 표로 나타내고, 표 사이의 연결도 포인터가 아니라 <b>같은 값</b>으로 나타내자는 것이었다. 그러면 저장 방식과 상관없이 데이터를 다룰 수 있다. <a href="intro.html">1장</a>의 데이터 독립성이 여기서 나온다.</p>
+    <p>정의를 차례로 보자. <span class="term">도메인</span><span class="en">(domain)</span>은 값이 될 수 있는 것들의 집합이다. 예를 들어 “0 이상의 정수”, “길이 20 이하의 문자열”, “날짜”. 이름 붙은 도메인 하나를 <span class="term">속성</span><span class="en">(attribute)</span>이라 한다. 속성 A₁, …, Aₙ에 대해 각 도메인에서 값을 하나씩 고른 묶음 (v₁, …, vₙ)이 <span class="term">튜플</span><span class="en">(tuple)</span>이고, 튜플의 <b>집합</b>이 <span class="term">릴레이션</span><span class="en">(relation)</span>이다. 표로 그리면 속성은 열, 튜플은 행이다.</p>
+    <div class="formula">\[ R \subseteq D_1 \times D_2 \times \cdots \times D_n \]<div class="where">릴레이션 R은 도메인들의 카티션 곱(가능한 모든 튜플)의 부분집합이다. 속성의 개수 n을 <span class="term">차수</span><span class="en">(degree)</span>, 튜플의 개수를 <span class="term">카디널리티</span><span class="en">(cardinality)</span>라고 한다. 여기서 카디널리티는 행 수라는 뜻이다(<a href="er.html">7장</a>의 ER 모델에서는 같은 말을 1:N 같은 대응 수에 쓴다).</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 258" style="min-width:560px" role="img" aria-label="books 릴레이션에서 네 속성과 네 튜플을 떼어 속성, 튜플, 차수, 카디널리티, 도메인을 표시한 그림"><text x="420" y="22" text-anchor="middle" class="t-acc" style="font-size:13px;font-weight:700">속성(열) · 이름이 있다</text><path d="M150 34 V40 H690 V34" class="s-acc" fill="none" stroke-width="1.5"/><rect x="150" y="44" width="540" height="34" class="f-acc2-soft s-line"/><text x="160" y="66" class="t-mono" style="font-size:13px;font-weight:700">book_id</text><text x="240" y="66" class="t-mono" style="font-size:13px;font-weight:700">title</text><text x="480" y="66" class="t-mono" style="font-size:13px;font-weight:700">price</text><text x="580" y="66" class="t-mono" style="font-size:13px;font-weight:700">pub_date</text><rect x="150" y="78" width="540" height="34" class="f-elev s-line"/><text x="160" y="100" class="t t-mono" style="font-size:13px">1</text><text x="240" y="100" class="t" style="font-size:13px">처음 만나는 SQL</text><text x="480" y="100" class="t t-mono" style="font-size:13px">22,000</text><text x="580" y="100" class="t t-mono" style="font-size:13px">2023-03-10</text><rect x="150" y="112" width="540" height="34" class="f-surface s-line"/><text x="160" y="134" class="t t-mono" style="font-size:13px">2</text><text x="240" y="134" class="t" style="font-size:13px">관계형 모델의 이해</text><text x="480" y="134" class="t t-mono" style="font-size:13px">28,000</text><text x="580" y="134" class="t t-mono" style="font-size:13px">2022-08-20</text><rect x="150" y="146" width="540" height="34" class="f-elev s-line"/><text x="160" y="168" class="t t-mono" style="font-size:13px">7</text><text x="240" y="168" class="t" style="font-size:13px">별을 건너는 기차</text><text x="480" y="168" class="t t-mono" style="font-size:13px">15,000</text><text x="580" y="168" class="t t-mono" style="font-size:13px">2022-04-01</text><rect x="150" y="180" width="540" height="34" class="f-surface s-line"/><text x="160" y="202" class="t t-mono" style="font-size:13px">16</text><text x="240" y="202" class="t" style="font-size:13px">데이터 모델링 워크북</text><text x="480" y="202" class="t-dim t-mono" style="font-size:13px;font-style:italic">NULL</text><text x="580" y="202" class="t t-mono" style="font-size:13px">2025-09-01</text><line x1="230" y1="44" x2="230" y2="214" class="s-line" stroke-width="1"/><line x1="470" y1="44" x2="470" y2="214" class="s-line" stroke-width="1"/><line x1="570" y1="44" x2="570" y2="214" class="s-line" stroke-width="1"/><path d="M136 78 H130 V214 H136" class="s-acc2" fill="none" stroke-width="1.5"/><text x="122" y="142" text-anchor="end" class="t" style="font-size:13px;font-weight:700">튜플(행)</text><text x="122" y="160" text-anchor="end" class="t-dim" style="font-size:12px">순서 없음</text><text x="706" y="66" class="t" style="font-size:13px">차수 = 4</text><text x="706" y="150" class="t" style="font-size:13px">카디널리티 = 4</text><text x="520" y="240" text-anchor="middle" class="t-dim" style="font-size:12px">도메인: 0 이상의 정수(또는 NULL)</text><line x1="520" y1="218" x2="520" y2="226" class="s-line" stroke-width="1"/></svg></div>
+      <figcaption><b>그림 2-1.</b> 릴레이션의 구조. 책다락 미니의 books에서 네 속성, 네 튜플만 떼어 그렸다. 머리 줄이 릴레이션 스키마, 아래 행들이 인스턴스다. 책 16은 아직 가격이 정해지지 않아 price가 NULL이다.</figcaption>
+    </figure>
+    <p>릴레이션 스키마는 이름과 속성 목록으로 적는다. 기본 키 속성에는 밑줄을 긋는 것이 관례인데, 이 책에서는 밑줄 대신 굵게 쓴다.</p>
+<pre class="codebox">members(<b>member_id</b>, name, email, phone, city, joined_at, grade)
+books(<b>book_id</b>, title, publisher_id, category_id, price, pub_date)
+order_items(<b>order_id</b>, <b>book_id</b>, qty, unit_price)          <span class="c">-- 두 속성을 합친 키</span></pre>
+    <p>릴레이션이 <b>집합</b>이라는 정의에서 세 가지 성질이 곧바로 나온다.</p>
+    <ul>
+      <li><b>튜플에는 순서가 없다.</b> 집합 {a, b}와 {b, a}는 같다. 행을 다른 순서로 적어도 같은 릴레이션이다. “첫 번째 회원”이라는 말은 순서를 정하는 기준(가입일, 번호)이 있어야 뜻이 있다.</li>
+      <li><b>같은 튜플은 두 번 들어가지 않는다.</b> 집합에는 중복이 없다. 그러므로 모든 속성을 합친 집합은 언제나 행을 하나로 가리킨다. 이것이 뒤에서 볼 키의 출발점이다.</li>
+      <li><b>속성은 이름으로 가리키므로 열 순서도 의미가 없다.</b> 튜플을 (속성 이름 → 값)의 대응으로 보면 된다. 또 관계형 모델은 각 값이 더 쪼개지지 않는 <b>원자값</b>이라고 가정한다(<a href="normal.html">8장</a>의 1NF).</li>
+    </ul>
+    <div class="callout warn"><strong>SQL의 표는 릴레이션과 조금 다르다</strong><p>SQL의 표와 질의 결과는 <b>중복을 허용한다</b>(수학에서는 이것을 백 또는 다중 집합이라고 한다). 기본 키가 없는 표에는 똑같은 행이 두 번 들어갈 수 있고, <code>SELECT city FROM members</code>는 12행을 돌려주며 ‘서울’이 다섯 번 나온다. 중복을 없애려면 <code>DISTINCT</code>를 써야 하고, 그러면 6행이 된다. 행 순서도 <code>ORDER BY</code>가 없으면 보장되지 않는다. 또 SQL에는 값이 없음을 나타내는 NULL이 있다. 코드의 1970년 모델에는 없던 것이다. 이 장의 마지막 절이 NULL을 다룬다.</p></div>
+  </section>
+
+  <section id="keys">
+    <h2>키: 행을 하나로 가리키기</h2>
+    <p>회원 표에서 “김하늘”이라는 이름으로 회원 한 명을 찾을 수 있을까? 지금 책다락 미니의 회원 12명은 이름이 모두 다르다. 그러나 회원이 1,200,000명으로 늘면 동명이인은 반드시 생긴다. <b>키는 지금 들어 있는 행이 아니라, 앞으로 들어올 수 있는 모든 행에 대해 지켜져야 하는 규칙</b>이다.</p>
+    <p>정확히 정의하자. 릴레이션 R의 속성 집합 K가 있어서, R이 가질 수 있는 어떤 인스턴스에서도 K의 값이 같은 두 튜플이 없다면 K를 <span class="term">슈퍼키</span><span class="en">(superkey)</span>라 한다. 모든 속성의 집합은 언제나 슈퍼키다(집합에는 중복이 없으므로). 슈퍼키 중에서 속성을 하나라도 빼면 더는 슈퍼키가 아닌 것, 곧 <b>최소인</b> 슈퍼키를 <span class="term">후보 키</span><span class="en">(candidate key)</span>라 한다. 후보 키 가운데 설계자가 하나를 골라 대표로 삼은 것이 <span class="term">기본 키</span><span class="en">(primary key)</span>이고, 고르지 않은 나머지 후보 키는 <span class="term">대체 키</span><span class="en">(alternate key)</span>다.</p>
+    <div class="formula">\[ K \text{가 슈퍼키} \iff \forall\, t_1, t_2 \in R:\; t_1[K] = t_2[K] \Rightarrow t_1 = t_2 \]<div class="where">t[K]는 튜플 t에서 K의 속성 값만 뽑은 것이다. 후보 키는 이 조건을 만족하면서 어떤 진부분집합도 만족하지 않는 K다. 슈퍼키에 속성을 더하면 여전히 슈퍼키다.</div></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:560px" role="img" aria-label="슈퍼키 집합 안에 후보 키가 있고, 후보 키는 기본 키 하나와 대체 키로 나뉜다는 포함 관계 그림">
+        <rect x="10" y="10" width="780" height="280" rx="16" class="f-surface s-line"/>
+        <text x="30" y="38" class="t" style="font-weight:700">슈퍼키: 행을 하나로 가리키는 속성 집합</text>
+        <text x="30" y="62" class="t-mono t-dim" style="font-size:12px">{member_id, name} · {member_id, city, grade} · {email, joined_at} · 모든 속성 …</text>
+        <rect x="40" y="82" width="720" height="190" rx="14" class="f-acc-soft s-acc"/>
+        <text x="60" y="108" class="t" style="font-weight:700">후보 키: 최소인 슈퍼키(속성을 빼면 깨진다)</text>
+        <rect x="70" y="128" width="320" height="124" rx="12" class="f-elev s-acc"/>
+        <text x="230" y="160" text-anchor="middle" class="t" style="font-weight:700">기본 키</text>
+        <text x="230" y="190" text-anchor="middle" class="t-mono t-acc" style="font-size:15px;font-weight:700">{member_id}</text>
+        <text x="230" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">하나를 골라 대표로. NULL 불가</text>
+        <rect x="410" y="128" width="320" height="124" rx="12" class="f-elev s-line"/>
+        <text x="570" y="160" text-anchor="middle" class="t" style="font-weight:700">대체 키</text>
+        <text x="570" y="190" text-anchor="middle" class="t-mono" style="font-size:15px;font-weight:700">{email}</text>
+        <text x="570" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">UNIQUE NOT NULL로 선언한다</text>
+      </svg></div>
+      <figcaption><b>그림 2-2.</b> 키의 포함 관계. 회원마다 이메일이 반드시 있고 겹치지 않는다는 규칙이 있다면 {member_id}와 {email}이 후보 키이고, 둘 중 {member_id}를 기본 키로 고르면 {email}은 대체 키가 된다. 후보 키에 아무 속성이나 더한 것은 모두 슈퍼키다. 책다락 미니에서는 email에 NULL이 있으므로 {email}은 후보 키가 아니다.</figcaption>
+    </figure>
+    <p>키는 속성 하나일 필요가 없다. 주문 상품 표 order_items에서 주문 번호만으로는 행이 하나로 정해지지 않는다(주문 하나에 책이 여러 권). 책 번호만으로도 안 된다(같은 책이 여러 주문에 나온다). 둘을 합친 {order_id, book_id}가 후보 키다. 이런 키를 <span class="term">복합 키</span><span class="en">(composite key)</span>라 한다. “같은 주문에 같은 책을 두 줄로 넣지 않는다, 수량으로 센다”라는 업무 규칙이 이 키를 정당화한다.</p>
+    <p>그래서 키는 데이터가 아니라 <b>업무 규칙</b>에서 정해진다. 지금 들어 있는 인스턴스로는 어떤 속성 집합이 키가 <b>아니라는 것</b>을 보일 수는 있지만(같은 값을 가진 두 행을 찾으면 된다), 키<b>라는 것</b>을 증명할 수는 없다. 아래 시뮬레이터에서 직접 확인해 보자.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">책다락 미니의 members에서 {name}은 지금 인스턴스에서 겹치지 않는다. 그럼 {name}은 후보 키인가?</p><p class="wi-hint">아래 시뮬레이터에서 name만 골라 보자.</p><div class="opts">
+      <button class="opt">그렇다. 지금 모든 이름이 다르다</button><button class="opt" data-correct>아니다. 동명이인이 들어올 수 있으므로 키가 될 수 없다</button><button class="opt">아니다. 문자열 열은 키가 될 수 없다</button>
+    </div><div class="quiz-exp">지금 인스턴스 12행에서는 이름이 모두 달라 반증되지 않을 뿐이다. 키는 앞으로 들어올 모든 행에 대한 규칙이고, 동명이인은 얼마든지 생길 수 있다. 문자열도 키가 될 수 있다(이메일, ISBN). 인스턴스는 키를 반증할 수는 있어도 증명할 수는 없다.</div></div>
+
+    <div class="sim" id="sim-keys">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>속성 집합을 골라 키인지 시험하기</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>표</span><div class="seg" id="ky-table"><button data-value="members" class="on">members</button><button data-value="order_items">order_items</button><button data-value="stock">stock</button><button data-value="reviews">reviews</button></div></div>
+        <div class="btn-row"><button class="btn" id="ky-clear">선택 지우기</button></div>
+      </div>
+      <div class="kchips" id="ky-cols"></div>
+      <div class="vars" id="ky-verdict"></div>
+      <div class="sim-panel"><div class="scrollbox" id="ky-view"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">고른 속성의 서로 다른 값 / 행 수</span><span class="v" id="ky-o1">—</span></div>
+        <div class="stat"><span class="k">이 인스턴스의 최소 유일 집합</span><span class="v" id="ky-o2">—</span></div>
+        <div class="stat"><span class="k">스키마에 선언된 키</span><span class="v" id="ky-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① members에서 name을 고르면 지금은 겹치지 않지만, 선언된 키는 {member_id}뿐이다. 인스턴스가 키를 증명하지 못하는 예다. ② city를 고르면 같은 값이 있는 행들이 빨갛게 표시된다. 이것이 반증이다. ③ order_items에서 order_id와 book_id를 하나씩, 그리고 함께 골라 보자. 복합 키는 둘을 합쳐야 유일하다. ④ email은 겹치지 않지만 NULL이 있어 기본 키가 될 수 없다. <b>모형:</b> 유일성은 <code>SELECT DISTINCT</code>로 센다. DISTINCT는 NULL끼리를 같은 값으로 본다. ‘최소 유일 집합’은 이 인스턴스에서 반증되지 않은 최소 집합을 모두 찾은 것(전수 탐색)이다.</div>
+    </div>
+
+    <p>인스턴스에서 반증되지 않은 최소 집합 중 무엇이 진짜 후보 키인지는 업무 규칙이 정한다. 그래도 인스턴스에서 최소 유일 집합을 찾는 연습은 쓸모가 있다. 데이터를 처음 받았을 때 “이 열들로 행을 식별할 수 있는가”를 빠르게 점검하는 방법이고, 키로 생각했던 열에 중복이 있다면 설계나 데이터에 문제가 있다는 신호다.</p>
+    <div class="sim" id="sim-keyq">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 인스턴스의 최소 유일 집합을 모두 찾아라</h3></div>
+      <div class="sim-panel"><div id="kq-view"></div></div>
+      <div class="kchips" id="kq-cols"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="kq-check">이 집합 제출</button><button class="btn" id="kq-hint">힌트</button><button class="btn" id="kq-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="kq-msg">속성을 눌러 고른 뒤 제출하자.</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="kq-o1">—</span></div>
+        <div class="stat"><span class="k">찾은 집합 / 전체</span><span class="v" id="kq-o2">—</span></div>
+        <div class="stat"><span class="k">찾은 것</span><span class="v" id="kq-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 속성 A~E와 행 6개짜리 릴레이션 인스턴스가 나온다. 이 행들에서 값이 겹치지 않으면서(유일), 속성을 하나라도 빼면 겹치는(최소) 속성 집합을 모두 찾는다. 제출한 집합이 유일하지 않으면 값이 같은 두 행을 표시하고, 최소가 아니면 이미 유일한 더 작은 집합을 알려 준다. 힌트는 아직 찾지 못한 집합 하나의 크기와 첫 속성을 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="surrogate">
+    <h2>자연 키와 대리 키</h2>
+    <p>책에는 국제 표준 도서 번호 ISBN이 있다. 그러면 books의 기본 키는 ISBN이면 되지 않을까? 업무 세계에 원래 있는 값으로 만든 키를 <span class="term">자연 키</span><span class="en">(natural key)</span>라 하고, 데이터베이스가 행을 구별하려고 따로 붙인 의미 없는 번호를 <span class="term">대리 키</span><span class="en">(surrogate key)</span>라 한다. 책다락 미니의 book_id, member_id는 대리 키다.</p>
+    <p>자연 키는 이미 사람들이 쓰는 값이라 중복된 번호를 따로 관리할 필요가 없다. 하지만 세 가지 위험이 있다. 첫째, <b>바뀐다.</b> 회원의 이메일은 바뀌고, 이메일을 기본 키로 삼으면 그 값을 가리키는 주문·리뷰의 외래 키까지 모두 고쳐야 한다. 둘째, <b>없을 수 있다.</b> 출간 전 도서나 오래된 책, 개인 출판물에는 ISBN이 없을 수 있고, 기본 키는 NULL일 수 없다. 셋째, <b>생각보다 유일하지 않다.</b> 개정판이나 판형마다 ISBN이 따로 붙는 등, 업무에서 “같은 책”으로 보고 싶은 단위와 번호의 단위가 어긋나기도 한다.</p>
+    <p>대리 키는 바뀌지 않고 늘 있으며 짧다(정수 8바이트). 대신 대리 키만 두면 같은 책이 번호만 다르게 두 번 들어가는 것을 막지 못한다. 그래서 흔한 설계는 <b>대리 키를 기본 키로 쓰고, 자연 키에는 UNIQUE 제약을 걸어 대체 키로 둔다.</b></p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> books (
+  book_id   <span class="k">INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,   <span class="c">-- 대리 키(PostgreSQL 10부터의 표준 문법)</span>
+  isbn      <span class="k">CHAR</span>(<span class="n">13</span>) <span class="k">UNIQUE</span>,                                   <span class="c">-- 자연 키: 대체 키, 없을 수도 있다</span>
+  title     <span class="k">VARCHAR</span>(<span class="n">60</span>) <span class="k">NOT NULL</span>,
+  price     <span class="k">INTEGER CHECK</span> (price &gt;= <span class="n">0</span>)
+);</pre>
+    <p>MySQL에서는 <code>AUTO_INCREMENT</code>, SQLite에서는 <code>INTEGER PRIMARY KEY</code> 열이 같은 역할을 한다. 대리 키를 고를 때는 다음 순서로 판단한다.</p>
+    <ol class="steps-box">
+      <li><b>업무 규칙에서 후보 키를 모두 적는다.</b> 무엇이 “같은 것”인지 정하는 일이 먼저다. 후보 키가 없다면 표의 단위가 잘못 잡혔을 가능성이 크다.</li>
+      <li><b>후보 키가 바뀔 수 있는가?</b> 이메일, 전화번호, 이름처럼 바뀔 수 있다면 기본 키로 쓰지 않는다.</li>
+      <li><b>후보 키가 항상 있는가?</b> 값이 없는 경우가 하나라도 있으면 기본 키가 될 수 없다(개체 무결성).</li>
+      <li><b>짧고 단순한가?</b> 기본 키는 모든 외래 키와 인덱스에 복사된다. 긴 문자열이나 여러 열이면 공간과 비교 비용이 커진다.</li>
+      <li><b>세 질문을 모두 통과하면</b> 자연 키를 기본 키로 써도 된다(예: 연결 표 order_items의 {order_id, book_id}). 아니면 대리 키를 기본 키로 두고, 자연 키는 UNIQUE로 지킨다.</li>
+    </ol>
+  </section>
+
+  <section id="integrity">
+    <h2>무결성 제약: DBMS가 거절하는 쓰기</h2>
+    <p>스키마에는 키 말고도 여러 규칙을 적을 수 있다. 이런 규칙을 <span class="term">무결성 제약</span><span class="en">(integrity constraint)</span>이라 하고, 제약을 어기는 INSERT·UPDATE·DELETE는 DBMS가 통째로 거절한다. 문장 하나가 행 여러 개를 고치다가 하나라도 어기면 그 문장 전체가 없던 일이 된다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>제약</th><th>뜻</th><th>책다락 미니의 예</th></tr></thead>
+      <tbody>
+        <tr><td><code>PRIMARY KEY</code></td><td>유일하고 NULL이 아니다</td><td>members.member_id</td></tr>
+        <tr><td><code>NOT NULL</code></td><td>값이 반드시 있다</td><td>members.name, orders.ordered_at</td></tr>
+        <tr><td><code>UNIQUE</code></td><td>NULL이 아닌 값끼리 겹치지 않는다</td><td>members.email</td></tr>
+        <tr><td><code>CHECK (조건)</code></td><td>조건이 FALSE가 되는 행을 막는다</td><td>books.price &gt;= 0, reviews.rating BETWEEN 1 AND 5</td></tr>
+        <tr><td><code>DEFAULT 값</code></td><td>값을 주지 않으면 넣을 값(제약은 아니다)</td><td>members.grade의 '일반'</td></tr>
+        <tr><td><code>REFERENCES</code></td><td>다른 표에 있는 값만 가리킨다(다음 절)</td><td>orders.member_id → members</td></tr>
+      </tbody>
+    </table></div>
+    <p>기본 키가 NULL일 수 없다는 규칙을 <span class="term">개체 무결성</span><span class="en">(entity integrity)</span>이라 한다. 기본 키는 행을 가리키는 이름인데, 이름이 없는 행은 다른 표가 가리킬 수도, 다시 찾을 수도 없다. CHECK와 도메인 제약은 값 하나하나가 도메인 안에 있는지를 지킨다. 이를 <span class="term">도메인 제약</span><span class="en">(domain constraint)</span>이라 부르기도 한다.</p>
+    <p>제약에는 NULL과 얽힌 함정이 둘 있다. 첫째, <b>UNIQUE는 NULL을 여러 개 허용한다.</b> NULL은 “모르는 값”이라 서로 같다고 볼 수 없기 때문이다. 책다락 미니에서 이메일이 없는 회원은 2명(3번, 8번)이고 UNIQUE를 어기지 않는다. PostgreSQL은 15부터 <code>UNIQUE NULLS NOT DISTINCT</code>로 NULL도 하나만 허용하게 할 수 있고, SQL Server의 UNIQUE 제약은 NULL을 하나만 허용한다. 둘째, <b>CHECK는 조건이 FALSE일 때만 막는다.</b> 조건이 UNKNOWN이면 통과한다. 그래서 <code>CHECK (price &gt;= 0)</code>인 열에 NULL을 넣으면 받아들여진다. 값을 반드시 받고 싶다면 NOT NULL을 따로 건다.</p>
+
+    <div class="sim" id="sim-con">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>제약을 어겨 보기</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제 문장</span><div class="seg" id="cn-pre"><button data-value="pk" class="on">기본 키 중복</button><button data-value="pknull">기본 키 NULL</button><button data-value="uq">UNIQUE</button><button data-value="uqnull">NULL 이메일 둘</button><button data-value="ck">CHECK</button><button data-value="cknull">CHECK와 NULL</button><button data-value="nn">NOT NULL</button><button data-value="fk">없는 회원</button><button data-value="multi">여러 행 중 하나</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="cn-sql" spellcheck="false" rows="3">INSERT INTO members (member_id, name, city, joined_at) VALUES (1, '김하늘', '서울', '2025-07-01');</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="cn-run">실행</button><button class="btn" id="cn-reset">데이터 처음으로</button></div>
+        <div id="cn-out"></div>
+        <div id="cn-table"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">받아들인 문장 / 거절한 문장</span><span class="v" id="cn-o1">—</span></div>
+        <div class="stat"><span class="k">마지막에 걸린 제약</span><span class="v" id="cn-o2">—</span></div>
+        <div class="stat"><span class="k">그 표의 행 수</span><span class="v" id="cn-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 예제를 하나씩 실행해 보자. ① 기본 키 중복·NULL, NOT NULL, CHECK, 없는 회원을 가리키는 주문은 거절된다. ② NULL 이메일 두 개와 NULL 가격은 받아들여진다. UNIQUE와 CHECK가 NULL을 막지 않기 때문이다. ③ ‘여러 행 중 하나’는 세 행을 한 문장으로 넣는데 그중 하나만 규칙을 어긴다. 표의 행 수가 그대로인 것을 확인하자. 문장 전체가 취소된다. 직접 문장을 고쳐 돌려도 된다. <b>모형:</b> <code>DB.sql</code>이 책다락 미니의 사본에서 실행한다. ‘데이터 처음으로’를 누르기 전까지 받아들인 변경은 남는다.</div>
+    </div>
+  </section>
+
+  <section id="foreign">
+    <h2>외래 키와 참조 무결성</h2>
+    <p>주문 표의 member_id는 회원 표의 member_id 값을 담아 “이 주문을 한 회원”을 가리킨다. 이처럼 한 릴레이션의 속성 집합이 다른(또는 같은) 릴레이션의 후보 키 값을 담아 튜플을 가리킬 때 그 속성 집합을 <span class="term">외래 키</span><span class="en">(foreign key)</span>라 한다. 가리키는 쪽을 자식(참조하는 릴레이션), 가리켜지는 쪽을 부모(참조되는 릴레이션)라고 부른다. 외래 키의 값은 <b>부모에 실제로 있는 값이거나 NULL이어야 한다.</b> 이 규칙이 <span class="term">참조 무결성</span><span class="en">(referential integrity)</span>이다. 코드의 모델에서 표 사이의 연결은 포인터가 아니라 이렇게 같은 값으로 표현된다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> orders (
+  order_id   <span class="k">INTEGER PRIMARY KEY</span>,
+  member_id  <span class="k">INTEGER NOT NULL REFERENCES</span> members (member_id) <span class="k">ON DELETE RESTRICT</span>,
+  ordered_at <span class="k">DATE NOT NULL</span>,
+  status     <span class="k">VARCHAR</span>(<span class="n">10</span>) <span class="k">NOT NULL CHECK</span> (status <span class="k">IN</span> (<span class="s">'paid'</span>, <span class="s">'shipped'</span>, <span class="s">'cancelled'</span>))
+);
+<span class="k">CREATE TABLE</span> reviews (
+  review_id  <span class="k">INTEGER PRIMARY KEY</span>,
+  book_id    <span class="k">INTEGER NOT NULL REFERENCES</span> books (book_id) <span class="k">ON DELETE CASCADE</span>,
+  member_id  <span class="k">INTEGER REFERENCES</span> members (member_id) <span class="k">ON DELETE SET NULL</span>,   <span class="c">-- 탈퇴해도 리뷰는 남긴다</span>
+  rating     <span class="k">INTEGER NOT NULL CHECK</span> (rating <span class="k">BETWEEN</span> <span class="n">1</span> <span class="k">AND</span> <span class="n">5</span>),
+  created_at <span class="k">DATE NOT NULL</span>
+);</pre>
+    <p>참조 무결성은 두 방향에서 깨질 수 있다. 자식 쪽에서 없는 부모를 가리키는 행을 넣거나 고치면 DBMS는 그냥 거절한다. 부모 쪽에서 자식이 가리키는 행을 지우거나 키를 바꾸면 선택지가 여럿이고, 이를 외래 키에 함께 선언한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ON DELETE</th><th>부모 행을 지우면</th><th>어울리는 경우</th></tr></thead>
+      <tbody>
+        <tr><td><code>CASCADE</code></td><td>그 부모를 가리키는 자식 행도 함께 지운다(연쇄)</td><td>부모 없이는 뜻이 없는 행: 주문 → 주문 상품</td></tr>
+        <tr><td><code>SET NULL</code></td><td>자식의 외래 키를 NULL로 바꾼다</td><td>부모가 없어도 남길 행: 회원 → 리뷰(작성자 미상)</td></tr>
+        <tr><td><code>RESTRICT</code></td><td>자식이 있으면 지우기를 거절한다</td><td>지우면 안 되는 이력: 회원 → 주문</td></tr>
+        <tr><td><code>NO ACTION</code>(기본값)</td><td>거절한다. 다만 검사를 트랜잭션 끝까지 미룰 수 있다</td><td>RESTRICT와 같되 검사 시점을 늦추고 싶을 때</td></tr>
+      </tbody>
+    </table></div>
+    <p>PostgreSQL에서 RESTRICT와 NO ACTION의 차이는 검사 시점뿐이다. NO ACTION은 제약을 <code>DEFERRABLE</code>로 선언하면 커밋 때까지 검사를 미룰 수 있고, RESTRICT는 즉시 검사한다. MySQL의 InnoDB에서는 둘이 같다. 이 밖에 <code>SET DEFAULT</code>가 있고, 부모의 키 값을 바꿀 때의 동작은 <code>ON UPDATE</code>로 따로 정한다. 대리 키는 바뀌지 않으므로 ON UPDATE를 고민할 일이 적다는 것도 대리 키의 장점이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 820 370" style="min-width:600px" role="img" aria-label="책다락 미니의 표 열한 개와 외래 키 화살표, 화살표마다 붙은 ON DELETE 규칙"><path d="M750 336 v18 h48 v-41 h-18" class="s-line" fill="none" stroke-width="1.5"/><polygon points="780,313 788,309 788,317" style="fill:var(--text-dim)"/><text x="746" y="366" text-anchor="end" class="t-dim" style="font-size:11px">NO ACTION</text><line x1="515" y1="209" x2="515" y2="278" class="s-line" stroke-width="1.6"/><polygon points="515,287 510.5,278 519.5,278" class="" style="fill:var(--text-dim)"/><rect x="478.5" y="239" width="73" height="17" rx="4" class="f-surface"/><text x="515" y="252" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">NO ACTION</text><line x1="553" y1="209" x2="659.6" y2="281.9" class="s-line" stroke-width="1.6"/><polygon points="667,287 657.1,285.6 662.1,278.2" class="" style="fill:var(--text-dim)"/><rect x="573.5" y="239" width="73" height="17" rx="4" class="f-surface"/><text x="610" y="252" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">NO ACTION</text><line x1="347" y1="287" x2="465.3" y2="213.7" class="s-acc" stroke-width="1.6"/><polygon points="473,209 467.7,217.5 462.9,209.9" class="f-acc"/><rect x="380.5" y="239" width="59" height="17" rx="4" class="f-surface"/><text x="410" y="252" text-anchor="middle" class="t-acc t-mono" style="font-size:11px">CASCADE</text><line x1="227" y1="313" x2="182" y2="313" class="s-line" stroke-width="1.6"/><polygon points="173,313 182,308.5 182,317.5" class="" style="fill:var(--text-dim)"/><rect x="163.5" y="304" width="73" height="17" rx="4" class="f-surface"/><text x="200" y="317" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">NO ACTION</text><line x1="227" y1="53" x2="182" y2="53" class="s-line" stroke-width="1.6"/><polygon points="173,53 182,48.5 182,57.5" class="" style="fill:var(--text-dim)"/><rect x="167" y="44" width="66" height="17" rx="4" class="f-surface"/><text x="200" y="57" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">RESTRICT</text><line x1="437" y1="53" x2="392" y2="53" class="s-acc" stroke-width="1.6"/><polygon points="383,53 392,48.5 392,57.5" class="f-acc"/><rect x="380.5" y="44" width="59" height="17" rx="4" class="f-surface"/><text x="410" y="57" text-anchor="middle" class="t-acc t-mono" style="font-size:11px">CASCADE</text><line x1="515" y1="79" x2="515" y2="148" class="s-line" stroke-width="1.6"/><polygon points="515,157 510.5,148 519.5,148" class="" style="fill:var(--text-dim)"/><rect x="478.5" y="109" width="73" height="17" rx="4" class="f-surface"/><text x="515" y="122" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">NO ACTION</text><line x1="173" y1="183" x2="428" y2="183" class="s-acc" stroke-width="1.6"/><polygon points="437,183 428,187.5 428,178.5" class="f-acc"/><rect x="275.5" y="174" width="59" height="17" rx="4" class="f-surface"/><text x="305" y="187" text-anchor="middle" class="t-acc t-mono" style="font-size:11px">CASCADE</text><line x1="95" y1="157" x2="95" y2="88" class="s-line" stroke-width="1.6"/><polygon points="95,79 99.5,88 90.5,88" class="" style="fill:var(--text-dim)"/><rect x="62" y="109" width="66" height="17" rx="4" class="f-surface"/><text x="95" y="122" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">SET NULL</text><line x1="667" y1="79" x2="560.4" y2="151.9" class="s-acc" stroke-width="1.6"/><polygon points="553,157 557.9,148.2 562.9,155.6" class="f-acc"/><rect x="580.5" y="109" width="59" height="17" rx="4" class="f-surface"/><text x="610" y="122" text-anchor="middle" class="t-acc t-mono" style="font-size:11px">CASCADE</text><line x1="705" y1="79" x2="705" y2="148" class="s-line" stroke-width="1.6"/><polygon points="705,157 700.5,148 709.5,148" class="" style="fill:var(--text-dim)"/><rect x="668.5" y="109" width="73" height="17" rx="4" class="f-surface"/><text x="705" y="122" text-anchor="middle" class="t-dim t-mono" style="font-size:11px">NO ACTION</text><rect x="20" y="30" width="150" height="46" rx="8" class="f-elev s-line"/><text x="95" y="50" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">members</text><text x="95" y="67" text-anchor="middle" class="t-dim" style="font-size:11.5px">12행</text><rect x="230" y="30" width="150" height="46" rx="8" class="f-elev s-line"/><text x="305" y="50" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">orders</text><text x="305" y="67" text-anchor="middle" class="t-dim" style="font-size:11.5px">32행</text><rect x="440" y="30" width="150" height="46" rx="8" class="f-elev s-line"/><text x="515" y="50" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">order_items</text><text x="515" y="67" text-anchor="middle" class="t-dim" style="font-size:11.5px">55행</text><rect x="630" y="30" width="150" height="46" rx="8" class="f-elev s-line"/><text x="705" y="50" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">stock</text><text x="705" y="67" text-anchor="middle" class="t-dim" style="font-size:11.5px">33행</text><rect x="20" y="160" width="150" height="46" rx="8" class="f-elev s-line"/><text x="95" y="180" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">reviews</text><text x="95" y="197" text-anchor="middle" class="t-dim" style="font-size:11.5px">22행</text><rect x="440" y="160" width="150" height="46" rx="8" class="f-elev s-line"/><text x="515" y="180" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">books</text><text x="515" y="197" text-anchor="middle" class="t-dim" style="font-size:11.5px">16행</text><rect x="630" y="160" width="150" height="46" rx="8" class="f-elev s-line"/><text x="705" y="180" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">warehouses</text><text x="705" y="197" text-anchor="middle" class="t-dim" style="font-size:11.5px">3행</text><rect x="20" y="290" width="150" height="46" rx="8" class="f-elev s-line"/><text x="95" y="310" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">authors</text><text x="95" y="327" text-anchor="middle" class="t-dim" style="font-size:11.5px">10행</text><rect x="230" y="290" width="150" height="46" rx="8" class="f-elev s-line"/><text x="305" y="310" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">book_authors</text><text x="305" y="327" text-anchor="middle" class="t-dim" style="font-size:11.5px">23행</text><rect x="440" y="290" width="150" height="46" rx="8" class="f-elev s-line"/><text x="515" y="310" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">publishers</text><text x="515" y="327" text-anchor="middle" class="t-dim" style="font-size:11.5px">5행</text><rect x="630" y="290" width="150" height="46" rx="8" class="f-elev s-line"/><text x="705" y="310" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">categories</text><text x="705" y="327" text-anchor="middle" class="t-dim" style="font-size:11.5px">10행</text></svg></div>
+      <figcaption><b>그림 2-3.</b> 책다락 미니의 외래 키. 화살표는 자식에서 부모로 향하고, 글자는 ON DELETE 규칙이다(NO ACTION은 기본값). 칸 아래 숫자는 행 수다. 분류(categories)는 상위 분류를 가리키는 자기 참조 외래 키가 있다. 그림에 없는 직원 표(employees)도 상사를 가리키는 자기 참조 외래 키를 갖는다.</figcaption>
+    </figure>
+    <p>규칙은 사슬처럼 번진다. 회원을 지우는데 orders가 CASCADE라면 그 회원의 주문이 지워지고, 주문이 지워지면 order_items의 CASCADE를 따라 주문 상품도 지워진다. 한 줄을 지웠는데 수십 줄이 사라질 수 있다. 반대로 한 사슬 안에 RESTRICT가 하나라도 걸리면 문장 전체가 거절된다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">책다락 미니에서 회원 4번(주문 4건, 리뷰 3건)을 지우면? orders는 RESTRICT, reviews는 SET NULL이다.</p><p class="wi-hint">아래 시뮬레이터에서 ‘회원 4’를 고르고 기본 규칙 그대로 실행해 보자.</p><div class="opts">
+      <button class="opt">회원이 지워지고 리뷰 3건의 작성자가 NULL이 된다</button><button class="opt">회원과 주문 4건, 리뷰 3건이 모두 지워진다</button><button class="opt" data-correct>아무것도 바뀌지 않는다. 주문이 있어 거절된다</button>
+    </div><div class="quiz-exp">RESTRICT 하나가 문장 전체를 막는다. 리뷰의 SET NULL도 실행되지 않는다. 문장 하나는 전부 되거나 전혀 안 되기 때문이다. orders 규칙을 CASCADE로 바꾸면 주문 4건과 그 주문 상품 10행이 지워지고 리뷰 3건의 작성자는 NULL이 된다.</div></div>
+
+    <div class="sim" id="sim-fk">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>부모 행을 지울 때: CASCADE vs SET NULL vs RESTRICT</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>지울 부모 행</span><div class="seg" id="fk-parent"><button data-value="members:4" class="on">회원 4</button><button data-value="members:10">회원 10</button><button data-value="books:1">책 1</button><button data-value="orders:101">주문 101</button><button data-value="employees:2">직원 2</button></div></div>
+      </div>
+      <div class="fk-rules" id="fk-rules"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="fk-run">DELETE 실행</button><button class="btn" id="fk-default">스키마의 원래 규칙으로</button></div>
+      </div>
+      <div class="sim-panel">
+        <div class="vars" id="fk-sql" style="border-top:0;padding:0 0 8px"></div>
+        <div id="fk-out"></div>
+        <h4 style="margin:14px 0 6px;font-size:14px">모든 외래 키를 같은 규칙으로 두면</h4>
+        <div class="table-wrap"><table class="mini fk-cmp" id="fk-cmp"></table></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과</span><span class="v" id="fk-o1">—</span></div>
+        <div class="stat"><span class="k">함께 지워진 행</span><span class="v" id="fk-o2">—</span></div>
+        <div class="stat"><span class="k">NULL로 바뀐 외래 키</span><span class="v" id="fk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 회원 4를 원래 규칙으로 지우면 RESTRICT에 막힌다. orders만 CASCADE로 바꾸면 주문과 주문 상품이 사슬로 지워지고 리뷰는 작성자만 NULL이 된다. ② 책 1에서 order_items를 SET NULL로 두면 거절된다. book_id가 기본 키의 일부라 NULL이 될 수 없기 때문이다. ③ 직원 2(개발팀장)는 자기 참조다. CASCADE면 부하의 부하까지 지워진다. ④ 아래 비교표는 모든 외래 키를 한 규칙으로 통일했을 때를 보여 준다. <b>모형:</b> 규칙을 바꾼 책다락 미니의 사본에서 <code>DB.sql</code>로 DELETE를 실제로 실행하고, 표마다 행 수와 NULL 수를 전후로 센다.</div>
+    </div>
+  </section>
+
+  <section id="null">
+    <h2>NULL과 3값 논리</h2>
+    <p>회원 8번 윤태오의 전화번호 칸에는 아무 값도 없다. 전화번호가 없는 것일까, 있는데 알려 주지 않은 것일까? 책 16의 가격이 비어 있는 것은 아직 정하지 않았기 때문이다. 탈퇴한 회원의 리뷰에서 작성자 칸이 비어 있는 것은 그 회원이 더는 없기 때문이다. SQL은 이 모든 경우를 <span class="term">널</span><span class="en">(NULL)</span> 하나로 나타낸다. NULL은 값이 아니라 <b>값이 없다는 표시</b>다. 0도, 빈 문자열도 아니다.</p>
+    <p>NULL과 비교하면 어떻게 될까? 전화번호를 모르는 회원에게 <code>phone = '010-0000-0001'</code>을 물으면 참이라고도 거짓이라고도 할 수 없다. 그래서 SQL은 참(TRUE)과 거짓(FALSE)에 더해 <b>UNKNOWN</b>이라는 세 번째 참값을 쓴다. 이것이 <span class="term">3값 논리</span><span class="en">(three-valued logic)</span>다. NULL이 낀 비교(=, &lt;&gt;, &lt;, &gt;…)와 산술은 모두 UNKNOWN 또는 NULL이 된다. <code>NULL = NULL</code>도 TRUE가 아니라 UNKNOWN이다. 모르는 두 값이 같은지는 모르기 때문이다.</p>
+    <p>AND·OR·NOT은 UNKNOWN을 “TRUE일 수도 FALSE일 수도 있는 값”으로 보고 계산한다. FALSE AND (무엇이든)은 FALSE이고, TRUE OR (무엇이든)은 TRUE다. 나머지에서 UNKNOWN이 끼면 결과도 UNKNOWN이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 720 160" style="min-width:600px" role="img" aria-label="TRUE, FALSE, UNKNOWN에 대한 AND, OR, NOT의 진리표"><text x="142" y="22" text-anchor="middle" class="t" style="font-weight:700">x AND y (왼쪽이 x, 위가 y)</text><text x="109" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">TRUE</text><text x="175" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">FALSE</text><text x="241" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="43" y="80" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">TRUE</text><rect x="76" y="60" width="66" height="30" class="f-ok-soft s-line"/><text x="109" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="142" y="60" width="66" height="30" class="f-bad-soft s-line"/><text x="175" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="208" y="60" width="66" height="30" class="f-warn-soft s-line"/><text x="241" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="43" y="110" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">FALSE</text><rect x="76" y="90" width="66" height="30" class="f-bad-soft s-line"/><text x="109" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="142" y="90" width="66" height="30" class="f-bad-soft s-line"/><text x="175" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="208" y="90" width="66" height="30" class="f-bad-soft s-line"/><text x="241" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><text x="43" y="140" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="76" y="120" width="66" height="30" class="f-warn-soft s-line"/><text x="109" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="142" y="120" width="66" height="30" class="f-bad-soft s-line"/><text x="175" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="208" y="120" width="66" height="30" class="f-warn-soft s-line"/><text x="241" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="422" y="22" text-anchor="middle" class="t" style="font-weight:700">x OR y</text><text x="389" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">TRUE</text><text x="455" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">FALSE</text><text x="521" y="52" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="323" y="80" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">TRUE</text><rect x="356" y="60" width="66" height="30" class="f-ok-soft s-line"/><text x="389" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="422" y="60" width="66" height="30" class="f-ok-soft s-line"/><text x="455" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="488" y="60" width="66" height="30" class="f-ok-soft s-line"/><text x="521" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><text x="323" y="110" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">FALSE</text><rect x="356" y="90" width="66" height="30" class="f-ok-soft s-line"/><text x="389" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="422" y="90" width="66" height="30" class="f-bad-soft s-line"/><text x="455" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="488" y="90" width="66" height="30" class="f-warn-soft s-line"/><text x="521" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="323" y="140" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="356" y="120" width="66" height="30" class="f-ok-soft s-line"/><text x="389" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="422" y="120" width="66" height="30" class="f-warn-soft s-line"/><text x="455" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="488" y="120" width="66" height="30" class="f-warn-soft s-line"/><text x="521" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><text x="636" y="22" text-anchor="middle" class="t" style="font-weight:700">NOT x</text><text x="603" y="80" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">TRUE</text><rect x="636" y="60" width="66" height="30" class="f-bad-soft s-line"/><text x="669" y="80" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><text x="603" y="110" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">FALSE</text><rect x="636" y="90" width="66" height="30" class="f-ok-soft s-line"/><text x="669" y="110" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><text x="603" y="140" text-anchor="middle" class="t-mono t-dim" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="636" y="120" width="66" height="30" class="f-warn-soft s-line"/><text x="669" y="140" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text></svg></div>
+      <figcaption><b>그림 2-4.</b> 3값 논리의 진리표. 칸의 값은 이 책의 SQL 엔진으로 <code>SELECT x AND y</code> 등을 실제로 계산한 것이다. UNKNOWN을 0.5, TRUE를 1, FALSE를 0으로 두면 AND는 최솟값, OR는 최댓값, NOT은 1에서 빼기와 같다.</figcaption>
+    </figure>
+    <p>가장 중요한 규칙은 이것이다. <b>WHERE와 HAVING, 조인의 ON은 조건이 TRUE인 행만 남긴다.</b> FALSE인 행도 UNKNOWN인 행도 버린다. 그래서 다음 두 질의의 결과를 합쳐도 전체 회원 12명이 되지 않는다.</p>
+<pre class="codebox"><span class="k">SELECT</span> name <span class="k">FROM</span> members <span class="k">WHERE</span> phone &lt;&gt; <span class="s">'010-0000-0001'</span>;        <span class="c">-- 7행</span>
+<span class="k">SELECT</span> name <span class="k">FROM</span> members <span class="k">WHERE NOT</span> (phone &lt;&gt; <span class="s">'010-0000-0001'</span>);  <span class="c">-- 1행</span>
+<span class="k">SELECT</span> name <span class="k">FROM</span> members <span class="k">WHERE</span> phone <span class="k">IS NULL</span>;                    <span class="c">-- 나머지 4행</span></pre>
+    <p>NULL인지 물으려면 <code>= NULL</code>이 아니라 <code>IS NULL</code>을 쓴다. <code>email = NULL</code>은 모든 행에서 UNKNOWN이라 아무 행도 돌려주지 않는다. NULL끼리도 같다고 보고 싶을 때는 <code>IS NOT DISTINCT FROM</code>을 쓴다. 이 비교는 늘 TRUE나 FALSE를 돌려준다. 앞 절에서 CHECK는 UNKNOWN을 통과시킨다고 했다. WHERE는 UNKNOWN을 버리고 CHECK는 통과시킨다는 비대칭을 기억하자. NULL이 집계 함수와 NOT IN에서 만드는 함정은 <a href="sql.html">4장</a>과 <a href="join.html">5장</a>에서 다룬다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">회원 12명 중 전화번호가 NULL인 회원이 4명이다. <code>WHERE phone &lt;&gt; '010-0000-0001'</code>은 몇 행을 돌려줄까?</p><p class="wi-hint">아래 탐색기의 첫 예제로 확인하자.</p><div class="opts">
+      <button class="opt">11행. 그 번호인 회원 1명만 빠진다</button><button class="opt" data-correct>7행. NULL인 4명도 빠진다</button><button class="opt">8행. NULL은 다르다고 보므로 4명이 들어간다</button>
+    </div><div class="quiz-exp">회원 1의 행은 FALSE, 전화번호가 NULL인 4명의 행은 UNKNOWN이고, WHERE는 TRUE인 행만 남긴다. 12 − 1 − 4 = 7행이다. NULL인 회원까지 포함하려면 <code>OR phone IS NULL</code>을 더하거나 <code>phone IS DISTINCT FROM '010-0000-0001'</code>을 쓴다.</div></div>
+
+    <div class="sim" id="sim-3vl">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>3값 논리 탐색기: 어떤 행이 WHERE를 통과하나</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제 조건</span><div class="seg" id="tv-pre"><button data-value="0" class="on">phone &lt;&gt; 값</button><button data-value="1">email = NULL</button><button data-value="2">email IS NULL</button><button data-value="3">AND</button><button data-value="4">OR</button><button data-value="5">IS DISTINCT FROM</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="tv-cond" spellcheck="false" rows="2">phone &lt;&gt; '010-0000-0001'</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="tv-run">조건 평가</button></div>
+        <div class="vars" id="tv-sql" style="border-top:0;padding:8px 0 0"></div>
+        <div class="scrollbox" id="tv-view"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">TRUE: WHERE 조건</span><span class="v" id="tv-o1">—</span></div>
+        <div class="stat"><span class="k">FALSE: WHERE NOT (조건)</span><span class="v" id="tv-o2">—</span></div>
+        <div class="stat"><span class="k">UNKNOWN: 둘 다에서 빠짐</span><span class="v" id="tv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① <code>email = NULL</code>은 모든 행이 UNKNOWN이다. WHERE로도 WHERE NOT으로도 한 행도 나오지 않는다. ② AND 예제에서 FALSE인 쪽이 있으면 다른 쪽이 NULL이어도 FALSE가 된다. ③ 조건을 직접 고쳐 보자. 회원 표의 열(member_id, name, email, phone, city, joined_at, grade)을 쓸 수 있다. <b>모형:</b> 행마다 <code>CASE WHEN (조건) THEN 'TRUE' WHEN NOT (조건) THEN 'FALSE' ELSE 'UNKNOWN' END</code>를 <code>DB.sql</code>로 계산한다. TRUE 수는 <code>WHERE 조건</code>의 행 수와 같다.</div>
+    </div>
+
+    <p>3값 논리는 머리로 계산하는 연습이 필요하다. NULL이 낀 비교가 UNKNOWN이 된다는 것만 기억하면 나머지는 진리표를 따른다. 특히 <code>IN</code> 목록에 NULL이 섞이면 결과가 FALSE가 아니라 UNKNOWN이 되기 쉽다. <code>x IN (1, 2, NULL)</code>은 <code>x = 1 OR x = 2 OR x = NULL</code>과 같기 때문이다.</p>
+    <div class="sim" id="sim-3vlq">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 조건의 참값은?</h3></div>
+      <div class="q3" id="q3-q"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="q3-t">TRUE</button><button class="btn" id="q3-f">FALSE</button><button class="btn" id="q3-u">UNKNOWN</button></div>
+        <div class="btn-row"><button class="btn" id="q3-hint">힌트</button><button class="btn primary" id="q3-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="q3-msg">세 참값 중 하나를 고르자.</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="q3-o1">—</span></div>
+        <div class="stat"><span class="k">연속으로 맞힌 수</span><span class="v" id="q3-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 변수 a, b, c의 값(정수 또는 NULL)과 조건 하나가 나온다. 조건의 참값을 고른다. 채점은 값을 넣은 조건을 <code>DB.sql</code>로 실제로 계산한 결과와 비교한다. 틀리면 조건을 이루는 비교 하나하나의 참값을 보여 준다. 힌트는 첫 비교의 참값을 알려 준다.</div>
+    </div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>릴레이션은 도메인들의 카티션 곱의 부분집합, 곧 튜플의 집합이다. 속성 수가 차수, 튜플 수가 카디널리티다. 집합이므로 행의 순서와 중복이 없고, 속성은 이름으로 가리킨다.</li>
+    <li>SQL의 표와 결과는 중복을 허용하는 백이고, ORDER BY 없이는 순서가 없으며, NULL이 있다는 점에서 릴레이션과 다르다.</li>
+    <li>슈퍼키는 행을 하나로 가리키는 속성 집합, 후보 키는 최소인 슈퍼키, 기본 키는 그중 고른 하나, 대체 키는 나머지다. 키는 업무 규칙이며 인스턴스로는 반증만 할 수 있다.</li>
+    <li>자연 키는 바뀌거나 없거나 생각보다 유일하지 않을 수 있다. 흔한 설계는 대리 키를 기본 키로 두고 자연 키에 UNIQUE를 거는 것이다.</li>
+    <li>무결성 제약(PRIMARY KEY·NOT NULL·UNIQUE·CHECK·REFERENCES)을 어기는 문장은 통째로 거절된다. UNIQUE는 NULL을 여러 개 허용하고, CHECK는 UNKNOWN을 통과시킨다.</li>
+    <li>외래 키 값은 부모에 있거나 NULL이어야 한다(참조 무결성). 부모를 지울 때 CASCADE는 자식을 연쇄로 지우고, SET NULL은 외래 키를 비우고, RESTRICT·NO ACTION은 거절한다.</li>
+    <li>NULL이 낀 비교는 UNKNOWN이고, WHERE는 TRUE인 행만 남긴다. NULL인지 물을 때는 IS NULL, NULL끼리 같다고 볼 때는 IS NOT DISTINCT FROM을 쓴다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>릴레이션 R(A, B, C)에서 {A, B}가 후보 키다. 다음 중 반드시 참인 것은?</p><div class="opts">
+      <button class="opt">{A}도 후보 키다</button><button class="opt" data-correct>{A, B, C}는 슈퍼키다</button><button class="opt">{A}는 슈퍼키다</button><button class="opt">{C}는 후보 키가 될 수 없다</button>
+    </div><div class="quiz-exp">슈퍼키에 속성을 더해도 슈퍼키다. 후보 키는 최소이므로 {A}나 {B} 혼자는 슈퍼키가 아니다. {C}는 {A, B}와 상관없이 따로 후보 키일 수도 있다(후보 키는 여러 개일 수 있다).</div></div>
+    <div class="quiz-q"><p><code>email VARCHAR(50) UNIQUE</code>인 열에 NULL 이메일을 가진 회원을 세 명 넣었다. PostgreSQL에서 결과는?</p><div class="opts">
+      <button class="opt">두 번째 회원부터 거절된다</button><button class="opt">세 번째 회원만 거절된다</button><button class="opt">NULL은 빈 문자열로 바뀌어 저장된다</button><button class="opt" data-correct>세 명 모두 들어간다</button>
+    </div><div class="quiz-exp">UNIQUE는 NULL이 아닌 값끼리만 비교한다. NULL은 서로 같다고 볼 수 없으므로 여러 개 들어갈 수 있다. PostgreSQL 15부터는 UNIQUE NULLS NOT DISTINCT로 하나만 허용하게 바꿀 수 있다. NULL은 빈 문자열과 다르다.</div></div>
+    <div class="quiz-q"><p>reviews.member_id가 <code>ON DELETE SET NULL</code>, orders.member_id가 <code>ON DELETE CASCADE</code>, order_items.order_id가 <code>ON DELETE CASCADE</code>다. 주문 2건(주문 상품 3행), 리뷰 1건이 있는 회원을 지우면 함께 사라지는 행은 몇 개인가(회원 행 제외)?</p><div class="opts">
+      <button class="opt">2개</button><button class="opt" data-correct>5개</button><button class="opt">6개</button><button class="opt">0개. 리뷰가 있어 거절된다</button>
+    </div><div class="quiz-exp">주문 2건이 CASCADE로 지워지고, 그 주문의 주문 상품 3행이 다시 CASCADE로 지워져 5행이다. 리뷰는 지워지지 않고 작성자만 NULL이 된다. SET NULL은 거절하지 않는다.</div></div>
+    <div class="quiz-q"><p><code>CHECK (rating BETWEEN 1 AND 5)</code>인 열에 NULL을 넣으려 한다(NOT NULL은 없다). 결과는?</p><div class="opts">
+      <button class="opt">거절된다. NULL은 1과 5 사이가 아니다</button><button class="opt">0으로 바뀌어 저장된다</button><button class="opt" data-correct>받아들여진다. 조건이 UNKNOWN이면 CHECK는 통과시킨다</button><button class="opt">경고와 함께 3으로 저장된다</button>
+    </div><div class="quiz-exp">NULL BETWEEN 1 AND 5는 UNKNOWN이고, CHECK는 조건이 FALSE일 때만 막는다. 값을 반드시 받으려면 NOT NULL을 함께 걸어야 한다. WHERE는 UNKNOWN을 버리지만 CHECK는 통과시킨다는 비대칭이다.</div></div>
+    <div class="quiz-q"><p>a = 3, b = NULL일 때 <code>a &gt; 1 OR b = 2</code>와 <code>a &gt; 5 OR b = 2</code>의 참값은 각각?</p><div class="opts">
+      <button class="opt">UNKNOWN, UNKNOWN</button><button class="opt">TRUE, FALSE</button><button class="opt">TRUE, TRUE</button><button class="opt" data-correct>TRUE, UNKNOWN</button>
+    </div><div class="quiz-exp">b = 2는 b가 NULL이라 UNKNOWN이다. 첫 식은 TRUE OR UNKNOWN = TRUE(한쪽이 TRUE면 OR는 TRUE)이고, 둘째 식은 FALSE OR UNKNOWN = UNKNOWN이다. WHERE에 둘째 식을 쓰면 이 행은 버려진다.</div></div>
+    <div class="quiz-q"><p>책 표의 기본 키를 고른다. 대부분의 책에 ISBN이 있지만 출간 예정 도서와 개인 출판물에는 없다. 가장 알맞은 설계는?</p><div class="opts">
+      <button class="opt" data-correct>정수 대리 키를 기본 키로 두고 isbn에는 UNIQUE를 건다</button><button class="opt">ISBN을 기본 키로 두고 없는 책은 'NONE'을 넣는다</button><button class="opt">(제목, 저자)를 기본 키로 둔다</button><button class="opt">기본 키 없이 둔다</button>
+    </div><div class="quiz-exp">ISBN은 없는 경우가 있어 기본 키가 될 수 없고(개체 무결성), 'NONE' 같은 가짜 값은 UNIQUE와 충돌하며 의미도 망가진다. (제목, 저자)는 같은 제목의 다른 판이 있어 유일하지 않을 수 있다. 기본 키가 없으면 행을 가리킬 수도 외래 키로 참조할 수도 없다.</div></div>
+    <div class="quiz-q"><p>다음 중 회원 표에서 전화번호가 없는 회원을 바르게 찾는 질의는?</p><div class="opts">
+      <button class="opt"><code>WHERE phone = NULL</code></button><button class="opt"><code>WHERE phone = ''</code></button><button class="opt" data-correct><code>WHERE phone IS NULL</code></button><button class="opt"><code>WHERE NOT (phone &lt;&gt; NULL)</code></button>
+    </div><div class="quiz-exp">phone = NULL과 phone &lt;&gt; NULL은 모든 행에서 UNKNOWN이고, NOT UNKNOWN도 UNKNOWN이라 아무 행도 나오지 않는다. 빈 문자열은 NULL과 다른 값이다. IS NULL만 NULL인 행에서 TRUE를 돌려준다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const cellText = (v) => (v === null ? '<span class="null">NULL</span>' : esc(v));
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function bitsOf(m, n) { const out = []; for (let i = 0; i < n; i++) if (m & (1 << i)) out.push(i); return out; }
+  function dupPair(rows, cols) {
+    const seen = new Map();
+    for (let i = 0; i < rows.length; i++) { const k = JSON.stringify(cols.map((c) => rows[i][c])); if (seen.has(k)) return [seen.get(k), i]; seen.set(k, i); }
+    return null;
+  }
+  function instanceKeys(rows, n) {
+    const uniq = [];
+    for (let m = 1; m < 1 << n; m++) if (!dupPair(rows, bitsOf(m, n))) uniq.push(m);
+    return uniq.filter((m) => !uniq.some((u) => u !== m && (u & m) === u)).sort((a, b) => bitsOf(a, n).length - bitsOf(b, n).length || a - b).map((m) => bitsOf(m, n));
+  }
+  function keyRelation(seed) {
+    const r = DB.rng(seed), n = 5, R = 6;
+    for (let tries = 0; ; tries++) {
+      const dom = [2, 3, 3, 4, 6].map((d) => d + r.int(2));
+      const rows = [];
+      for (let i = 0; i < R; i++) rows.push(dom.map((d) => 1 + r.int(d)));
+      if (dupPair(rows, [0, 1, 2, 3, 4])) continue;
+      const keys = instanceKeys(rows, n);
+      if ((keys.length >= 2 && keys.length <= 5 && keys.every((k) => k.length >= 2)) || tries > 200) return { cols: ["A", "B", "C", "D", "E"], rows, keys };
+    }
+  }
+  function judgeKey(rel, cols) {
+    const L = (cs) => "{" + cs.map((i) => rel.cols[i]).join(", ") + "}";
+    if (!cols.length) return { ok: false, why: "속성을 하나 이상 골라야 한다." };
+    const d = dupPair(rel.rows, cols);
+    if (d) return { ok: false, pair: d, why: `${d[0] + 1}행과 ${d[1] + 1}행이 ${L(cols)}에서 값이 같다. 유일하지 않다.` };
+    for (const i of cols) { const sub = cols.filter((x) => x !== i); if (sub.length && !dupPair(rel.rows, sub)) return { ok: false, why: `${L(cols)}는 유일하지만 최소가 아니다. ${rel.cols[i]}를 빼도 ${L(sub)}가 유일하다.` }; }
+    return { ok: true, why: `${L(cols)}는 유일하고, 속성을 하나라도 빼면 겹친다.` };
+  }
+  function fkList() {
+    const db = DB.sample(), out = [];
+    Object.values(db.tables).forEach((t) => t.fks.forEach((f) => out.push({ key: t.name + "." + f.cols.join(","), table: t.name, col: f.cols[0], ref: f.refTable, onDelete: f.onDelete, notNull: t.columns.find((c) => c.name === f.cols[0]).notNull })));
+    return out;
+  }
+  function fkRun(table, pkVal, rules) {
+    const db = DB.sample();
+    Object.values(db.tables).forEach((t) => t.fks.forEach((f) => { const k = t.name + "." + f.cols.join(","); if (rules && rules[k]) f.onDelete = rules[k]; }));
+    const snap = () => {
+      const o = {};
+      Object.values(db.tables).forEach((t) => { o[t.name] = { n: t.rows.length, nulls: t.fks.reduce((s, f) => { const i = t.columns.findIndex((c) => c.name === f.cols[0]); return s + t.rows.filter((r) => r[i] === null).length; }, 0) }; });
+      return o;
+    };
+    const before = snap(), pk = db.tables[table].pk[0];
+    const r = DB.sql(`DELETE FROM ${table} WHERE ${pk} = ${pkVal}`, db), after = snap();
+    const effects = Object.keys(before).map((t) => ({ table: t, deleted: before[t].n - after[t].n, nulled: after[t].nulls - before[t].nulls })).filter((e) => e.deleted || e.nulled);
+    const chained = effects.reduce((s, e) => s + (e.table === table ? e.deleted - 1 : e.deleted), 0);
+    return { ok: r.ok, error: r.error || "", message: r.message || "", effects, chained: r.ok ? chained : 0, nulled: effects.reduce((s, e) => s + e.nulled, 0) };
+  }
+  function tvOf(expr) {
+    const r = DB.sql(`SELECT CASE WHEN (${expr}) THEN 'TRUE' WHEN NOT (${expr}) THEN 'FALSE' ELSE 'UNKNOWN' END`, DB.createDB());
+    return r.ok ? r.rows[0][0] : null;
+  }
+  function subst(expr, vals) {
+    return expr.replace(/\b([abc])\b/g, (m, v) => (vals[v] === null ? "NULL" : String(vals[v])));
+  }
+  function make3vl(seed) {
+    const r = DB.rng(seed), pickV = () => (r() < 0.35 ? null : 1 + r.int(3));
+    const vals = { a: pickV(), b: pickV(), c: pickV() };
+    if (vals.a !== null && vals.b !== null && vals.c !== null) vals["abc"[r.int(3)]] = null;
+    const ATOMS = ["a = b", "a > 1", "b <> 2", "c IS NULL", "a IN (1, 2, NULL)", "b NOT IN (1, NULL)", "a = NULL", "c >= a", "b IS NOT NULL", "c < 3"];
+    const a1 = ATOMS[r.int(ATOMS.length)], a2 = ATOMS[(ATOMS.indexOf(a1) + 1 + r.int(ATOMS.length - 1)) % ATOMS.length];
+    const form = r.int(5), atoms = form < 2 ? [a1] : [a1, a2];
+    const text = [a1, `NOT (${a1})`, `${a1} AND ${a2}`, `${a1} OR ${a2}`, `NOT (${a1} OR ${a2})`][form];
+    const answer = tvOf(subst(text, vals));
+    return { vals, form, atoms, text, answer, atomTV: atoms.map((a) => tvOf(subst(a, vals))) };
+  }
+  function judge3vl(q, ans) {
+    if (ans === q.answer) return { ok: true, why: `맞다. ${q.text}은(는) ${q.answer}다.` };
+    const parts = q.atoms.map((a, i) => `${a} → ${q.atomTV[i]}`).join(", ");
+    return { ok: false, why: `틀렸다. 답은 ${q.answer}다. ${parts}.` };
+  }
+
+  /* ---------- 키 시험 ---------- */
+  {
+    let table = "members", pick = new Set(), db = DB.sample();
+    const draw = () => {
+      const t = db.tables[table], cols = t.columns.map((c) => c.name), rows = t.rows, sel = [...pick].sort((a, b) => a - b);
+      $("ky-cols").innerHTML = cols.map((c, i) => `<button class="kchip${pick.has(i) ? " on" : ""}" data-i="${i}">${esc(c)}</button>`).join("");
+      const d = sel.length ? dupPair(rows, sel) : null;
+      const dupKey = d ? JSON.stringify(sel.map((c) => rows[d[0]][c])) : null;
+      $("ky-view").innerHTML = `<table class="mini"><thead><tr><th>#</th>${cols.map((c, i) => `<th class="${pick.has(i) ? "on" : ""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r, ri) => `<tr class="${dupKey && JSON.stringify(sel.map((c) => r[c])) === dupKey ? "dup" : ""}"><td class="num">${ri + 1}</td>${r.map((v, i) => `<td class="${pick.has(i) ? "on" : ""}">${cellText(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      let distinct = "—";
+      if (sel.length) { const r = DB.sql(`SELECT COUNT(*) FROM (SELECT DISTINCT ${sel.map((i) => cols[i]).join(", ")} FROM ${table}) t`, db); distinct = r.ok ? r.rows[0][0] : "—"; }
+      ST.stat("ky-o1", sel.length ? `${distinct} / ${rows.length}` : "—");
+      const hasNull = sel.some((i) => rows.some((r) => r[i] === null));
+      let msg;
+      if (!sel.length) msg = "속성을 눌러 골라 보자.";
+      else if (d) msg = `<b style="color:var(--bad)">반증됨</b>: 빨간 행들이 고른 속성에서 값이 같다. 키가 아니다.`;
+      else {
+        const minimal = sel.every((i) => sel.length === 1 || dupPair(rows, sel.filter((x) => x !== i)));
+        msg = `<b style="color:var(--ok)">이 인스턴스에서는 유일</b>${minimal ? "하고 최소다" : "하지만 최소가 아니다(빼도 되는 속성이 있다)"}. 그래도 키라는 증명은 아니다.${hasNull ? " NULL이 있어 기본 키로는 쓸 수 없다." : ""}`;
+      }
+      $("ky-verdict").innerHTML = `<span>${msg}</span>`;
+      const ik = instanceKeys(rows, cols.length).filter((k) => k.length <= 3);
+      ST.stat("ky-o2", ik.slice(0, 5).map((k) => "{" + k.map((i) => cols[i]).join(", ") + "}").join(" ") + (ik.length > 5 ? " …" : ""));
+      const decl = ["{" + t.pk.join(", ") + "}"].concat((t.uniques || []).map((u) => "{" + u.join(", ") + "} UNIQUE"));
+      ST.stat("ky-o3", decl.join(" · "));
+    };
+    $("ky-cols").addEventListener("click", (e) => { const b = e.target.closest(".kchip"); if (!b) return; const i = +b.dataset.i; if (pick.has(i)) pick.delete(i); else pick.add(i); draw(); });
+    ST.seg("ky-table", (v) => { table = v; pick = new Set(); draw(); });
+    $("ky-clear").onclick = () => { pick = new Set(); draw(); };
+    draw();
+  }
+
+  /* ---------- 직접 해보기: 최소 유일 집합 ---------- */
+  {
+    let seed = 1, rel = keyRelation(seed), pick = new Set(), found = [], right = 0, tries = 0, mark = null;
+    const L = (cs) => "{" + cs.map((i) => rel.cols[i]).join(", ") + "}";
+    const draw = () => {
+      $("kq-view").innerHTML = `<table class="mini"><thead><tr><th>#</th>${rel.cols.map((c, i) => `<th class="${pick.has(i) ? "on" : ""}">${c}</th>`).join("")}</tr></thead><tbody>${rel.rows.map((r, ri) => `<tr class="${mark && mark.includes(ri) ? "dup" : ""}"><td class="num">${ri + 1}</td>${r.map((v, i) => `<td class="num${pick.has(i) ? " on" : ""}">${v}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      $("kq-cols").innerHTML = rel.cols.map((c, i) => `<button class="kchip${pick.has(i) ? " on" : ""}" data-i="${i}">${c}</button>`).join("");
+      ST.stat("kq-o1", `${right} / ${tries}`);
+      ST.stat("kq-o2", `${found.length} / ${rel.keys.length}`);
+      ST.stat("kq-o3", found.length ? found.map(L).join(" ") : "—");
+    };
+    $("kq-cols").addEventListener("click", (e) => { const b = e.target.closest(".kchip"); if (!b) return; const i = +b.dataset.i; if (pick.has(i)) pick.delete(i); else pick.add(i); mark = null; draw(); });
+    $("kq-check").onclick = () => {
+      const cols = [...pick].sort((a, b) => a - b), j = judgeKey(rel, cols), msg = $("kq-msg");
+      tries++;
+      const dupe = found.some((k) => k.join() === cols.join());
+      if (j.ok && !dupe) { right++; found.push(cols); }
+      mark = j.pair || null;
+      msg.className = "practice-msg " + (j.ok ? "ok" : "bad");
+      msg.textContent = j.ok ? (dupe ? `${L(cols)}는 이미 찾았다.` : j.why + (found.length === rel.keys.length ? " 모두 찾았다!" : ` 남은 집합 ${rel.keys.length - found.length}개.`)) : j.why;
+      pick = new Set(); draw();
+    };
+    $("kq-hint").onclick = () => {
+      const rest = rel.keys.filter((k) => !found.some((f) => f.join() === k.join())), msg = $("kq-msg");
+      msg.className = "practice-msg";
+      msg.textContent = rest.length ? `힌트: 아직 찾지 못한 집합 하나는 속성 ${rest[0].length}개짜리이고 ${rel.cols[rest[0][0]]}를 포함한다.` : "모두 찾았다. 새 문제를 눌러 보자.";
+    };
+    $("kq-new").onclick = () => { seed++; rel = keyRelation(seed); pick = new Set(); found = []; mark = null; $("kq-msg").className = "practice-msg"; $("kq-msg").textContent = "속성을 눌러 고른 뒤 제출하자."; draw(); };
+    draw();
+  }
+
+  /* ---------- 제약 위반 ---------- */
+  {
+    const PRE = {
+      pk: "INSERT INTO members (member_id, name, city, joined_at) VALUES (1, '김하늘', '서울', '2025-07-01');",
+      pknull: "INSERT INTO members (member_id, name, city, joined_at) VALUES (NULL, '이름없음', '서울', '2025-07-01');",
+      uq: "INSERT INTO members (member_id, name, email, city, joined_at) VALUES (13, '김하늘', 'haneul@example.com', '서울', '2025-07-01');",
+      uqnull: "INSERT INTO members (member_id, name, email, city, joined_at) VALUES (13, '도하린', NULL, '서울', '2025-07-01'), (14, '서이안', NULL, '부산', '2025-07-02');",
+      ck: "UPDATE reviews SET rating = 6 WHERE review_id = 1;",
+      cknull: "INSERT INTO books (book_id, title, publisher_id, category_id, price) VALUES (17, '가격 미정 신간', 1, 5, NULL);",
+      nn: "INSERT INTO orders (order_id, member_id, status) VALUES (133, 5, 'paid');",
+      fk: "INSERT INTO orders VALUES (133, 99, '2025-07-01', 'paid');",
+      multi: "INSERT INTO stock VALUES (16, 1, 3), (16, 2, -1), (16, 3, 2);",
+    };
+    let db = DB.sample(), okN = 0, badN = 0;
+    const kind = (err) => (/기본 키/.test(err) ? "기본 키" : /UNIQUE/.test(err) ? "UNIQUE" : /CHECK/.test(err) ? "CHECK" : /NOT NULL/.test(err) ? "NOT NULL" : /외래 키/.test(err) ? "외래 키" : "문법·기타");
+    const run = () => {
+      const text = $("cn-sql").value, r = DB.sql(text, db);
+      if (r.ok) okN++; else badN++;
+      $("cn-out").innerHTML = DB.renderResult(r);
+      const m = /(?:INTO|UPDATE|FROM)\s+(\w+)/i.exec(text), t = m && db.tables[m[1]] ? m[1] : null;
+      if (t) {
+        const pk = db.tables[t].pk, cnt = DB.sql(`SELECT * FROM ${t} ORDER BY ${pk.join(", ")} DESC LIMIT 4`, db);
+        $("cn-table").innerHTML = `<div class="scale-note" style="margin-top:10px">${t}의 마지막 몇 행(키 내림차순)</div>` + DB.renderResult(cnt, { maxRows: 4 }).replace(/<div class="result-foot">[\s\S]*<\/div>$/, "");
+        ST.stat("cn-o3", db.tables[t].rows.length + "<small>행</small>");
+      } else { $("cn-table").innerHTML = ""; ST.stat("cn-o3", "—"); }
+      ST.stat("cn-o1", `${okN} / ${badN}`);
+      ST.stat("cn-o2", r.ok ? "없음(통과)" : kind(r.error));
+    };
+    ST.seg("cn-pre", (v) => { $("cn-sql").value = PRE[v]; run(); });
+    $("cn-run").onclick = run;
+    $("cn-reset").onclick = () => { db = DB.sample(); okN = badN = 0; run(); };
+    run();
+  }
+
+  /* ---------- 외래 키 규칙 ---------- */
+  {
+    const ALL = fkList(), RULES = ["cascade", "set null", "restrict"], NAME = { cascade: "CASCADE", "set null": "SET NULL", restrict: "RESTRICT", "no action": "NO ACTION" };
+    let parent = "members:4", rules = {};
+    const refs = () => ALL.filter((f) => f.ref === parent.split(":")[0]);
+    const drawRules = () => {
+      $("fk-rules").innerHTML = refs().map((f) => {
+        const cur = rules[f.key] || f.onDelete;
+        return `<div class="fk-rule"><code>${f.table}.${f.col} → ${f.ref}</code><div class="seg" data-k="${f.key}">${RULES.map((x) => `<button data-value="${x}" class="${cur === x || (cur === "no action" && x === "restrict") ? "on" : ""}">${NAME[x]}</button>`).join("")}</div><span class="scale-note">원래: ${NAME[f.onDelete]}${f.notNull ? " · NOT NULL 열" : ""}</span></div>`;
+      }).join("");
+    };
+    const effText = (R) => (R.effects.length ? R.effects.map((e) => `${e.table} ${e.deleted ? e.deleted + "행 삭제" : ""}${e.deleted && e.nulled ? ", " : ""}${e.nulled ? e.nulled + "행 NULL로" : ""}`).join(" · ") : "");
+    const run = () => {
+      const [t, v] = parent.split(":"), R = fkRun(t, +v, rules), pk = DB.sample().tables[t].pk[0];
+      $("fk-sql").innerHTML = `<span>DELETE FROM ${t} WHERE ${pk} = ${v};</span>`;
+      $("fk-out").innerHTML = R.ok ? `<div class="sql-msg">${esc(R.message)}</div><div class="scale-note">${esc(effText(R))}</div>` : `<div class="sql-error">${esc(R.error)}</div>`;
+      ST.stat("fk-o1", R.ok ? `<span style="color:var(--ok)">지움</span>` : `<span style="color:var(--bad)">거절</span>`);
+      ST.stat("fk-o2", R.chained + "<small>행</small>");
+      ST.stat("fk-o3", R.nulled + "<small>행</small>");
+      const rs = refs(), cmp = RULES.map((x) => { const all = {}; rs.forEach((f) => (all[f.key] = x)); return [x, fkRun(t, +v, all)]; });
+      $("fk-cmp").innerHTML = `<thead><tr><th>모두</th><th>결과</th><th>함께 지워진 행</th><th>NULL로 바뀐 행</th><th>자세히</th></tr></thead><tbody>${cmp.map(([x, r]) => `<tr><td>${NAME[x]}</td><td>${r.ok ? "지움" : "거절"}</td><td class="num">${r.chained}</td><td class="num">${r.nulled}</td><td style="text-align:left;white-space:normal">${esc(r.ok ? effText(r) || "—" : r.error.replace(/^.*?: /, ""))}</td></tr>`).join("")}</tbody>`;
+    };
+    $("fk-rules").addEventListener("click", (e) => {
+      const b = e.target.closest("button"), seg = b && b.closest(".seg"); if (!seg) return;
+      rules[seg.dataset.k] = b.dataset.value; drawRules(); run();
+    });
+    ST.seg("fk-parent", (v) => { parent = v; rules = {}; drawRules(); run(); });
+    $("fk-run").onclick = run;
+    $("fk-default").onclick = () => { rules = {}; drawRules(); run(); };
+    drawRules(); run();
+  }
+
+  /* ---------- 3값 논리 탐색기 ---------- */
+  {
+    const PRE = ["phone <> '010-0000-0001'", "email = NULL", "email IS NULL", "phone IS NOT NULL AND city = '부산'", "grade = '골드' OR phone = '010-0000-0003'", "phone IS DISTINCT FROM '010-0000-0001'"];
+    const db = DB.sample(), cls = { TRUE: "T", FALSE: "F", UNKNOWN: "U" };
+    const run = () => {
+      const cond = $("tv-cond").value.trim().replace(/;+\s*$/, "") || "TRUE";
+      const sql = `SELECT member_id, name, email, phone, city, grade, CASE WHEN (${cond}) THEN 'TRUE' WHEN NOT (${cond}) THEN 'FALSE' ELSE 'UNKNOWN' END AS tv FROM members ORDER BY member_id`;
+      const r = DB.sql(sql, db);
+      $("tv-sql").innerHTML = `<span>SELECT … WHERE <b>${esc(cond)}</b></span>`;
+      if (!r.ok) { $("tv-view").innerHTML = `<div class="sql-error">${esc(r.error.replace(/^\d+행 \d+열 근처: /, ""))}</div>`; ["tv-o1", "tv-o2", "tv-o3"].forEach((id) => ST.stat(id, "—")); return; }
+      const cnt = { TRUE: 0, FALSE: 0, UNKNOWN: 0 };
+      r.rows.forEach((x) => cnt[x[6]]++);
+      $("tv-view").innerHTML = `<table class="mini"><thead><tr><th>회원</th><th>이름</th><th>email</th><th>phone</th><th>city</th><th>grade</th><th>조건</th></tr></thead><tbody>${r.rows.map((x) => `<tr>${x.slice(0, 6).map((v, i) => `<td class="${i === 0 ? "num" : ""}">${cellText(v)}</td>`).join("")}<td><span class="tv ${cls[x[6]]}">${x[6]}</span></td></tr>`).join("")}</tbody></table>`;
+      const w = DB.sql(`SELECT COUNT(*) FROM members WHERE ${cond}`, db);
+      ST.stat("tv-o1", cnt.TRUE + "<small>행</small>" + (w.ok && w.rows[0][0] === cnt.TRUE ? "" : " ?"));
+      ST.stat("tv-o2", cnt.FALSE + "<small>행</small>");
+      ST.stat("tv-o3", cnt.UNKNOWN + "<small>행</small>");
+    };
+    ST.seg("tv-pre", (v) => { $("tv-cond").value = PRE[+v]; run(); });
+    $("tv-run").onclick = run;
+    run();
+  }
+
+  /* ---------- 직접 해보기: 참값 맞히기 ---------- */
+  {
+    let seed = 1, q = make3vl(seed), right = 0, tries = 0, streak = 0, done = false;
+    const show = () => {
+      const v = (x) => (q.vals[x] === null ? "NULL" : q.vals[x]);
+      $("q3-q").innerHTML = `<div class="scale-note">a = <b>${v("a")}</b>, b = <b>${v("b")}</b>, c = <b>${v("c")}</b>일 때</div><div style="margin-top:6px"><code>${esc(q.text)}</code></div>`;
+      ST.stat("q3-o1", `${right} / ${tries}`); ST.stat("q3-o2", String(streak));
+    };
+    const answer = (a) => {
+      if (done) return;
+      const j = judge3vl(q, a); tries++;
+      if (j.ok) { right++; streak++; done = true; } else streak = 0;
+      $("q3-msg").className = "practice-msg " + (j.ok ? "ok" : "bad"); $("q3-msg").textContent = j.why;
+      show();
+    };
+    $("q3-t").onclick = () => answer("TRUE"); $("q3-f").onclick = () => answer("FALSE"); $("q3-u").onclick = () => answer("UNKNOWN");
+    $("q3-hint").onclick = () => { $("q3-msg").className = "practice-msg"; $("q3-msg").textContent = `힌트: ${q.atoms[0]}의 참값은 ${q.atomTV[0]}다.`; };
+    $("q3-new").onclick = () => { seed++; q = make3vl(seed); done = false; $("q3-msg").className = "practice-msg"; $("q3-msg").textContent = "세 참값 중 하나를 고르자."; show(); };
+    show();
+  }
+})();
+</script>
+</body>
+</html>

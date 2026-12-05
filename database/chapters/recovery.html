@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>로그와 장애 회복 · DatabaseBook</title>
+<meta name="description" content="전원이 나가도 커밋은 남고 커밋 안 한 변경은 사라지게 하는 방법. 스틸·노포스와 선행 기록 로그, 그룹 커밋, 퍼지 체크포인트, ARIES의 분석·재실행·취소를 원하는 시점에서 장애를 내며 한 단계씩 돌린다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .lt td, .lt th { font-family: var(--mono); font-size: 12.5px; text-align: center; padding: 3px 7px; white-space: nowrap; }
+  .lt tr.lost td { opacity: .45; text-decoration: line-through; }
+  .lt tr.new td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .lt tr.on td { background: var(--accent-soft); font-weight: 700; }
+  .lt tr.redo td { box-shadow: inset 3px 0 0 var(--ok); }
+  .lt tr.skip td { color: var(--text-dim); }
+  .lt tr.cut td { border-top: 2px dashed var(--bad); }
+  .lt td.tx { font-weight: 700; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+  .grid2 h4, .pane h4 { margin: 0 0 6px; font-size: 13.5px; }
+  .pm td, .pm th { text-align: center; font-size: 13.5px; }
+  .pm td b { font-size: 15px; }
+  .tdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .chg { color: var(--accent); font-weight: 700; }
+  #cv-gc, #cv-ck { touch-action: pan-y; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="recovery">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 18</div>
+    <h1>로그와 장애 회복</h1>
+    <p class="lead">책다락의 결제 서버가 저녁 9시에 갑자기 꺼졌다. 그 순간 버퍼 풀에는 고쳐졌지만 아직 디스크에 쓰지 않은 페이지가 수백 개 있었고, 어떤 페이지에는 커밋하지 않은 주문의 재고 차감이 이미 디스크에 쓰여 있었다. 다시 켰을 때 데이터베이스는 “결제 완료”를 알려 준 주문은 하나도 빠짐없이, 완료를 알리지 않은 주문은 흔적 없이 되돌려야 한다. <a href="txn.html">15장</a>의 원자성과 지속성을 실제로 지키는 장치가 로그다. 이 장에서는 로그 레코드를 하나씩 쌓는 실행기를 원하는 순간에 꺼 보고, ARIES 알고리즘이 로그만 보고 데이터베이스를 바로잡는 과정을 한 단계씩 따라간다.</p>
+    <ul class="objectives">
+      <li>장애의 종류와 휘발성·비휘발성 저장소를 구분하고, 회복이 지켜야 할 것(원자성·지속성)을 말한다.</li>
+      <li>스틸·노스틸, 포스·노포스 정책마다 필요한 로그(언두·리두)를 정하고, 대부분의 DBMS가 스틸·노포스를 쓰는 이유를 설명한다.</li>
+      <li>선행 기록 로그의 두 규칙과 LSN·prevLSN·pageLSN의 쓰임을 설명하고, 규칙을 어기면 무엇이 깨지는지 보인다.</li>
+      <li>fsync 비용과 그룹 커밋의 처리량·지연 맞바꿈, 체크포인트 간격과 회복 시간의 관계를 계산한다.</li>
+      <li>ARIES의 분석·재실행·취소를 로그에 직접 적용하고, 보상 로그 레코드(CLR)가 회복 중 장애를 견디게 하는 원리를 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="failures">
+    <h2>장애의 종류와 지켜야 할 것</h2>
+    <p>데이터베이스가 겪는 장애는 크기가 셋이다. <b>트랜잭션 장애</b>는 트랜잭션 하나가 끝까지 가지 못하는 것이다. 제약 위반, 교착 상태의 희생자(<a href="locking.html">16장</a>), 직렬화 실패(<a href="mvcc.html">17장</a>), 응용 프로그램의 ROLLBACK이 그 예다. <b>시스템 장애</b>는 전원이 나가거나 운영체제·DBMS 프로세스가 죽어 메모리의 내용이 모두 사라지는 것이다. <b>매체 장애</b>는 디스크 자체가 망가져 그 위의 데이터를 읽을 수 없게 되는 것이다. 이 장의 대부분은 시스템 장애를 다루고, 매체 장애는 마지막 절의 백업이 맡는다.</p>
+    <p>시스템 장애를 생각할 때는 저장소를 둘로 나눈다. 전원이 나가면 내용이 사라지는 <span class="term">휘발성 저장소</span><span class="en">(volatile storage)</span>에는 버퍼 풀(<a href="storage.html">9장</a>)과 아직 내보내지 않은 로그 버퍼가 있다. 전원이 나가도 남는 <span class="term">비휘발성 저장소</span><span class="en">(non-volatile storage)</span>에는 데이터 파일과 로그 파일이 있다. 회복이 지켜야 할 약속은 두 가지다.</p>
+    <ul>
+      <li><b>원자성</b>: 커밋하지 못한 트랜잭션의 변경은 데이터 파일에 남아 있더라도 모두 되돌린다. 이 일을 <span class="term">취소</span><span class="en">(undo)</span>라고 한다.</li>
+      <li><b>지속성</b>: 커밋했다고 알린 트랜잭션의 변경은 데이터 파일에 아직 쓰이지 않았더라도 모두 되살린다. 이 일을 <span class="term">재실행</span><span class="en">(redo)</span>이라고 한다.</li>
+    </ul>
+    <p>되돌리려면 고치기 전 값이, 되살리려면 고친 뒤 값이 비휘발성 저장소 어딘가에 있어야 한다. 데이터 파일 자체는 그 역할을 할 수 없다. 장애 순간 데이터 파일의 페이지는 어떤 것은 새 값이고 어떤 것은 옛 값인 뒤섞인 상태이고, 어느 쪽인지 알 방법도 없다. 그래서 모든 변경을 덧붙이기만 하는 파일에 차례로 적는다. 이것이 <span class="term">로그</span><span class="en">(log)</span>다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 320" style="min-width:560px" role="img" aria-label="버퍼 풀과 로그 버퍼는 휘발성, 데이터 파일과 로그 파일은 비휘발성이며 로그가 페이지보다 먼저 디스크로 간다"><rect x="20" y="20" width="720" height="110" rx="10" class="f-warn-soft s-line"/><text x="36" y="42" class="t" style="font-weight:700">휘발성(메모리): 장애 때 사라진다</text><rect x="60" y="56" width="260" height="60" rx="8" class="f-surface s-line"/><text x="190" y="83" text-anchor="middle" class="t" style="font-weight:700">버퍼 풀</text><text x="190" y="101" text-anchor="middle" class="t-dim" style="font-size:12px">더티 페이지(pageLSN)</text><rect x="440" y="56" width="260" height="60" rx="8" class="f-surface s-line"/><text x="570" y="83" text-anchor="middle" class="t" style="font-weight:700">로그 버퍼</text><text x="570" y="101" text-anchor="middle" class="t-dim" style="font-size:12px">아직 내보내지 않은 레코드</text><rect x="20" y="200" width="720" height="110" rx="10" class="f-ok-soft s-line"/><text x="36" y="222" class="t" style="font-weight:700">비휘발성(디스크): 장애 뒤에도 남는다</text><rect x="60" y="236" width="260" height="60" rx="8" class="f-surface s-line"/><text x="190" y="263" text-anchor="middle" class="t" style="font-weight:700">데이터 파일</text><text x="190" y="281" text-anchor="middle" class="t-dim" style="font-size:12px">페이지 · 마스터 레코드</text><rect x="440" y="236" width="260" height="60" rx="8" class="f-surface s-line"/><text x="570" y="263" text-anchor="middle" class="t" style="font-weight:700">로그 파일</text><text x="570" y="281" text-anchor="middle" class="t-dim" style="font-size:12px">flushedLSN까지</text><line x1="190" y1="118" x2="190" y2="225" class="s-acc" stroke-width="2"/><polygon points="190,234 185,225 195,225" class="f-acc"/><text x="200" y="180" class="t-acc" style="font-size:12.5px;font-weight:700">② 페이지 쓰기(아무 때나)</text><line x1="570" y1="118" x2="570" y2="225" class="s-acc" stroke-width="2"/><polygon points="570,234 565,225 575,225" class="f-acc"/><text x="580" y="180" class="t-acc" style="font-size:12.5px;font-weight:700">① 로그 먼저, 커밋 전 fsync</text></svg></div>
+      <figcaption><b>그림 18-1.</b> 휘발성 저장소와 비휘발성 저장소. 장애가 나면 위쪽(버퍼 풀과 로그 버퍼)이 사라지고 아래쪽만 남는다. 데이터 페이지는 언제 쓰일지 버퍼 관리자가 정하지만, 로그는 정해진 규칙(WAL)에 따라 데이터보다 먼저, 커밋보다 먼저 내려간다.</figcaption>
+    </figure>
+    <p>운영체제의 파일 시스템도 같은 문제를 저널링으로 푼다(OSBook의 <a href="../../os/chapters/crash.html">충돌 일관성</a>). 차이는 보장의 단위다. 파일 시스템 저널은 보통 디렉터리·아이노드 같은 메타데이터가 깨지지 않게 하는 데 집중하고, 응용 프로그램이 원하는 “여러 파일에 걸친 변경을 한꺼번에”는 약속하지 않는다. 데이터베이스의 로그는 트랜잭션이 고친 모든 행에 대해 원자성과 지속성을 약속한다. 그래서 DBMS는 파일 시스템 위에서 자기 로그를 따로 쓴다.</p>
+  </section>
+
+  <section id="policy">
+    <h2>버퍼 관리 정책: 스틸과 포스</h2>
+    <p>로그에 무엇을 적어야 하는지는 버퍼 관리자가 데이터 페이지를 <b>언제</b> 디스크에 쓰는지에 달렸다. 결정은 두 개다.</p>
+    <div class="table-wrap"><table>
+      <tr><th>질문</th><th>예</th><th>아니오</th></tr>
+      <tr><td>커밋하지 않은 트랜잭션이 고친 페이지를 디스크에 써도 되는가?</td><td><span class="term">스틸</span><span class="en">(steal)</span>: 버퍼가 모자라면 아무 페이지나 내보낸다</td><td>노스틸: 커밋할 때까지 버퍼에 붙잡아 둔다</td></tr>
+      <tr><td>커밋할 때 그 트랜잭션이 고친 페이지를 모두 디스크에 써야 하는가?</td><td><span class="term">포스</span><span class="en">(force)</span>: 커밋 = 페이지를 모두 쓴 뒤</td><td>노포스: 페이지는 나중에 편할 때 쓴다</td></tr>
+    </table></div>
+    <p>노스틸이면 커밋하지 않은 값이 디스크에 갈 일이 없으니 언두 정보가 필요 없다. 포스이면 커밋한 값이 이미 디스크에 있으니 리두 정보가 필요 없다. 그러니 노스틸·포스가 가장 단순하다. 그런데 실제 DBMS는 거의 다 정반대인 스틸·노포스를 쓴다. 노스틸은 큰 트랜잭션이 고친 페이지를 전부 메모리에 붙잡아 두어야 해서, 버퍼 풀보다 큰 갱신(예: 주문 2,400만 건의 상태를 한 번에 바꾸는 UPDATE)을 할 수 없다. 포스는 커밋마다 흩어진 페이지를 임의 쓰기로 디스크에 써야 해서 커밋이 느리다. 재고 행 하나를 고치는 커밋도 페이지 하나를 통째로(8 KB) 쓰고, 그 페이지가 여러 트랜잭션에 계속 고쳐지는 뜨거운 페이지라면 커밋마다 같은 페이지를 또 쓴다. 노포스라면 그 페이지는 나중에 한 번만 쓰면 되고, 커밋 때는 로그 끝에 몇십 바이트를 순차로 덧붙이고 내보내면 된다.</p>
+    <p>그 대가로 스틸·노포스에서는 로그에 두 가지를 다 적어야 한다. 스틸 때문에 커밋 안 된 값이 디스크에 있을 수 있으니 <b>이전 값</b>(언두 정보)이, 노포스 때문에 커밋된 값이 디스크에 없을 수 있으니 <b>새 값</b>(리두 정보)이 필요하다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">스틸·포스 정책에서 장애가 났다. 회복에 반드시 필요한 것은?</p><p class="wi-hint">아래 시뮬레이터의 표에서 ‘스틸 · 포스’ 칸을 보자.</p><div class="opts">
+      <button class="opt">리두만. 스틸이라 디스크가 최신이다</button><button class="opt" data-correct>언두만. 커밋된 값은 이미 디스크에 있고, 커밋 안 된 값이 디스크에 있을 수 있다</button><button class="opt">언두와 리두 둘 다</button><button class="opt">아무것도 필요 없다</button>
+    </div><div class="quiz-exp">포스는 커밋할 때 페이지를 모두 디스크에 쓰므로 커밋된 변경이 디스크에 없을 수 없다. 그러니 리두가 필요 없다. 스틸은 커밋 전에도 페이지를 내보내므로 커밋 안 된 값이 디스크에 있을 수 있고, 그것을 되돌릴 언두 정보가 필요하다. 둘 다 필요한 것은 스틸·노포스다.</div></div>
+
+    <div class="sim" id="sim-policy">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>네 가지 정책에서 장애를 내 보면</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="pm" id="po-tab"></table></div></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>작업 목록 수 <output id="po-n-out"></output></span><input type="range" id="po-n" min="5" max="40" step="5" value="30"></label>
+        <div class="btn-row"><button class="btn" id="po-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">장애 시점</span><span class="v" id="po-o1">—</span></div>
+        <div class="stat"><span class="k">ARIES 회복이 맞은 비율</span><span class="v" id="po-o2">—</span></div>
+        <div class="stat"><span class="k">노스틸이 막은 내보내기</span><span class="v" id="po-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 무작위 작업 목록(트랜잭션 갱신·커밋·철회, 페이지 내보내기, 체크포인트가 섞인 24개)을 네 정책으로 각각 실행하고, 작업 사이의 모든 시점에서 장애를 낸다. 칸마다 그 순간 디스크에 커밋된 변경이 빠져 있던 비율(리두 필요)과 커밋 안 된 값이 들어 있던 비율(언두 필요)을 센다. ① 노스틸 줄의 언두와 포스 칸의 리두는 언제나 0%다. ② 포스는 커밋당 페이지 쓰기가 많고, 노스틸은 내보내기를 막아 메모리를 붙잡는다. ③ 어느 정책이든 이 장의 ARIES 회복은 100% 맞는다. 정책은 회복의 정확성이 아니라 필요한 로그와 비용을 바꾼다.</div>
+    </div>
+  </section>
+
+  <section id="wal">
+    <h2>선행 기록 로그</h2>
+    <p>로그가 쓸모 있으려면 로그와 데이터 페이지가 디스크에 쓰이는 순서가 맞아야 한다. 그 순서를 정한 것이 <span class="term">선행 기록 로그</span><span class="en">(write-ahead logging, WAL)</span>의 두 규칙이다.</p>
+    <ol>
+      <li><b>페이지보다 로그가 먼저</b>: 데이터 페이지를 디스크에 쓰기 전에, 그 페이지를 고친 모든 로그 레코드가 먼저 디스크에 있어야 한다. 스틸로 내보낸 커밋 안 된 값을 되돌릴 이전 값이 디스크에 남게 하는 규칙이다.</li>
+      <li><b>커밋보다 로그가 먼저</b>: 트랜잭션이 커밋했다고 알리기 전에, 그 트랜잭션의 모든 로그 레코드(커밋 레코드 포함)가 디스크에 있어야 한다. 노포스로 아직 쓰지 않은 커밋된 값을 되살릴 새 값이 디스크에 남게 하는 규칙이다.</li>
+    </ol>
+    <p>규칙을 지키려면 “로그의 어디까지가 디스크에 있는가”와 “이 페이지를 마지막으로 고친 레코드가 어디인가”를 비교할 수 있어야 한다. 그래서 로그 레코드마다 증가하는 번호 <span class="term">로그 순서 번호</span><span class="en">(log sequence number, LSN)</span>를 붙인다. 실제 시스템에서는 로그 파일 안의 바이트 위치를 쓰는 경우가 많다. 이 장의 시뮬레이터는 1, 2, 3…을 쓴다. 갱신 로그 레코드에는 다음이 들어 있다.</p>
+    <div class="table-wrap"><table>
+      <tr><th>칸</th><th>뜻</th></tr>
+      <tr><td>LSN</td><td>이 레코드의 번호</td></tr>
+      <tr><td>prevLSN</td><td>같은 트랜잭션의 바로 앞 레코드 LSN. 트랜잭션마다 로그를 거꾸로 따라가는 사슬이 된다</td></tr>
+      <tr><td>트랜잭션, 종류</td><td>누가, 무엇을(갱신·커밋·철회·끝·CLR·체크포인트)</td></tr>
+      <tr><td>페이지, 이전 값, 새 값</td><td>어느 페이지의 어떤 값을 무엇에서 무엇으로 바꿨는가(언두 정보와 리두 정보)</td></tr>
+    </table></div>
+    <p>데이터 페이지 머리에는 그 페이지를 마지막으로 고친 로그 레코드의 LSN인 <span class="term">페이지 LSN</span><span class="en">(pageLSN)</span>을 적는다. 로그 관리자는 디스크까지 내보낸 마지막 LSN(flushedLSN)을 기억한다. 그러면 규칙 1은 “pageLSN ≤ flushedLSN일 때만 페이지를 쓴다”, 규칙 2는 “커밋 레코드의 LSN ≤ flushedLSN이 된 뒤에 커밋을 알린다”가 된다. 페이지를 쓰려는데 pageLSN이 더 크면 로그를 그 LSN까지 먼저 내보낸다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 330" style="min-width:600px" role="img" aria-label="교과서 예의 로그 레코드 13개와 디스크에 내보낸 경계, T2의 prevLSN 사슬"><text x="40" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">LSN</text><text x="92" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">prev</text><text x="140" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">T</text><text x="215" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">종류</text><text x="300" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">페이지</text><text x="380" y="24" text-anchor="middle" class="t-dim" style="font-weight:700;font-size:12.5px">이전 → 새</text><text x="40" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px">1</text><text x="92" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px">—</text><text x="140" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c2)">T2</text><text x="215" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px">B</text><text x="380" y="46" text-anchor="middle" class="t-mono" style="font-size:12.5px">20 → 21</text><text x="40" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px">2</text><text x="92" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px">—</text><text x="140" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c1)">T1</text><text x="215" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px">A</text><text x="380" y="67" text-anchor="middle" class="t-mono" style="font-size:12.5px">10 → 11</text><text x="40" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px">3</text><text x="92" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px">2</text><text x="140" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c1)">T1</text><text x="215" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px">D</text><text x="380" y="88" text-anchor="middle" class="t-mono" style="font-size:12.5px">40 → 41</text><text x="40" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px">4</text><text x="92" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px">3</text><text x="140" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c1)">T1</text><text x="215" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px">커밋</text><text x="300" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="109" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="40" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px">5</text><text x="92" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px">4</text><text x="140" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c1)">T1</text><text x="215" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px">끝</text><text x="300" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="130" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="40" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px">6</text><text x="92" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px">—</text><text x="140" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="215" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px">체크포인트 시작</text><text x="300" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="151" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="40" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px">7</text><text x="92" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px">—</text><text x="140" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="215" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px">체크포인트 끝</text><text x="300" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="172" text-anchor="middle" class="t-mono" style="font-size:12.5px">DPT {B: 1}</text><text x="40" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px">8</text><text x="92" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px">—</text><text x="140" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c3)">T3</text><text x="215" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px">C</text><text x="380" y="193" text-anchor="middle" class="t-mono" style="font-size:12.5px">30 → 31</text><text x="40" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px">9</text><text x="92" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px">1</text><text x="140" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c2)">T2</text><text x="215" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px">A</text><text x="380" y="214" text-anchor="middle" class="t-mono" style="font-size:12.5px">11 → 12</text><text x="40" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px">10</text><text x="92" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px">8</text><text x="140" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c3)">T3</text><text x="215" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px">커밋</text><text x="300" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="235" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="40" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px">11</text><text x="92" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px">10</text><text x="140" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c3)">T3</text><text x="215" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px">끝</text><text x="300" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="380" y="256" text-anchor="middle" class="t-mono" style="font-size:12.5px"></text><text x="40" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px">12</text><text x="92" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px">9</text><text x="140" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c2)">T2</text><text x="215" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px">갱신</text><text x="300" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px">C</text><text x="380" y="277" text-anchor="middle" class="t-mono" style="font-size:12.5px">31 → 32</text><text x="40" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;opacity:.45">13</text><text x="92" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;opacity:.45">12</text><text x="140" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;font-weight:700;fill:var(--c2);opacity:.45">T2</text><text x="215" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;opacity:.45">갱신</text><text x="300" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;opacity:.45">D</text><text x="380" y="298" text-anchor="middle" class="t-mono" style="font-size:12.5px;opacity:.45">41 → 42</text><line x1="16" y1="285" x2="470" y2="285" style="stroke:var(--bad)" stroke-width="1.6" stroke-dasharray="6 4"/><text x="474" y="289" class="t-dim" style="font-size:12px">flushedLSN 12: 이 위까지 디스크</text><path d="M 448 273 C 492 273, 492 210, 456 210" fill="none" style="stroke:var(--c2)" stroke-width="1.8"/><polygon points="448,210 457,206 457,214" style="fill:var(--c2)"/><path d="M 448 210 C 514 210, 514 42, 456 42" fill="none" style="stroke:var(--c2)" stroke-width="1.8"/><polygon points="448,42 457,38 457,46" style="fill:var(--c2)"/><text x="560" y="161.5" class="t-dim" style="font-size:12px">T2의 prevLSN 사슬 12 → 9 → 1</text></svg></div>
+      <figcaption><b>그림 18-2.</b> 이 장의 교과서 예에서 장애 순간의 로그(페이지 A~D의 처음 값은 10, 20, 30, 40). T1과 T3은 커밋했고 T2는 진행 중이었다. 오른쪽 화살표는 T2의 prevLSN 사슬이다. 빨간 점선 아래의 LSN 13은 로그 버퍼에만 있다가 장애로 사라졌다. 이 장의 실행기로 계산했다.</figcaption>
+    </figure>
+    <p>그림 18-2의 로그를 만든 작업 순서는 이렇다. T2가 B를, T1이 A와 D를 고친 뒤 D를 내보내고 T1이 커밋한다. A를 내보내고 체크포인트를 한 다음, T3이 C를, T2가 A를 고치고 T3이 커밋한다. B를 내보내고, T2가 C를 고친 뒤 C를 내보내고, T2가 D를 고친 순간 전원이 나간다. 장애 순간 디스크의 페이지는 A = 11(pageLSN 2), B = 21(1), C = 32(12), D = 41(3)이다. B와 C에는 커밋하지 않은 T2의 값이 들어 있고, A에는 커밋하지 않은 T2의 12가 아니라 T1의 11이 있다. C를 내보낼 때 규칙 1에 따라 로그를 LSN 12까지 먼저 내보냈기 때문에 C의 이전 값 31은 디스크에 남아 있다.</p>
+    <p>규칙을 어기면 어떻게 될까? 아래 시뮬레이터는 무작위 작업과 모든 장애 시점에서, 회복 결과가 “커밋했다고 알린 트랜잭션의 변경만 반영된 상태”와 같은지 센다.</p>
+    <div class="sim" id="sim-wal">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>WAL 규칙을 하나씩 어겨 보기</h3></div>
+      <div class="sim-panel" id="wl-ex"></div>
+      <div class="sim-controls">
+        <label class="check"><input type="checkbox" id="wl-r1" checked> 규칙 1: 페이지를 쓰기 전에 로그를 내보낸다</label>
+        <label class="check"><input type="checkbox" id="wl-r2" checked> 규칙 2: 커밋을 알리기 전에 로그를 내보낸다(fsync)</label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">장애 시점</span><span class="v" id="wl-o1">—</span></div>
+        <div class="stat"><span class="k">커밋이 사라진 회복(지속성)</span><span class="v" id="wl-o2">—</span></div>
+        <div class="stat"><span class="k">커밋 안 한 값이 남은 회복(원자성)</span><span class="v" id="wl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 무작위 작업 목록 40개를 돌리며 작업 사이의 모든 시점에서 장애를 내고 ARIES로 회복한다. ① 두 규칙을 다 지키면 틀린 회복이 0번이다. ② 규칙 1을 끄면 로그보다 먼저 디스크에 간 커밋 안 된 값을 되돌릴 레코드가 없어 그대로 남는다. ③ 규칙 2를 끄면 사용자에게 커밋을 알렸는데 커밋 레코드가 로그 버퍼에만 있다가 사라진다. 표는 첫 번째 틀린 경우를 보여 준다. 모형: 로그는 체크포인트, 따로 내보내기 작업(L), 그리고 켜져 있으면 커밋과 페이지 쓰기 때만 디스크로 간다.</div>
+    </div>
+    <p>규칙 1이 지키는 것이 하나 더 있다. 8 KB 페이지를 쓰는 도중에 전원이 나가면 앞 절반만 새 내용인 찢어진 페이지(torn page)가 남을 수 있다. 이 페이지는 이전 값으로도 새 값으로도 고칠 수 없다. PostgreSQL은 체크포인트 뒤 처음 고치는 페이지의 전체 이미지를 WAL에 적고(full_page_writes), InnoDB는 페이지를 먼저 다른 곳(doublewrite 버퍼)에 써 둔 뒤 제자리에 쓴다. 어느 쪽이든 로그나 사본에 온전한 페이지가 하나는 있게 만드는 방법이다.</p>
+  </section>
+
+  <section id="commit">
+    <h2>커밋과 fsync, 그룹 커밋</h2>
+    <p>규칙 2의 “로그를 디스크에 내보낸다”는 운영체제의 <code>write</code>만으로는 부족하다. <code>write</code>는 데이터를 운영체제의 페이지 캐시에 넣을 뿐이고, 전원이 나가면 그것도 사라진다. 장치까지 내려보내고 끝났다는 답을 받으려면 <span class="term">fsync</span>(또는 <code>fdatasync</code>, <code>O_DSYNC</code>)를 불러야 한다. 커밋 하나의 지연은 대부분 이 fsync 한 번이다. 장치마다 자릿수가 다르지만, 이 절에서는 fsync 한 번에 2 ms가 걸린다고 <b>가정</b>하자. 장치의 휘발성 쓰기 캐시가 fsync에 거짓으로 답하면 이 모든 보장이 무너지므로, 서버용 장치는 전원 손실 보호가 있는지 확인한다.</p>
+    <p>커밋마다 fsync를 한 번씩 하면 한 로그 장치는 초당 1,000 ÷ 2 = 500번까지만 커밋할 수 있다. 그런데 fsync는 그때까지 로그 버퍼에 쌓인 것을 모두 내려보낸다. 첫 커밋의 fsync가 도는 동안 도착한 커밋들은 기다렸다가 다음 fsync 한 번에 함께 내려가면 된다. 이것이 <span class="term">그룹 커밋</span><span class="en">(group commit)</span>이다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 256" style="min-width:600px" role="img" aria-label="커밋 여덟 건의 도착 시각과 그룹 커밋의 fsync 다섯 번, 하나씩 할 때의 fsync 여덟 번"><text x="12" y="44" class="t-dim" style="font-size:12.5px">도착</text><text x="12" y="106" class="t-dim" style="font-size:12.5px">그룹</text><text x="12" y="176" class="t-dim" style="font-size:12.5px">하나씩</text><line x1="70" y1="210" x2="718" y2="210" class="s-axis"/><line x1="70" y1="206" x2="70" y2="214" class="s-axis"/><text x="70" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">0</text><line x1="142" y1="206" x2="142" y2="214" class="s-axis"/><text x="142" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">1</text><line x1="214" y1="206" x2="214" y2="214" class="s-axis"/><text x="214" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">2</text><line x1="286" y1="206" x2="286" y2="214" class="s-axis"/><text x="286" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">3</text><line x1="358" y1="206" x2="358" y2="214" class="s-axis"/><text x="358" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">4</text><line x1="430" y1="206" x2="430" y2="214" class="s-axis"/><text x="430" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">5</text><line x1="502" y1="206" x2="502" y2="214" class="s-axis"/><text x="502" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">6</text><line x1="574" y1="206" x2="574" y2="214" class="s-axis"/><text x="574" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">7</text><line x1="646" y1="206" x2="646" y2="214" class="s-axis"/><text x="646" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">8</text><line x1="718" y1="206" x2="718" y2="214" class="s-axis"/><text x="718" y="230" text-anchor="middle" class="t-dim" style="font-size:11.5px">9</text><text x="718" y="246" text-anchor="end" class="t-dim" style="font-size:12px">시간(ms)</text><line x1="91.6" y1="30" x2="91.6" y2="58" class="s-acc" stroke-width="2"/><text x="91.6" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">1</text><line x1="134.8" y1="30" x2="134.8" y2="58" class="s-acc" stroke-width="2"/><text x="134.8" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">2</text><line x1="156.4" y1="30" x2="156.4" y2="58" class="s-acc" stroke-width="2"/><text x="156.4" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">3</text><line x1="221.2" y1="30" x2="221.2" y2="58" class="s-acc" stroke-width="2"/><text x="221.2" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">4</text><line x1="242.8" y1="30" x2="242.8" y2="58" class="s-acc" stroke-width="2"/><text x="242.8" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><line x1="257.2" y1="30" x2="257.2" y2="58" class="s-acc" stroke-width="2"/><text x="257.2" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">6</text><line x1="271.6" y1="30" x2="271.6" y2="58" class="s-acc" stroke-width="2"/><text x="271.6" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">7</text><line x1="401.2" y1="30" x2="401.2" y2="58" class="s-acc" stroke-width="2"/><text x="401.2" y="24" text-anchor="middle" class="t-mono" style="font-size:11px">8</text><rect x="91.6" y="88" width="70" height="28" rx="4" style="fill:var(--c2)"/><text x="127.6" y="107" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">1</text><rect x="163.6" y="88" width="70" height="28" rx="4" style="fill:var(--c2)"/><text x="199.6" y="107" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">2·3</text><rect x="235.6" y="88" width="70" height="28" rx="4" style="fill:var(--c2)"/><text x="271.6" y="107" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">4</text><rect x="307.6" y="88" width="70" height="28" rx="4" style="fill:var(--c2)"/><text x="343.6" y="107" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">5·6·7</text><rect x="401.2" y="88" width="70" height="28" rx="4" style="fill:var(--c2)"/><text x="437.2" y="107" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">8</text><rect x="91.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="127.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">1</text><rect x="163.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="199.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">2</text><rect x="235.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="271.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">3</text><rect x="307.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="343.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">4</text><rect x="379.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="415.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">5</text><rect x="451.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="487.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">6</text><rect x="523.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="559.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">7</text><rect x="595.6" y="158" width="70" height="28" rx="4" style="fill:var(--c1)"/><text x="631.6" y="177" text-anchor="middle" class="t-mono" style="font-size:11.5px;fill:var(--on-accent)">8</text><text x="480.4" y="107" class="t" style="font-size:12.5px">fsync 5번 · 평균 지연 1.35 ms</text><text x="718" y="146" text-anchor="end" class="t" style="font-size:12.5px">fsync 8번 · 평균 지연 2.69 ms</text></svg></div>
+      <figcaption><b>그림 18-3.</b> 커밋 8건이 도착한 시각(위)과 fsync(막대, 한 번 1 ms로 가정). 하나씩 하면 fsync 8번이 필요하지만, 그룹 커밋은 fsync가 도는 동안 도착한 커밋을 다음 fsync에 묶어 5번에 끝낸다. 이 장의 그룹 커밋 함수로 계산했다.</figcaption>
+    </figure>
+    <p>하나씩 커밋하는 장치는 커밋이 도착하는 비율 λ와 fsync 시간 S로 보면 일정한 서비스 시간을 가진 대기열이다. 이용률 ρ = λS가 1에 가까워지면 기다림이 폭발한다(<a href="../../os/chapters/io.html">OSBook의 입출력</a>에서 본 대기열과 같다). 도착이 포아송 과정이면 평균 지연은 다음과 같다.</p>
+    <div class="formula">\[ \text{평균 지연} = S + \frac{\rho S}{2(1-\rho)}, \qquad \rho = \lambda S \lt 1 \]<div class="where">S = 2 ms, 초당 400건(ρ = 0.8)이면 2 + 0.8 × 2 ÷ (2 × 0.2) = 6 ms다. 초당 500건을 넘으면(ρ ≥ 1) 대기열이 끝없이 길어진다.</div></div>
+    <p>그룹 커밋은 한 커밋이 많아야 fsync 두 번(돌고 있던 것 하나, 자기가 탄 것 하나)만 기다리므로 지연이 2S = 4 ms를 넘지 않고, 처리량은 fsync 횟수가 아니라 로그를 쓰는 대역폭이 정한다. 부하가 높을수록 한 번에 묶이는 커밋이 많아져 오히려 효율이 좋아진다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">fsync에 2 ms가 걸리는 로그 장치에 커밋이 초당 1,000건 들어온다. 하나씩 fsync하는 방식과 그룹 커밋의 평균 지연은?</p><p class="wi-hint">아래 시뮬레이터에서 도착률을 1,000건으로 맞추자.</p><div class="opts">
+      <button class="opt">둘 다 약 2 ms</button><button class="opt">하나씩은 약 6 ms, 그룹은 약 3 ms</button><button class="opt">둘 다 대기열이 끝없이 길어진다</button><button class="opt" data-correct>하나씩은 대기열이 끝없이 길어지고, 그룹은 4 ms 아래</button>
+    </div><div class="quiz-exp">하나씩이면 초당 500번이 한계라 초당 1,000건이 오면 ρ = 2로 대기열이 계속 자란다. 시뮬레이터는 커밋 2,000건을 흘려 보내므로 평균 지연이 초 단위로 나온다. 그룹 커밋은 fsync 한 번에 평균 두 건 남짓을 묶어 지연이 S와 2S 사이(약 3 ms)에 머문다.</div></div>
+
+    <div class="sim" id="sim-group">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>그룹 커밋: 처리량과 지연</h3></div>
+      <div class="sim-view"><canvas id="cv-gc"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>하나씩 fsync</span><span><i style="background:var(--c2)"></i>그룹 커밋</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>fsync 시간(가정) <output id="gc-f-out"></output></span><input type="range" id="gc-f" min="0" max="6" value="4"></label>
+        <label class="ctrl"><span>커밋 도착률 <output id="gc-r-out"></output></span><input type="range" id="gc-r" min="0" max="12" value="6"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균 지연(하나씩 / 그룹)</span><span class="v" id="gc-o1">—</span></div>
+        <div class="stat"><span class="k">99번째 백분위 지연</span><span class="v" id="gc-o2">—</span></div>
+        <div class="stat"><span class="k">fsync 한 번에 묶인 커밋</span><span class="v" id="gc-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 도착률마다 커밋 2,000건을 포아송 도착으로 흘려 보내고 지연을 잰다(두 축 모두 로그 눈금). 세로 점선은 하나씩 방식의 한계 1,000 ÷ fsync 시간이다. ① 점선에 다가가면 하나씩 방식의 지연이 급히 늘고, 넘으면 대기열이 계속 자란다. ② 그룹 커밋의 지연은 어떤 도착률에서도 fsync 두 번 안쪽이다. ③ fsync를 0.1 ms로 줄이면 한계가 초당 10,000건으로 올라간다. PostgreSQL의 <code>commit_delay</code>처럼 일부러 조금 기다려 더 많이 묶는 설정도 있지만, 이 모형은 기다리지 않는다.</div>
+    </div>
+    <p>지속성을 조금 내주고 지연을 사는 설정도 있다. PostgreSQL의 <code>synchronous_commit = off</code>는 커밋 레코드를 fsync하기 전에 커밋을 알린다. 장애가 나면 마지막 몇백 밀리초 안에 커밋한 트랜잭션이 사라질 수 있지만, 데이터베이스가 깨지지는 않는다(사라진 트랜잭션은 통째로 없던 일이 된다). MySQL InnoDB의 <code>innodb_flush_log_at_trx_commit</code>은 기본값 1이 커밋마다 내보내는 것이고, 2나 0이면 대략 1초마다 내보낸다. 주문·결제처럼 잃으면 안 되는 데이터는 기본값을 쓰고, 다시 만들 수 있는 로그성 데이터에만 이런 설정을 고려한다.</p>
+  </section>
+
+  <section id="checkpoint">
+    <h2>체크포인트</h2>
+    <p>로그만 있으면 언제든 회복할 수 있지만, 처음부터 읽으면 몇 달 치 로그를 다시 적용해야 한다. 회복이 어디서부터 읽으면 되는지 알려 주는 표시가 <span class="term">체크포인트</span><span class="en">(checkpoint)</span>다. 가장 단순한 방법은 새 트랜잭션을 막고, 진행 중인 것이 끝나기를 기다리고, 더티 페이지를 모두 쓴 뒤 “여기까지 다 디스크에 있다”고 적는 것이다. 이 방식은 체크포인트마다 서비스가 멈춘다.</p>
+    <p>ARIES의 <span class="term">퍼지 체크포인트</span><span class="en">(fuzzy checkpoint)</span>는 아무것도 멈추지 않는다. <code>begin_checkpoint</code> 레코드를 쓰고, 그 순간의 두 표를 <code>end_checkpoint</code> 레코드에 담아 쓴 뒤, 디스크의 정해진 자리(마스터 레코드)에 begin_checkpoint의 LSN을 적는다. 페이지는 하나도 쓰지 않는다.</p>
+    <ul>
+      <li><span class="term">트랜잭션 표</span><span class="en">(transaction table)</span>: 진행 중인 트랜잭션마다 상태와 마지막 로그 레코드의 LSN(lastLSN).</li>
+      <li><span class="term">더티 페이지 표</span><span class="en">(dirty page table, DPT)</span>: 버퍼에 있는 더티 페이지마다 그 페이지를 처음 더럽힌 로그 레코드의 LSN(<span class="term">recLSN</span>). 이 레코드보다 앞의 변경은 모두 디스크의 페이지에 반영되어 있다는 뜻이다.</li>
+    </ul>
+    <p>회복의 재실행은 DPT의 가장 작은 recLSN부터 시작하면 된다. 그 앞의 변경은 모두 디스크에 있기 때문이다. 여기서 중요한 사실이 나온다. <b>체크포인트를 자주 해도, 오래전에 더럽혀진 채 내보내지 않은 페이지가 하나라도 있으면 재실행은 그 페이지의 recLSN부터다.</b> 그래서 퍼지 체크포인트는 백그라운드에서 더티 페이지를 꾸준히 내보내는 일(오래된 recLSN부터)과 함께 써야 회복 시간을 줄인다. PostgreSQL은 다른 길을 택했다. 체크포인트가 시작 시점의 더티 페이지를 모두 디스크에 쓰되, 서비스를 멈추지 않게 시간을 두고 나눠 쓴다. 그러면 재실행은 그 체크포인트의 시작점부터면 된다. 체크포인트는 기본 5분(<code>checkpoint_timeout</code>)마다, 또는 WAL이 <code>max_wal_size</code>만큼 쌓이면 일어난다.</p>
+    <div class="sim" id="sim-ckpt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>체크포인트 간격과 회복할 로그의 양</h3></div>
+      <div class="sim-view"><canvas id="cv-ck"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>재실행 구간(최소 recLSN부터)</span><span><i style="background:var(--c2)"></i>분석 구간(체크포인트부터)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>백그라운드 페이지 쓰기 <output id="ck-f-out"></output></span><input type="range" id="ck-f" min="0" max="5" value="3"></label>
+        <label class="ctrl"><span>표시할 간격 <output id="ck-i-out"></output></span><input type="range" id="ck-i" min="0" max="7" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이 간격의 재실행 레코드(평균)</span><span class="v" id="ck-o1">—</span></div>
+        <div class="stat"><span class="k">분석 레코드(평균)</span><span class="v" id="ck-o2">—</span></div>
+        <div class="stat"><span class="k">레코드당 0.1 ms라면</span><span class="v" id="ck-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 초당 100번 갱신이 페이지 500개에 무작위로 떨어지고, 백그라운드 쓰기는 recLSN이 가장 오래된 더티 페이지부터 초당 정해진 수만큼 내보낸다. 30분 동안 돌리며 10분 이후 7초마다 “지금 장애가 났다면” 다시 읽을 로그 레코드 수를 재 평균을 낸다(두 축 모두 로그 눈금). ① 백그라운드 쓰기를 0으로 하면 간격을 아무리 줄여도 재실행 구간이 줄지 않는다. 처음 더럽혀진 뒤 한 번도 내보내지 않은 페이지가 있기 때문이다. ② 쓰기를 늘리면 재실행 구간이 분석 구간(체크포인트 간격의 절반쯤)에 붙는다. 레코드당 0.1 ms는 페이지 하나를 SSD에서 읽는 시간을 레코드마다 쓴다고 가정한 위쪽 어림이다.</div>
+    </div>
+  </section>
+
+  <section id="aries">
+    <h2>ARIES: 분석·재실행·취소</h2>
+    <p>지금까지의 부품(WAL, LSN, pageLSN, 트랜잭션 표, DPT, 퍼지 체크포인트)을 하나로 묶은 회복 알고리즘이 1992년 모한 등이 IBM에서 발표한 <span class="term">ARIES</span>다. 여러 상용·오픈 소스 DBMS의 회복이 이 설계를 바탕으로 한다. 장애 뒤 다시 켜면 세 단계를 차례로 한다.</p>
+<pre class="codebox"><span class="c"># 1. 분석: 체크포인트부터 로그 끝까지 앞으로 읽어 장애 순간의 두 표를 다시 만든다</span>
+TT, DPT ← end_checkpoint에 적힌 표
+<span class="k">for</span> r <span class="k">in</span> 로그[체크포인트 ..]:
+    <span class="k">if</span> r이 end: TT에서 r.T를 뺀다
+    <span class="k">else</span>: TT[r.T].lastLSN ← r.LSN (commit이면 커밋 표시)
+    <span class="k">if</span> r이 갱신·CLR <span class="k">and</span> r.page ∉ DPT: DPT[r.page] ← r.LSN
+패자 ← TT에 남은, 커밋하지 못한 트랜잭션
+
+<span class="c"># 2. 재실행: 역사를 그대로 되풀이한다(패자의 변경도)</span>
+<span class="k">for</span> r <span class="k">in</span> 로그[min(DPT.recLSN) ..] 중 갱신·CLR:
+    <span class="k">if</span> r.page ∉ DPT <span class="k">or</span> r.LSN &lt; DPT[r.page] <span class="k">or</span> pageLSN(r.page) ≥ r.LSN: 건너뜀
+    <span class="k">else</span>: r.page에 새 값을 쓰고 pageLSN ← r.LSN
+
+<span class="c"># 3. 취소: 패자의 변경을 LSN이 큰 것부터 되돌린다</span>
+ToUndo ← {패자들의 lastLSN}
+<span class="k">while</span> ToUndo가 비지 않음:
+    r ← ToUndo에서 가장 큰 LSN의 레코드
+    <span class="k">if</span> r이 갱신: CLR(이전 값을 새 값으로, undoNext = r.prevLSN)을 쓰고 적용, r.prevLSN을 ToUndo에
+    <span class="k">if</span> r이 CLR: r.undoNext를 ToUndo에(CLR 자체는 되돌리지 않는다)
+    prevLSN이나 undoNext가 없으면 그 트랜잭션의 end를 쓴다</pre>
+    <p>재실행이 커밋한 것만이 아니라 <b>패자의 변경까지</b> 다시 적용하는 것이 처음에는 이상해 보인다. 어차피 되돌릴 것을 왜 다시 할까? ARIES는 이것을 <b>역사 되풀이</b>(repeating history)라고 부른다. 재실행이 끝나면 데이터베이스는 장애 직전과 똑같은 상태가 되고, 그때부터 취소는 정상 처리 중의 ROLLBACK과 똑같은 일을 한다. 페이지 상태를 “커밋된 것만 반영된 상태”로 따로 맞출 필요가 없어서, 행 단위 잠금처럼 한 페이지를 여러 트랜잭션이 함께 고치는 경우에도 논리가 단순해진다.</p>
+    <p>재실행의 세 가지 건너뜀 조건은 모두 “이 변경은 이미 디스크의 페이지에 있다”를 확인하는 것이다. 페이지가 DPT에 없으면 장애 전에 디스크에 썼고 다시 더럽혀지지 않았다. LSN이 recLSN보다 작으면 그 페이지가 마지막으로 디스크에 쓰인 뒤에 일어난 변경이 아니다. 앞의 두 검사는 페이지를 읽지 않고 표만 보고 하고, 마지막 검사만 페이지를 읽어 pageLSN과 비교한다. 이 검사 덕분에 재실행은 몇 번을 해도 결과가 같다(멱등). 그래서 회복 도중에 다시 장애가 나도 처음부터 다시 하면 된다.</p>
+    <p>취소가 쓰는 <span class="term">보상 로그 레코드</span><span class="en">(compensation log record, CLR)</span>는 “LSN x의 변경을 되돌렸다”는 기록이다. CLR은 리두 정보만 가지며(되돌린 값), 그 자체는 다시 취소하지 않는다. 대신 다음에 되돌릴 레코드 <code>undoNext</code>(= 되돌린 레코드의 prevLSN)를 가리킨다. 취소 도중 다시 장애가 나면, 다음 회복의 재실행이 CLR까지 다시 적용해 “여기까지 되돌렸다”는 상태를 복원하고, 취소는 마지막 CLR의 undoNext에서 이어 간다. 그래서 같은 변경을 두 번 되돌리지 않고, 회복이 몇 번 끊겨도 취소할 양이 늘지 않는다.</p>
+    <p>그림 18-2의 장애를 회복해 보자. 분석은 마스터 레코드가 가리키는 LSN 6에서 시작해 체크포인트의 표(T2 진행 중, DPT {B: 1})를 가져오고, 이어지는 레코드로 DPT에 C(recLSN 8)와 A(recLSN 9)를 더한다. T3은 end 레코드로 표에서 빠지고, 패자는 T2 하나다. 재실행은 가장 작은 recLSN 1부터 갱신 레코드 6개를 보는데, LSN 1과 8과 12는 pageLSN이 이미 같거나 커서, LSN 2는 A의 recLSN 9보다 앞이라서, LSN 3은 D가 DPT에 없어서 건너뛰고, LSN 9 하나만 다시 적용한다(A ← 12). 취소는 T2의 LSN 12, 9, 1을 차례로 되돌리며 CLR 3개를 쓴다. 결과는 A = 11, B = 20, C = 31, D = 41로, 커밋한 T1과 T3의 변경만 남은 상태다. 장애로 사라진 LSN 13 자리에는 회복이 쓴 CLR이 새로 들어간다.</p>
+    <figure class="diagram">
+<div style="overflow-x:auto"><svg viewBox="0 0 760 250" style="min-width:600px" role="img" aria-label="분석은 체크포인트부터, 재실행은 최소 recLSN부터 로그 끝까지 앞으로, 취소는 로그 끝에서 패자의 가장 오래된 레코드까지 거꾸로 읽는다"><line x1="50" y1="200" x2="706" y2="200" class="s-axis"/><line x1="70" y1="195" x2="70" y2="205" class="s-axis"/><text x="70" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">1</text><line x1="126" y1="195" x2="126" y2="205" class="s-axis"/><text x="126" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">2</text><line x1="182" y1="195" x2="182" y2="205" class="s-axis"/><text x="182" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">3</text><line x1="238" y1="195" x2="238" y2="205" class="s-axis"/><text x="238" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><line x1="294" y1="195" x2="294" y2="205" class="s-axis"/><text x="294" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><line x1="350" y1="195" x2="350" y2="205" class="s-axis"/><text x="350" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">6</text><line x1="406" y1="195" x2="406" y2="205" class="s-axis"/><text x="406" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">7</text><line x1="462" y1="195" x2="462" y2="205" class="s-axis"/><text x="462" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><line x1="518" y1="195" x2="518" y2="205" class="s-axis"/><text x="518" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">9</text><line x1="574" y1="195" x2="574" y2="205" class="s-axis"/><text x="574" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">10</text><line x1="630" y1="195" x2="630" y2="205" class="s-axis"/><text x="630" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">11</text><line x1="686" y1="195" x2="686" y2="205" class="s-axis"/><text x="686" y="222" text-anchor="middle" class="t-mono" style="font-size:12px">12</text><text x="706" y="242" text-anchor="end" class="t-dim" style="font-size:12px">LSN(디스크에 남은 로그)</text><line x1="350" y1="52" x2="677" y2="52" style="stroke:var(--c1)" stroke-width="3"/><polygon points="686,52 676,46.5 676,57.5" style="fill:var(--c1)"/><circle cx="350" cy="52" r="4.5" style="fill:var(--c1)"/><text x="350" y="42" class="t" style="font-size:12.5px;font-weight:700">분석: 체크포인트 6 → 12</text><line x1="70" y1="102" x2="677" y2="102" style="stroke:var(--c2)" stroke-width="3"/><polygon points="686,102 676,96.5 676,107.5" style="fill:var(--c2)"/><circle cx="70" cy="102" r="4.5" style="fill:var(--c2)"/><text x="70" y="92" class="t" style="font-size:12.5px;font-weight:700">재실행: 최소 recLSN 1 → 12 (적용 1, 건너뜀 5)</text><line x1="686" y1="152" x2="79" y2="152" style="stroke:var(--c3)" stroke-width="3"/><polygon points="70,152 80,146.5 80,157.5" style="fill:var(--c3)"/><circle cx="686" cy="152" r="4.5" style="fill:var(--c3)"/><text x="70" y="142" class="t" style="font-size:12.5px;font-weight:700">취소: 12 → 1 (T2, CLR 3개)</text></svg></div>
+      <figcaption><b>그림 18-4.</b> 그림 18-2의 장애에서 ARIES 세 단계가 읽는 로그 구간. 분석은 체크포인트부터 앞으로, 재실행은 DPT의 가장 작은 recLSN부터 앞으로, 취소는 로그 끝에서 패자의 가장 오래된 레코드까지 거꾸로 간다. 이 장의 실행기로 계산했다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">교과서 예의 회복에서 T2의 CLR을 2개 쓴 순간(LSN 12와 9를 되돌린 뒤) 다시 전원이 나갔다. 두 번째 회복의 취소 단계는 무엇을 하는가?</p><p class="wi-hint">아래 시뮬레이터에서 ‘두 번째 장애: 취소 도중’을 고르고 끝까지 넘겨 보자.</p><div class="opts">
+      <button class="opt">LSN 12부터 세 갱신을 모두 다시 되돌린다</button><button class="opt">CLR 두 개를 먼저 되돌린 뒤 세 갱신을 되돌린다</button><button class="opt" data-correct>마지막 CLR의 undoNext(LSN 1)로 건너뛰어 그것 하나만 되돌린다</button><button class="opt">이미 되돌리기 시작했으니 아무것도 하지 않는다</button>
+    </div><div class="quiz-exp">두 번째 회복의 분석은 T2의 lastLSN을 마지막 CLR로 잡는다. 재실행은 CLR까지 다시 적용해 첫 회복이 되돌린 상태를 복원한다. 취소는 그 CLR의 undoNext인 LSN 1로 바로 가서 B만 되돌리고 end를 쓴다. CLR은 되돌리지 않으므로 같은 변경을 두 번 되돌리는 일이 없다.</div></div>
+
+    <div class="sim" id="sim-aries">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>원하는 순간에 장애를 내고 ARIES로 회복하기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-panel"><div class="table-wrap"><table class="lt" id="ar-log"></table></div></div>
+        <pre class="codebox trace" id="ar-code"><span class="ln">분석: 마스터 레코드의 체크포인트부터</span><span class="ln">  end_checkpoint → 표 두 개를 가져옴</span><span class="ln">  레코드 → TT의 lastLSN 갱신</span><span class="ln">  end → TT에서 뺌</span><span class="ln">  갱신·CLR, 페이지가 DPT에 없음 → 추가</span><span class="ln">패자 = TT에 남은 커밋 안 한 트랜잭션</span><span class="ln">재실행: 최소 recLSN부터 갱신·CLR마다</span><span class="ln">  DPT에 없음 · LSN &lt; recLSN · pageLSN ≥ LSN → 건너뜀</span><span class="ln">  그 밖 → 새 값 적용, pageLSN ← LSN</span><span class="ln">취소: 패자 lastLSN 중 가장 큰 것부터</span><span class="ln">  갱신 → CLR 쓰고 되돌림, prevLSN으로</span><span class="ln">  CLR → undoNext로 건너뜀</span><span class="ln">  그 밖 → prevLSN으로</span></pre>
+      </div>
+      <div class="vars" id="ar-vars"></div>
+      <div class="sim-panel"><div class="grid2"><div><h4>페이지(디스크 → 회복 중 버퍼)</h4><div class="table-wrap"><table class="lt" id="ar-pg"></table></div></div><div><h4>트랜잭션 표 · 더티 페이지 표</h4><div class="table-wrap"><table class="lt" id="ar-tt"></table></div></div></div></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>T1</span><span><i style="background:var(--c2)"></i>T2</span><span><i style="background:var(--c3)"></i>T3</span><span><i style="background:var(--accent)"></i>지금 처리하는 레코드</span><span><i style="background:var(--ok)"></i>재실행으로 적용</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>작업</span><div class="seg" id="ar-w"><button data-value="book" class="on">교과서 예</button><button data-value="rand">무작위</button></div></div>
+        <div class="btn-row"><button class="btn" id="ar-new">무작위 다시 뽑기</button></div>
+        <label class="ctrl"><span>장애 시점 <output id="ar-k-out"></output></span><input type="range" id="ar-k" min="0" max="14" value="14"></label>
+        <div class="ctrl"><span>두 번째 장애</span><div class="seg" id="ar-2"><button data-value="no" class="on">없음</button><button data-value="mid">취소 도중</button></div></div>
+        <div class="stepper" id="ar-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">단계</span><span class="v" id="ar-o1">—</span></div>
+        <div class="stat"><span class="k">재실행 / 건너뜀 / CLR</span><span class="v" id="ar-o2">—</span></div>
+        <div class="stat"><span class="k">회복 결과 vs 커밋된 것만</span><span class="v" id="ar-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 장애 시점 슬라이더는 작업 목록의 몇 번째 작업 뒤에 전원이 나가는지 정한다. 로그 표에서 줄 그은 레코드는 로그 버퍼에만 있다가 사라진 것이고, 색칠된 줄은 회복이 새로 쓴 레코드다. ① 교과서 예를 끝까지 넘기면 재실행은 1개, 건너뜀은 5개, CLR은 3개다. ② 장애 시점을 C를 내보내기 전(12번째 작업 뒤)으로 당기면 LSN 12가 사라지고 C의 디스크 값은 30이라 LSN 8을 다시 적용해야 한다. ③ ‘취소 도중’은 CLR을 절반 쓴 뒤 다시 장애를 내고, 디스크와 그때까지의 로그만으로 두 번째 회복을 한다. ④ 무작위 작업에는 철회(정상 처리 중 CLR을 쓰는 ROLLBACK)와 여러 번의 체크포인트가 섞인다. 모형: 페이지 하나에 값 하나, 페이지 단위 엄격한 2PL, 회복 중 쓴 로그는 바로 내보낸다고 가정한다.</div>
+    </div>
+
+    <p>재실행 단계의 판단을 직접 해 보자. 분석이 끝난 뒤의 DPT와 디스크 페이지의 pageLSN이 주어지면, 각 갱신·CLR 레코드를 다시 적용할지 순서대로 정한다. 앞에서 다시 적용한 레코드는 그 페이지의 pageLSN을 올린다는 것을 잊지 말자.</p>
+    <div class="sim" id="sim-redo">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>어느 로그 레코드를 재실행할까?</h3></div>
+      <div class="sim-panel"><div class="grid2"><div><h4>재실행 후보 레코드</h4><div class="table-wrap"><table class="lt" id="rd-log"></table></div></div><div><h4>DPT(분석 결과) · 페이지의 지금 pageLSN</h4><div class="table-wrap"><table class="lt" id="rd-tab"></table></div></div></div></div>
+      <div class="practice-msg" id="rd-msg">강조된 레코드를 다시 적용할지 고르자.</div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="rd-yes">재실행</button><button class="btn" id="rd-no">건너뜀</button></div>
+        <div class="btn-row"><button class="btn" id="rd-hint">힌트</button><button class="btn" id="rd-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="rd-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">진행</span><span class="v" id="rd-o2">—</span></div>
+        <div class="stat"><span class="k">재실행 시작(최소 recLSN)</span><span class="v" id="rd-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 문제는 무작위 작업 목록을 이 장의 실행기로 돌리다 장애를 내고 분석 단계까지 실제로 계산해 만든다. 후보는 최소 recLSN 이후의 갱신·CLR 레코드다. 세 조건(DPT에 없음, LSN &lt; recLSN, pageLSN ≥ LSN) 중 하나라도 맞으면 건너뛰고, 아니면 재실행한다. 맞히면 다음 레코드로 넘어가고, 틀리면 이유를 알려 준다. 힌트는 지금 레코드에 맞는 조건을 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="backup">
+    <h2>백업과 시점 복구</h2>
+    <p>로그가 지켜 주는 것은 메모리가 사라지는 장애까지다. 디스크가 망가지면 데이터 파일과 로그가 함께 사라질 수 있다. RAID나 복제(<a href="replication.html">19장</a>)는 장치 하나의 고장을 견디게 해 주지만, 누군가 실수로 <code>DELETE FROM orders</code>를 실행하면 그 삭제도 모든 사본에 충실히 복제된다. 복제는 백업이 아니다.</p>
+    <p>백업은 두 조각으로 이루어진다. 어느 시점의 데이터 파일 전체를 복사한 <b>기본 백업</b>(base backup)과, 그 뒤의 로그를 빠짐없이 모은 <b>로그 보관</b>(WAL archive)이다. 기본 백업은 서비스를 멈추지 않고 뜨므로 복사하는 동안에도 페이지가 바뀐다. 복사본은 뒤섞인 상태지만 걱정할 필요가 없다. 복사를 시작한 시점부터의 로그를 재실행하면 장애 회복과 똑같은 원리로 일관된 상태가 된다. 그리고 재실행을 원하는 시점에서 멈추면 <span class="term">시점 복구</span><span class="en">(point-in-time recovery, PITR)</span>가 된다. 오후 3시 12분에 실수로 지운 테이블은 3시 11분까지만 로그를 재실행해 되살린다.</p>
+<pre class="codebox"><span class="c"># PostgreSQL: 로그 보관과 기본 백업(설정 파일 postgresql.conf)</span>
+archive_mode = on
+archive_command = <span class="s">'cp %p /backup/wal/%f'</span>      <span class="c"># 다 쓴 WAL 파일을 보관 장소로 복사한다</span>
+
+<span class="c"># 셸: 서비스 중에 기본 백업을 뜬다</span>
+pg_basebackup -D /backup/base -X stream
+
+<span class="c"># 복구할 때: 기본 백업을 데이터 디렉터리에 풀고, 보관한 WAL을 원하는 시각까지만 재실행한다</span>
+restore_command = <span class="s">'cp /backup/wal/%f %p'</span>
+recovery_target_time = <span class="s">'2026-03-14 15:11:00'</span>   <span class="c"># 데이터 디렉터리에 recovery.signal 파일을 만들고 시작</span></pre>
+    <p>PostgreSQL의 WAL은 재실행 정보만 담는다. 커밋하지 않은 트랜잭션의 변경은 힙에 남아 있어도 MVCC의 가시성 규칙(<a href="mvcc.html">17장</a>)이 그 트랜잭션을 철회된 것으로 보아 아무에게도 보이지 않게 하므로, ARIES의 취소 단계가 필요 없다. 반대로 InnoDB는 리두 로그와 언두 로그를 따로 두고, 회복할 때 리두 로그로 재실행한 뒤 커밋하지 않은 트랜잭션을 언두 로그로 되돌린다. 방식은 달라도 “로그를 먼저, 페이지는 나중에”라는 원리는 같다.</p>
+    <p>백업은 복구해 보기 전까지는 백업이 아니다. 다음 순서로 점검한다.</p>
+    <ol class="steps-box">
+      <li><b>목표를 숫자로 정한다.</b> 장애 때 잃어도 되는 데이터의 양(RPO, 예: 최근 5분)과 다시 서비스할 때까지의 시간(RTO, 예: 1시간)을 정하면 백업 주기와 방식이 정해진다.</li>
+      <li><b>기본 백업과 로그 보관이 이어지는지 본다.</b> 마지막 기본 백업 이후의 WAL 파일이 하나도 빠짐없이 보관되어 있어야 시점 복구가 된다. 보관 실패 경고를 감시한다.</li>
+      <li><b>다른 장소에 둔다.</b> 같은 서버·같은 디스크·같은 계정의 백업은 같은 사고로 함께 사라진다.</li>
+      <li><b>정기적으로 실제로 복구해 본다.</b> 다른 서버에 풀고 원하는 시각까지 재실행한 뒤, 행 수와 최근 주문을 확인한다. 걸린 시간이 RTO 안인지도 잰다.</li>
+      <li><b>설정을 확인한다.</b> fsync·full_page_writes(또는 doublewrite)를 끄지 않았는지, 저장 장치의 쓰기 캐시가 전원 손실에 안전한지 본다. 이것이 꺼져 있으면 로그 자체를 믿을 수 없다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>회복은 커밋하지 못한 변경을 되돌리고(취소, 원자성) 커밋한 변경을 되살리는(재실행, 지속성) 일이다. 장애 순간 데이터 파일은 뒤섞인 상태이므로 덧붙이기만 하는 로그가 필요하다.</li>
+    <li>스틸은 언두 정보를, 노포스는 리두 정보를 요구한다. 큰 트랜잭션과 빠른 커밋을 위해 대부분의 DBMS는 스틸·노포스를 쓰고 로그에 이전 값과 새 값을 모두 적는다.</li>
+    <li>WAL의 두 규칙은 “페이지보다 로그가 먼저”와 “커밋보다 로그가 먼저”다. pageLSN ≤ flushedLSN일 때만 페이지를 쓰고, 커밋 레코드까지 fsync한 뒤 커밋을 알린다.</li>
+    <li>커밋 지연은 대개 fsync 한 번이다. 하나씩 fsync하면 초당 1 ÷ (fsync 시간)이 한계이지만, 그룹 커밋은 기다리던 커밋을 한 번에 묶어 지연을 fsync 두 번 안쪽으로 유지한다.</li>
+    <li>퍼지 체크포인트는 트랜잭션 표와 DPT만 기록하고 페이지를 쓰지 않는다. 재실행은 DPT의 최소 recLSN부터이므로, 오래된 더티 페이지를 꾸준히 내보내야 회복 시간이 줄어든다.</li>
+    <li>ARIES는 분석(표 복원) → 재실행(패자 포함 역사 되풀이, pageLSN으로 멱등) → 취소(CLR을 쓰며 거꾸로)의 세 단계다. CLR은 undoNext로 다음 할 일을 가리켜 회복 중 장애에도 같은 변경을 두 번 되돌리지 않는다.</li>
+    <li>매체 장애와 실수는 로그만으로 막을 수 없다. 기본 백업 + 로그 보관으로 원하는 시점까지 재실행하는 시점 복구를 준비하고, 실제로 복구해 보며 점검한다. 복제는 백업이 아니다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>버퍼 관리자가 페이지 P(pageLSN 120)를 내보내려 한다. 지금 flushedLSN은 100이다. WAL에 맞는 동작은?</p><div class="opts">
+      <button class="opt">P를 바로 쓴다. 페이지와 로그는 서로 상관없다</button><button class="opt" data-correct>로그를 LSN 120까지 먼저 내보낸 뒤 P를 쓴다</button><button class="opt">P를 쓴 뒤 로그를 120까지 내보낸다</button><button class="opt">P를 고친 트랜잭션이 커밋할 때까지 쓰지 않는다</button>
+    </div><div class="quiz-exp">규칙 1은 페이지를 쓰기 전에 그 페이지를 고친 모든 로그 레코드(pageLSN까지)가 디스크에 있어야 한다는 것이다. 순서를 바꾸면 그 사이에 장애가 났을 때 디스크의 값을 되돌릴 이전 값이 없다. 커밋까지 기다리는 것은 노스틸 정책이고 WAL이 요구하는 것이 아니다.</div></div>
+    <div class="quiz-q"><p>분석이 끝난 뒤 DPT가 {P3: 40, P7: 55}이다. 재실행이 LSN 50인 레코드(P3 갱신)를 만났다. 디스크의 P3 pageLSN은 45다. 어떻게 하나?</p><div class="opts">
+      <button class="opt">건너뛴다. LSN 50 &lt; P7의 recLSN 55</button><button class="opt">건너뛴다. pageLSN 45가 recLSN 40보다 크다</button><button class="opt">P3을 읽지 않고 바로 적용한다</button><button class="opt" data-correct>P3을 읽어 pageLSN 45 &lt; 50을 확인하고 다시 적용한다</button>
+    </div><div class="quiz-exp">P3은 DPT에 있고 LSN 50 ≥ recLSN 40이므로 표만으로는 건너뛸 수 없다. 페이지를 읽어 pageLSN 45를 보면 LSN 50의 변경은 아직 반영되지 않았으므로 다시 적용하고 pageLSN을 50으로 올린다. 다른 페이지(P7)의 recLSN은 상관없고, pageLSN과 recLSN을 서로 비교하지는 않는다.</div></div>
+    <div class="quiz-q"><p>ARIES의 재실행이 커밋하지 않은 패자 트랜잭션의 변경까지 다시 적용하는 이유로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt" data-correct>장애 직전 상태를 그대로 복원해 두면, 취소를 정상 처리의 ROLLBACK과 같은 방식으로 할 수 있기 때문이다</button><button class="opt">패자 중 일부는 나중에 커밋될 수 있기 때문이다</button><button class="opt">패자의 변경을 구분할 방법이 로그에 없기 때문이다</button><button class="opt">재실행이 빨라지기 때문이다</button>
+    </div><div class="quiz-exp">역사 되풀이(repeating history)는 재실행 뒤의 상태를 장애 직전과 같게 만들어, 그 뒤의 취소가 CLR을 쓰며 거꾸로 가는 평범한 ROLLBACK이 되게 한다. 패자는 분석 단계에서 이미 구분되어 있고(트랜잭션 표), 장애 뒤에 커밋될 수는 없다. 패자의 변경까지 적용하니 재실행이 빨라지는 것도 아니다.</div></div>
+    <div class="quiz-q"><p>취소 단계에서 CLR(undoNext = 30)을 만났다. 무엇을 하는가?</p><div class="opts">
+      <button class="opt">CLR이 되돌린 값을 다시 원래대로 되돌린다</button><button class="opt">CLR의 prevLSN으로 가서 그 레코드를 되돌린다</button><button class="opt" data-correct>CLR은 되돌리지 않고 LSN 30을 다음 취소 대상으로 삼는다</button><button class="opt">그 트랜잭션의 취소를 끝낸다</button>
+    </div><div class="quiz-exp">CLR은 이미 한 취소의 기록이라 되돌리지 않는다. undoNext가 다음에 되돌릴 레코드를 가리키므로 LSN 30으로 건너뛴다. CLR의 prevLSN을 따라가면 이미 되돌린 레코드를 다시 되돌리게 된다. undoNext가 비어 있을 때만 그 트랜잭션의 취소가 끝난다.</div></div>
+    <div class="quiz-q"><p>fsync 한 번에 5 ms가 걸리는 로그 장치에서 커밋마다 fsync를 따로 한다. 초당 최대 몇 건까지 커밋할 수 있나?</p><div class="opts">
+      <button class="opt">약 5,000건</button><button class="opt" data-correct>약 200건</button><button class="opt">약 2,000건</button><button class="opt">약 50건</button>
+    </div><div class="quiz-exp">fsync가 하나씩 차례로 돌면 1,000 ms ÷ 5 ms = 200번이 한계다. 실제로는 이용률이 1에 가까워질수록 지연이 급히 늘어나므로 그보다 낮은 부하에서도 느려진다. 그룹 커밋을 쓰면 fsync 한 번에 여러 커밋을 묶어 이 한계를 넘는다.</div></div>
+    <div class="quiz-q"><p>체크포인트를 1분마다 하는데도 장애 뒤 회복이 매번 수십 분 걸린다. 가장 먼저 의심할 것은?</p><div class="opts">
+      <button class="opt">체크포인트가 너무 자주 일어난다</button><button class="opt">그룹 커밋이 꺼져 있다</button><button class="opt">로그 레코드에 이전 값이 없다</button><button class="opt" data-correct>오래전에 더럽혀진 채 디스크에 쓰지 않은 페이지가 있어 DPT의 최소 recLSN이 아주 오래전이다</button>
+    </div><div class="quiz-exp">퍼지 체크포인트는 페이지를 쓰지 않으므로, 재실행 시작점은 체크포인트가 아니라 DPT의 가장 작은 recLSN이다. 계속 고쳐지는 뜨거운 페이지를 백그라운드에서 내보내지 않으면 그 recLSN이 몇십 분 전에 머물러 그만큼의 로그를 다시 읽는다. 그룹 커밋은 커밋 지연에, 이전 값은 취소에 관한 것이다.</div></div>
+    <div class="quiz-q"><p>운영자가 오후 3시 12분에 실수로 테이블을 지웠다. 매일 새벽 기본 백업을 뜨고 WAL을 보관하고 있다. 지운 테이블을 되살리는 방법은?</p><div class="opts">
+      <button class="opt">복제본으로 장애 조치한다</button><button class="opt">서버를 재시작해 ARIES 회복을 돌린다</button><button class="opt" data-correct>새벽 기본 백업을 풀고 보관한 WAL을 3시 11분까지만 재실행한다</button><button class="opt">새벽 기본 백업만 복원한다</button>
+    </div><div class="quiz-exp">시점 복구는 기본 백업에 로그를 원하는 시각까지 재실행해 그 순간의 상태를 만든다. 복제본에는 삭제도 이미 복제되었고, 장애 회복은 커밋된 삭제를 그대로 지킨다. 기본 백업만 복원하면 새벽부터 3시 11분까지의 정상 주문이 모두 사라진다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 정상 처리: 작업 목록을 차례로 실행하며 로그·버퍼·디스크를 바꾼다.
+  // 작업: {a:"U", t, page, val} 갱신 · {a:"C", t} 커밋 · {a:"A", t} 철회(CLR을 쓰며 되돌림) · {a:"F", page} 페이지 내보내기
+  //       {a:"K"} 퍼지 체크포인트 · {a:"L"} 로그 내보내기(fsync)
+  // o: {init, wal(페이지 전에 로그), forceLog(커밋 때 로그 fsync), steal, force}
+  function walRun(acts, opts) {
+    const o = Object.assign({ init: { A: 10, B: 20, C: 30 }, wal: true, forceLog: true, steal: true, force: false }, opts || {});
+    const S = { disk: {}, buf: {}, log: [], flushed: 0, tt: {}, master: 0, owners: {}, writes: 0, forceWrites: 0, blocked: 0, commits: 0, told: [] };
+    Object.keys(o.init).forEach((p) => { S.disk[p] = { val: o.init[p], lsn: 0 }; });
+    const states = [];
+    const add = (r) => { r.lsn = S.log.length + 1; S.log.push(r); return r; };
+    const page = (p) => S.buf[p] || (S.buf[p] = { val: S.disk[p].val, lsn: S.disk[p].lsn, dirty: false, rec: 0 });
+    const flushLog = (upto) => { S.flushed = Math.max(S.flushed, Math.min(upto, S.log.length)); };
+    const writePage = (p) => { const b = S.buf[p]; if (!b) return; if (o.wal) flushLog(b.lsn); S.disk[p] = { val: b.val, lsn: b.lsn }; b.dirty = false; b.rec = 0; S.writes++; };
+    const snap = (act, note) => states.push({ act, note, log: S.log.length, flushed: S.flushed, master: S.master, disk: JSON.parse(JSON.stringify(S.disk)), buf: JSON.parse(JSON.stringify(S.buf)), tt: JSON.parse(JSON.stringify(S.tt)) });
+    snap(null, "처음");
+    acts.forEach((a) => {
+      let note = "";
+      if (a.a === "U") {
+        const b = page(a.page), T = S.tt[a.t];
+        const r = add({ prev: T ? T.last : 0, t: a.t, type: "update", page: a.page, before: b.val, after: a.val });
+        S.tt[a.t] = { status: "U", last: r.lsn };
+        b.val = a.val; b.lsn = r.lsn; if (!b.dirty) { b.dirty = true; b.rec = r.lsn; }
+        (S.owners[a.page] = S.owners[a.page] || []).indexOf(a.t) < 0 && S.owners[a.page].push(a.t);
+      } else if (a.a === "C" && S.tt[a.t]) {
+        if (o.force) Object.keys(S.buf).forEach((p) => { if (S.buf[p].dirty && (S.owners[p] || []).indexOf(a.t) >= 0) { writePage(p); S.forceWrites++; } });
+        const r = add({ prev: S.tt[a.t].last, t: a.t, type: "commit" });
+        S.tt[a.t] = { status: "C", last: r.lsn };
+        if (o.forceLog) flushLog(r.lsn);
+        S.told.push(a.t); S.commits++;
+        add({ prev: r.lsn, t: a.t, type: "end" }); delete S.tt[a.t];
+        Object.keys(S.owners).forEach((p) => { S.owners[p] = S.owners[p].filter((x) => x !== a.t); });
+      } else if (a.a === "A" && S.tt[a.t]) {
+        let r = add({ prev: S.tt[a.t].last, t: a.t, type: "abort" }), next = r.prev;
+        S.tt[a.t].last = r.lsn;
+        while (next) {
+          const u = S.log[next - 1];
+          if (u.type === "update") { const b = page(u.page), c = add({ prev: S.tt[a.t].last, t: a.t, type: "CLR", page: u.page, before: b.val, after: u.before, undoNext: u.prev, comp: u.lsn }); S.tt[a.t].last = c.lsn; b.val = u.before; b.lsn = c.lsn; if (!b.dirty) { b.dirty = true; b.rec = c.lsn; } next = u.prev; }
+          else next = u.type === "CLR" ? u.undoNext : u.prev;
+        }
+        add({ prev: S.tt[a.t].last, t: a.t, type: "end" }); delete S.tt[a.t];
+        Object.keys(S.owners).forEach((p) => { S.owners[p] = S.owners[p].filter((x) => x !== a.t); });
+      } else if (a.a === "F") {
+        const b = S.buf[a.page];
+        if (!b || !b.dirty) note = "깨끗한 페이지";
+        else if (!o.steal && (S.owners[a.page] || []).length) { S.blocked++; note = "노스틸: 커밋 안 된 변경이 있어 못 내보냄"; }
+        else writePage(a.page);
+      } else if (a.a === "K") {
+        const b = add({ prev: 0, t: 0, type: "begin_ckpt" }), dpt = {};
+        Object.keys(S.buf).forEach((p) => { if (S.buf[p].dirty) dpt[p] = S.buf[p].rec; });
+        add({ prev: 0, t: 0, type: "end_ckpt", tt: JSON.parse(JSON.stringify(S.tt)), dpt });
+        flushLog(S.log.length); S.master = b.lsn;
+      } else if (a.a === "L") flushLog(S.log.length);
+      snap(a, note);
+    });
+    return { log: S.log, states, final: S, opts: o };
+  }
+  // 장애: k번째 작업 뒤에 전원이 나간다. 디스크의 페이지와 내보낸 로그, 마스터 레코드만 남는다
+  function crashAt(run, k) {
+    const st = run.states[Math.max(0, Math.min(k, run.states.length - 1))];
+    return { disk: JSON.parse(JSON.stringify(st.disk)), log: run.log.slice(0, st.flushed).map((r) => Object.assign({}, r)), master: st.master, lost: st.log - st.flushed, at: k };
+  }
+  // 재실행 판정: DPT에 없으면, recLSN보다 앞이면, 페이지에 이미 반영됐으면(pageLSN ≥ LSN) 건너뛴다
+  function redoDecision(r, dpt, pageLSN) {
+    if (!(r.page in dpt)) return { redo: false, why: `페이지 ${r.page}가 DPT에 없다(이미 디스크에 썼다)`, rule: 1 };
+    if (r.lsn < dpt[r.page]) return { redo: false, why: `LSN ${r.lsn} < recLSN ${dpt[r.page]}(이 변경은 이미 디스크에 있다)`, rule: 2 };
+    if (pageLSN >= r.lsn) return { redo: false, why: `pageLSN ${pageLSN} ≥ LSN ${r.lsn}(페이지에 이미 반영됐다)`, rule: 3 };
+    return { redo: true, why: `pageLSN ${pageLSN} < LSN ${r.lsn}이라 다시 적용한다`, rule: 4 };
+  }
+  // ARIES 회복: 분석 → 재실행 → 취소. 단계마다 상태를 기록한다.
+  // o.stopAfterUndo: 취소 단계에서 CLR을 이만큼 쓴 뒤 다시 장애가 난다(그때까지의 로그는 내보냈다고 본다)
+  function ariesRecover(cr, opts) {
+    const o = opts || {}, log = cr.log.map((r) => Object.assign({}, r)), disk = JSON.parse(JSON.stringify(cr.disk)), buf = {}, steps = [];
+    const page = (p) => buf[p] || (buf[p] = { val: disk[p].val, lsn: disk[p].lsn });
+    let tt = {}, dpt = {}, phase = "analysis";
+    const rec = (lsn, line, act, why, extra) => steps.push(Object.assign({ phase, lsn, line, act, why, tt: JSON.parse(JSON.stringify(tt)), dpt: Object.assign({}, dpt), buf: JSON.parse(JSON.stringify(buf)), logLen: log.length }, extra || {}));
+    const add = (r) => { r.lsn = log.length + 1; r.rec = true; log.push(r); return r; };
+    // o.flushSeed가 있으면 회복 중에도 버퍼 관리자가 가끔 페이지를 디스크에 쓴다(회복 중 장애 검사용)
+    const fr = o.flushSeed ? DB.rng(o.flushSeed) : null;
+    const flushSome = () => { if (!fr) return; const ks = Object.keys(buf); if (ks.length && fr() < 0.35) { const p = ks[fr.int(ks.length)]; disk[p] = { val: buf[p].val, lsn: buf[p].lsn }; } };
+    // 분석
+    const start = cr.master || 1;
+    rec(start, 0, "start", cr.master ? `마스터 레코드가 가리키는 체크포인트 LSN ${cr.master}부터 읽는다` : "체크포인트가 없어 로그의 처음부터 읽는다");
+    for (let i = start - 1; i < log.length; i++) {
+      const r = log[i];
+      if (r.type === "end_ckpt") {
+        Object.keys(r.tt).forEach((t) => { if (!(t in tt)) tt[t] = Object.assign({}, r.tt[t]); });
+        Object.keys(r.dpt).forEach((p) => { dpt[p] = p in dpt ? Math.min(dpt[p], r.dpt[p]) : r.dpt[p]; });
+        rec(r.lsn, 1, "ckpt", "체크포인트에 적힌 트랜잭션 표와 DPT를 가져온다");
+        continue;
+      }
+      if (!r.t) { rec(r.lsn, 2, "skip", "체크포인트 시작 표시"); continue; }
+      if (r.type === "end") { delete tt[r.t]; rec(r.lsn, 3, "end", `T${r.t}이 끝났다(표에서 뺀다)`); continue; }
+      tt[r.t] = { status: r.type === "commit" ? "C" : tt[r.t] && tt[r.t].status === "C" ? "C" : "U", last: r.lsn };
+      let why = `T${r.t}의 lastLSN ← ${r.lsn}` + (r.type === "commit" ? ", 커밋함" : "");
+      if ((r.type === "update" || r.type === "CLR") && !(r.page in dpt)) { dpt[r.page] = r.lsn; why += `, DPT에 ${r.page}(recLSN ${r.lsn}) 추가`; }
+      rec(r.lsn, r.type === "update" || r.type === "CLR" ? 4 : 2, "scan", why);
+    }
+    Object.keys(tt).forEach((t) => { if (tt[t].status === "C") { add({ prev: tt[t].last, t: +t, type: "end" }); delete tt[t]; } });
+    const losers = Object.keys(tt).map(Number).sort((a, b) => a - b);
+    rec(0, 5, "losers", losers.length ? `커밋하지 못한 T${losers.join(", T")}가 취소 대상(패자)이다` : "취소할 트랜잭션이 없다", { losers: losers.slice() });
+    // 재실행
+    phase = "redo";
+    const ps = Object.keys(dpt);
+    const redoStart = ps.length ? Math.min(...ps.map((p) => dpt[p])) : 0;
+    let redone = 0, skipped = 0;
+    rec(redoStart, 6, "start", ps.length ? `DPT의 가장 작은 recLSN ${redoStart}부터 앞으로 읽는다` : "DPT가 비어 재실행할 것이 없다");
+    if (ps.length) for (let i = redoStart - 1; i < log.length; i++) {
+      const r = log[i];
+      if (r.type !== "update" && r.type !== "CLR") continue;
+      const pl = r.page in dpt && r.lsn >= dpt[r.page] ? page(r.page).lsn : -1;   // 앞의 두 검사를 통과해야 페이지를 읽는다
+      const d = redoDecision(r, dpt, pl);
+      if (d.redo) { const b = page(r.page); b.val = r.after; b.lsn = r.lsn; redone++; } else skipped++;
+      flushSome();
+      rec(r.lsn, d.redo ? 8 : 7, d.redo ? "redo" : "skip", d.why, { rule: d.rule });
+    }
+    // 취소
+    phase = "undo";
+    const todo = {}; losers.forEach((t) => { todo[t] = tt[t].last; });
+    let clrs = 0, crashed = false;
+    rec(0, 9, "start", losers.length ? `패자들의 lastLSN {${losers.map((t) => "T" + t + ": " + todo[t]).join(", ")}}에서 거꾸로 간다` : "취소할 것이 없다");
+    while (Object.keys(todo).length) {
+      if (o.stopAfterUndo != null && clrs >= o.stopAfterUndo) { crashed = true; break; }
+      const t = +Object.keys(todo).reduce((a, b) => (todo[a] >= todo[b] ? a : b)), L = todo[t], r = log[L - 1];
+      if (r.type === "update") {
+        const b = page(r.page), c = add({ prev: tt[t].last, t, type: "CLR", page: r.page, before: b.val, after: r.before, undoNext: r.prev, comp: r.lsn });
+        tt[t].last = c.lsn; b.val = r.before; b.lsn = c.lsn; clrs++;
+        if (r.prev) todo[t] = r.prev; else { add({ prev: c.lsn, t, type: "end" }); delete todo[t]; delete tt[t]; }
+        flushSome();
+        rec(L, 10, "undo", `LSN ${L}을 되돌리고 CLR ${c.lsn}(${r.page} ← ${r.before}, undoNext ${r.prev || "없음"})을 쓴다`, { clr: c.lsn });
+      } else if (r.type === "CLR") {
+        if (r.undoNext) todo[t] = r.undoNext; else { add({ prev: tt[t].last, t, type: "end" }); delete todo[t]; delete tt[t]; }
+        rec(L, 11, "clr", `CLR은 되돌리지 않고 undoNext ${r.undoNext || "없음"}로 건너뛴다`);
+      } else {
+        if (r.prev) todo[t] = r.prev; else { add({ prev: tt[t].last, t, type: "end" }); delete todo[t]; delete tt[t]; }
+        rec(L, 12, "skip", `${r.type} 레코드는 prevLSN ${r.prev || "없음"}로 넘어간다`);
+      }
+    }
+    phase = crashed ? "crash" : "done";
+    const final = {}; Object.keys(disk).forEach((p) => { final[p] = buf[p] ? buf[p].val : disk[p].val; });
+    rec(0, -1, "done", crashed ? `CLR ${clrs}개를 쓴 뒤 다시 장애가 났다` : "회복 끝", {});
+    return { steps, log, final, disk, buf, losers, redoStart, redone, skipped, clrs, crashed, dptAfter: steps.find((s) => s.act === "losers").dpt, master: cr.master };
+  }
+  // 회복 중 다시 장애: 버퍼는 사라지고 디스크와(회복 중 쓴 것까지의) 로그가 남는다
+  function crashDuringRecovery(rr) {
+    return { disk: JSON.parse(JSON.stringify(rr.disk)), log: rr.log.map((r) => { const c = Object.assign({}, r); delete c.rec; return c; }), master: rr.master };
+  }
+  // 커밋된 것만: 로그에서 커밋 레코드가 있는 트랜잭션의 갱신만 순서대로 처음 값에 적용한다
+  function committedOnly(log, init) {
+    const com = new Set(log.filter((r) => r.type === "commit").map((r) => r.t)), v = Object.assign({}, init);
+    log.forEach((r) => { if (r.type === "update" && com.has(r.t)) v[r.page] = r.after; });
+    return v;
+  }
+  // 무작위 작업: 페이지 잠금(엄격한 2PL)을 지키며 트랜잭션들이 갱신·커밋·철회하고, 페이지 내보내기·체크포인트·로그 내보내기가 섞인다
+  function genWorkload(seed, o) {
+    const r = DB.rng(seed), P = "ABCDEF".slice(0, (o && o.pages) || 4).split(""), len = (o && o.len) || 24, maxT = (o && o.maxT) || 3;
+    const acts = [], act = {}, lock = {}, init = {};
+    P.forEach((p, i) => { init[p] = (i + 1) * 10; });
+    let nextT = 1, guard = 0;
+    while (acts.length < len && guard++ < len * 20) {
+      const x = r(), live = Object.keys(act).map(Number);
+      if (x < 0.5) {
+        let t = live.length && (live.length >= maxT || r() < 0.6) ? live[r.int(live.length)] : nextT <= 9 ? nextT++ : 0;
+        if (!t) continue;
+        const free = P.filter((p) => lock[p] == null || lock[p] === t);
+        if (!free.length) { if (!act[t]) nextT--; continue; }
+        const p = free[r.int(free.length)];
+        act[t] = (act[t] || 0) + 1; lock[p] = t;
+        acts.push({ a: "U", t, page: p, val: 10 * (P.indexOf(p) + 1) + 1 + r.int(9) });
+      } else if (x < 0.68) {
+        const ready = live.filter((t) => act[t] > 0); if (!ready.length) continue;
+        const t = ready[r.int(ready.length)];
+        acts.push({ a: r() < ((o && o.pAbort) || 0.2) ? "A" : "C", t });
+        delete act[t]; Object.keys(lock).forEach((p) => { if (lock[p] === t) delete lock[p]; });
+      } else if (x < 0.86) acts.push({ a: "F", page: P[r.int(P.length)] });
+      else if (x < 0.93) acts.push({ a: "K" });
+      else acts.push({ a: "L" });
+    }
+    return { acts, init };
+  }
+  // 교과서 예(본문·그림 18-2·18-3)
+  function bookWorkload() {
+    const U = (t, page, val) => ({ a: "U", t, page, val });
+    return { init: { A: 10, B: 20, C: 30, D: 40 }, acts: [U(2, "B", 21), U(1, "A", 11), U(1, "D", 41), { a: "F", page: "D" }, { a: "C", t: 1 }, { a: "F", page: "A" }, { a: "K" }, U(3, "C", 31), U(2, "A", 12), { a: "C", t: 3 }, { a: "F", page: "B" }, U(2, "C", 32), { a: "F", page: "C" }, U(2, "D", 42)] };
+  }
+  // 그룹 커밋: 커밋이 초당 rate건(포아송) 도착하고 fsync 한 번에 fsync ms가 걸린다. group이면 기다리던 커밋을 한 번에 묶는다
+  function groupCommit(o) {
+    const r = DB.rng(o.seed || 1), F = Math.max(1e-6, o.fsync), lat = [];
+    const n = o.arrivals ? o.arrivals.length : Math.max(1, o.n || 2000);
+    let t = 0, free = 0, i = 0, syncs = 0, busy = 0;
+    const arr = o.arrivals ? o.arrivals.slice() : []; if (!o.arrivals) for (let k = 0; k < n; k++) { t += r.exp(1000 / Math.max(1e-9, o.rate)); arr.push(t); }
+    const N = arr.length, batches = [];
+    while (i < n) {
+      const s = Math.max(free, arr[i]);   // 장치가 비고 첫 커밋이 와 있을 때 fsync를 시작한다
+      let j = i + 1;
+      if (o.group) while (j < n && arr[j] <= s && j - i < (o.maxBatch || 1e9)) j++;
+      const e = s + F;
+      for (let k = i; k < j; k++) lat.push(e - arr[k]);
+      batches.push({ start: s, end: e, from: i, to: j });
+      syncs++; busy += F; free = e; i = j;
+    }
+    const sorted = lat.slice().sort((a, b) => a - b), span = Math.max(free, arr[n - 1]) - arr[0] || F;
+    return { mean: lat.reduce((a, b) => a + b, 0) / n, p99: sorted[Math.min(n - 1, Math.floor(0.99 * n))], syncs, batch: n / syncs, tput: (n / span) * 1000, util: busy / span, batches: o.arrivals ? batches : null, lat: o.arrivals ? lat : null };
+  }
+  // 체크포인트 간격과 회복 일: 초당 rate번 갱신(페이지 pages개 중 무작위), 백그라운드가 초당 flush개씩 recLSN이 가장 오래된 페이지를 내보낸다
+  function ckptSim(o) {
+    const r = DB.rng(o.seed || 1), T = o.total || 1800, rate = o.rate || 100, P = o.pages || 500, every = Math.max(1, o.interval || 60), fl = o.flush || 0;
+    const rec = new Map();   // 더티 페이지 → recLSN(삽입 순서 = recLSN 순서)
+    let lsn = 0, ck = null, sumA = 0, sumR = 0, maxR = 0, crashes = 0;
+    for (let s = 1; s <= T; s++) {
+      for (let k = 0; k < rate; k++) { lsn++; const p = r.int(P); if (!rec.has(p)) rec.set(p, lsn); }
+      for (let k = 0; k < fl && rec.size; k++) rec.delete(rec.keys().next().value);
+      if (s % every === 0) { let m = lsn + 1; for (const v of rec.values()) { m = v; break; } ck = { lsn: lsn + 1, redo: Math.min(m, lsn + 1) }; }
+      if (s > 600 && s % 7 === 0) {   // 10분 뒤부터 7초마다 “여기서 장애가 났다면”을 잰다
+        const a = ck ? lsn - ck.lsn + 1 : lsn, rd = ck ? lsn - ck.redo + 1 : lsn;
+        sumA += a; sumR += rd; maxR = Math.max(maxR, rd); crashes++;
+      }
+    }
+    return { analysis: sumA / crashes, redo: sumR / crashes, maxRedo: maxR, dirty: rec.size };
+  }
+  // 장애 순간 디스크 상태에 무엇이 필요한가: 리두(커밋된 갱신이 디스크에 없다) · 언두(커밋 안 된 값이 디스크에 있다)
+  function needsAt(run, k) {
+    const st = run.states[Math.max(0, Math.min(k, run.states.length - 1))], log = run.log.slice(0, st.log);
+    const com = new Set(log.filter((r) => r.type === "commit").map((r) => r.t));
+    const origin = (lsn) => {   // 디스크 값을 처음 만든 트랜잭션(0 = 처음 값)
+      if (!lsn) return 0;
+      const r = log[lsn - 1];
+      if (r.type === "update") return r.t;
+      const prev = log.slice(0, r.comp - 1).reverse().find((x) => x.page === r.page && (x.type === "update" || x.type === "CLR"));
+      return prev ? origin(prev.lsn) : 0;
+    };
+    let redo = false, undo = false;
+    Object.keys(st.disk).forEach((p) => {
+      if (log.some((r) => r.type === "update" && r.page === p && com.has(r.t) && r.lsn > st.disk[p].lsn)) redo = true;
+      const g = origin(st.disk[p].lsn); if (g && !com.has(g)) undo = true;
+    });
+    return { redo, undo };
+  }
+  // 버퍼 관리 정책 네 가지를 같은 작업량에 적용한다
+  function policyStats(seed, runs, len) {
+    return [[false, true], [false, false], [true, true], [true, false]].map(([steal, force]) => {
+      const o = { steal, force, crashes: 0, redo: 0, undo: 0, writes: 0, forceWrites: 0, commits: 0, blocked: 0, ok: 0 };
+      for (let i = 0; i < runs; i++) {
+        const W = genWorkload(seed * 997 + i, { len }), R = walRun(W.acts, { init: W.init, steal, force });
+        o.writes += R.final.writes; o.forceWrites += R.final.forceWrites; o.commits += R.final.commits; o.blocked += R.final.blocked;
+        for (let k = 0; k <= W.acts.length; k++) {
+          const nd = needsAt(R, k); o.crashes++; if (nd.redo) o.redo++; if (nd.undo) o.undo++;
+          const cr = crashAt(R, k), fin = ariesRecover(cr).final, want = committedOnly(R.log.slice(0, R.states[k].log), W.init);
+          if (Object.keys(want).every((p) => want[p] === fin[p])) o.ok++;
+        }
+      }
+      return o;
+    });
+  }
+  // WAL 규칙을 어기면: 무작위 작업과 모든 장애 시점에서 회복 결과를 “커밋했다고 알려 준 것만” 반영한 값과 비교한다
+  function walViolations(seed, runs, opts) {
+    const out = { crashes: 0, lostCommit: 0, dirty: 0, example: null };
+    for (let i = 0; i < runs; i++) {
+      const W = genWorkload(seed * 991 + i, { len: 22 }), R = walRun(W.acts, Object.assign({ init: W.init }, opts));
+      for (let k = 1; k <= W.acts.length; k++) {
+        const told = new Set(W.acts.slice(0, k).filter((a) => a.a === "C").map((a) => a.t)), want = Object.assign({}, W.init);
+        W.acts.slice(0, k).forEach((a) => { if (a.a === "U" && told.has(a.t)) want[a.page] = a.val; });
+        const cr = crashAt(R, k), fin = ariesRecover(cr).final, stableC = new Set(cr.log.filter((r) => r.type === "commit").map((r) => r.t));
+        out.crashes++;
+        const wrong = Object.keys(want).filter((p) => want[p] !== fin[p]);
+        if (!wrong.length) continue;
+        const lost = [...told].filter((t) => !stableC.has(t));
+        if (lost.length) out.lostCommit++; else out.dirty++;
+        if (!out.example) out.example = { seed: seed * 991 + i, k, want, got: fin, wrong, lost, acts: W.acts.slice(0, k), disk: cr.disk, log: cr.log };
+      }
+    }
+    return out;
+  }
+  // 직접 해보기: 재실행 후보 레코드가 넷 이상인 장애를 고른다
+  function redoProblem(seed) {
+    for (let s = seed * 13 + 5, n = 0; n < 200; s++, n++) {
+      const W = genWorkload(s, { len: 18 + (s % 6) }), R = walRun(W.acts, { init: W.init });
+      const k = Math.floor(W.acts.length * (0.6 + 0.4 * DB.rng(s)())), cr = crashAt(R, k), rr = ariesRecover(cr);
+      const cands = rr.log.filter((r) => !r.rec && (r.type === "update" || r.type === "CLR") && rr.redoStart && r.lsn >= rr.redoStart);
+      const kinds = new Set(rr.steps.filter((x) => x.phase === "redo" && x.act !== "start").map((x) => x.rule));
+      if (cands.length >= 4 && kinds.size >= 2 && kinds.has(4)) return { seed, cr, dpt: rr.dptAfter, cands: cands.map((r) => r.lsn), log: cr.log, init: W.init, redoStart: rr.redoStart };
+    }
+    return null;
+  }
+
+  /* ---------- 화면 도우미 ---------- */
+  const TC = (t) => (t ? "var(--c" + (((t - 1) % 5) + 1) + ")" : "var(--text-dim)");
+  const KO = { update: "갱신", commit: "커밋", abort: "철회", end: "끝", CLR: "CLR", begin_ckpt: "체크포인트 시작", end_ckpt: "체크포인트 끝" };
+  const actStr = (a) => (!a ? "" : a.a === "U" ? `T${a.t}: ${a.page} ← ${a.val}` : a.a === "C" ? `T${a.t} 커밋` : a.a === "A" ? `T${a.t} 철회` : a.a === "F" ? `${a.page} 내보내기` : a.a === "K" ? "체크포인트" : "로그 내보내기");
+  const vals = (v) => Object.keys(v).sort().map((p) => `${p} = ${v[p]}`).join(", ");
+  function logRow(r, cls) {
+    const ba = r.type === "update" || r.type === "CLR" ? `${r.before} → ${r.after}` : r.type === "end_ckpt" ? `TT {${Object.keys(r.tt).map((t) => "T" + t + ":" + r.tt[t].last).join(", ")}} DPT {${Object.keys(r.dpt).map((p) => p + ":" + r.dpt[p]).join(", ")}}` : "";
+    return `<tr class="${cls || ""}"><td>${r.lsn}</td><td>${r.prev || "—"}</td><td class="tx" style="color:${TC(r.t)}">${r.t ? "T" + r.t : ""}</td><td>${KO[r.type] || r.type}</td><td>${r.page || ""}</td><td>${ba}</td><td>${r.type === "CLR" ? r.undoNext || "없음" : ""}</td></tr>`;
+  }
+  const LOGHEAD = `<tr><th>LSN</th><th>prev</th><th>T</th><th>종류</th><th>페이지</th><th>이전 → 새</th><th>undoNext</th></tr>`;
+
+  /* ---------- 네 가지 정책 ---------- */
+  {
+    let seed = 1;
+    const draw = () => {
+      const S = policyStats(seed, ni(), 24), get = (st, fo) => S.find((o) => o.steal === st && o.force === fo);
+      const need = (o) => [o.redo ? "리두" : "", o.undo ? "언두" : ""].filter(Boolean).join(" + ") || "필요 없음";
+      const cell = (o) => `<td><b>${need(o)}</b><br>리두 필요 ${ST.pct(o.redo / o.crashes, 0)} · 언두 필요 ${ST.pct(o.undo / o.crashes, 0)}<br>커밋당 페이지 쓰기 ${ST.num(o.writes / Math.max(1, o.commits), 2)}</td>`;
+      $("po-tab").innerHTML = `<tr><th></th><th>포스</th><th>노포스</th></tr><tr><th>노스틸</th>${cell(get(false, true))}${cell(get(false, false))}</tr><tr><th>스틸</th>${cell(get(true, true))}${cell(get(true, false))}</tr>`;
+      const tot = S.reduce((a, o) => a + o.crashes, 0), ok = S.reduce((a, o) => a + o.ok, 0);
+      ST.stat("po-o1", `정책마다 ${ST.num(S[0].crashes)}번`); ST.stat("po-o2", ST.pct(ok / tot, 1)); ST.stat("po-o3", `${ST.num(get(false, false).blocked)}번`);
+    };
+    const ni = ST.range("po-n", (v) => v + "개", draw);
+    $("po-new").onclick = () => { seed++; draw(); };
+    draw();
+  }
+
+  /* ---------- WAL 규칙 어기기 ---------- */
+  {
+    const draw = () => {
+      const v = walViolations(1, 40, { wal: $("wl-r1").checked, forceLog: $("wl-r2").checked });
+      ST.stat("wl-o1", ST.num(v.crashes) + "번"); ST.stat("wl-o2", v.lostCommit + "번"); ST.stat("wl-o3", v.dirty + "번");
+      const e = v.example;
+      $("wl-ex").innerHTML = !e ? `<p class="why">틀린 회복이 한 번도 없다. 모든 장애 시점에서 회복 결과가 “커밋했다고 알린 트랜잭션의 변경만” 반영한 상태와 같다.</p>`
+        : `<p class="why"><b>첫 번째 틀린 경우</b>(작업 ${e.k}개 뒤 장애): ${e.lost.length ? `커밋을 알린 T${e.lost.join(", T")}의 커밋 레코드가 디스크 로그에 없다.` : "디스크에 간 커밋 안 된 값을 되돌릴 로그 레코드가 디스크에 없다."}</p>
+          <p class="why">장애 전 마지막 작업: ${e.acts.slice(-6).map(actStr).join(" → ")}</p>
+          <div class="table-wrap"><table class="lt"><tr><th>페이지</th><th>장애 때 디스크(pageLSN)</th><th>회복 결과</th><th>커밋 알린 것만</th></tr>${Object.keys(e.want).sort().map((p) => `<tr${e.wrong.includes(p) ? ' class="on"' : ""}><td>${p}</td><td>${e.disk[p].val} (${e.disk[p].lsn})</td><td>${e.got[p]}</td><td>${e.want[p]}${e.wrong.includes(p) ? " ✗" : ""}</td></tr>`).join("")}</table></div>
+          <p class="why">디스크 로그의 마지막 LSN은 ${e.log.length ? e.log[e.log.length - 1].lsn : 0}이다.</p>`;
+    };
+    $("wl-r1").addEventListener("change", draw); $("wl-r2").addEventListener("change", draw);
+    draw();
+  }
+
+  /* ---------- 그룹 커밋 ---------- */
+  {
+    const FS = [0.1, 0.2, 0.5, 1, 2, 5, 10], RS = [10, 20, 50, 100, 200, 300, 400, 500, 700, 1000, 2000, 5000, 10000];
+    let view = null, cache = {};
+    const series = (F) => cache[F] || (cache[F] = RS.map((rate) => [rate, groupCommit({ rate, fsync: F, n: 2000, group: false }), groupCommit({ rate, fsync: F, n: 2000, group: true })]));
+    const ms = (x) => (x >= 1000 ? ST.num(x / 1000, 1) + " s" : x >= 10 ? ST.num(x, 0) + " ms" : ST.fmt(x, 2) + " ms");
+    const fI = ST.range("gc-f", (i) => FS[i] + " ms", () => view && view.redraw());
+    const rI = ST.range("gc-r", (i) => "초당 " + ST.num(RS[i]) + "건", () => view && view.redraw());
+    view = ST.canvas("#cv-gc", (ctx, w, h) => {
+      const P = ST.palette(), F = FS[fI()], S = series(F), cap = 1000 / F;
+      const ch = ST.chart(ctx, null, { x: [10, 10000], y: [0.05, 20000], logX: true, logY: true, xFmt: (x) => ST.num(x), xLabel: "커밋 도착률(건/초, 로그 눈금)", yLabel: "평균 지연(ms)", yFmt: (y) => (y >= 1000 ? y / 1000 + "s" : String(y)),
+        series: [{ data: S.map(([r, a]) => [r, a.mean]), color: P.c1, width: 2.2 }, { data: S.map(([r, , b]) => [r, b.mean]), color: P.c2, width: 2.2 }],
+        vlines: cap <= 10000 ? [{ x: cap, color: P.c1, label: w < 480 ? "한계" : "하나씩의 한계", dash: [4, 4] }] : [] });
+      const [rate, a, b] = S[rI()];
+      [[a, P.c1], [b, P.c2]].forEach(([o, col]) => { ctx.beginPath(); ctx.arc(ch.X(rate), ch.Y(Math.max(0.05, Math.min(20000, o.mean))), 5, 0, 7); ctx.fillStyle = col; ctx.fill(); });
+      ST.stat("gc-o1", `${ms(a.mean)} / ${ms(b.mean)}${rate >= cap ? " (하나씩은 포화)" : ""}`);
+      ST.stat("gc-o2", `${ms(a.p99)} / ${ms(b.p99)}`);
+      ST.stat("gc-o3", `평균 ${ST.num(b.batch, 1)}건(fsync ${ST.num(b.syncs)}번에 2,000건)`);
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 330 });
+  }
+
+  /* ---------- 체크포인트 간격 ---------- */
+  {
+    const FL = [0, 5, 10, 20, 50, 100], IV = [5, 10, 20, 30, 60, 120, 300, 600];
+    let view = null; const cache = {};
+    const series = (f) => cache[f] || (cache[f] = IV.map((interval) => [interval, ckptSim({ interval, flush: f })]));
+    const fI = ST.range("ck-f", (i) => "초당 " + FL[i] + "페이지", () => view && view.redraw());
+    const iI = ST.range("ck-i", (i) => (IV[i] < 60 ? IV[i] + "초" : IV[i] / 60 + "분"), () => view && view.redraw());
+    view = ST.canvas("#cv-ck", (ctx, w, h) => {
+      const P = ST.palette(), S = series(FL[fI()]);
+      const ch = ST.chart(ctx, null, { x: [5, 600], y: [100, 300000], logX: true, logY: true, xLabel: "체크포인트 간격(초, 로그 눈금)", yLabel: "다시 읽을 레코드", xTicks: [5, 10, 30, 60, 120, 300, 600], yFmt: (y) => ST.kn(y),
+        series: [{ data: S.map(([i, o]) => [i, o.redo]), color: P.c1, width: 2.2 }, { data: S.map(([i, o]) => [i, o.analysis]), color: P.c2, width: 2.2, dash: [6, 4] }] });
+      const [iv, o] = S[iI()];
+      [[o.redo, P.c1], [o.analysis, P.c2]].forEach(([y, col]) => { ctx.beginPath(); ctx.arc(ch.X(iv), ch.Y(Math.max(100, y)), 5, 0, 7); ctx.fillStyle = col; ctx.fill(); });
+      ST.stat("ck-o1", ST.num(Math.round(o.redo)) + "개"); ST.stat("ck-o2", ST.num(Math.round(o.analysis)) + "개");
+      ST.stat("ck-o3", "약 " + ST.fmt(o.redo * 0.1 / 1000, 2) + "초");
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 330 });
+  }
+
+  /* ---------- ARIES 재생기 ---------- */
+  {
+    let seed = 1, W = bookWorkload(), R = walRun(W.acts, { init: W.init }), cr = null, rr = null, rr2 = null, steps = [], sp = null, ready = false;
+    const PH = { analysis: "분석", redo: "재실행", undo: "취소", crash: "다시 장애", done: "끝" };
+    const rebuild = () => {
+      if (!ready) return;
+      const k = kI(), again = againSel() === "mid";
+      cr = crashAt(R, k);
+      const full = ariesRecover(cr);
+      rr = again && full.clrs >= 1 ? ariesRecover(cr, { stopAfterUndo: Math.max(1, Math.floor(full.clrs / 2)) }) : full;
+      rr2 = rr.crashed ? ariesRecover(crashDuringRecovery(rr)) : null;
+      steps = rr.steps.map((s) => Object.assign({ run: 1 }, s)).concat(rr2 ? rr2.steps.map((s) => Object.assign({ run: 2 }, s)) : []);
+      if (sp) sp.reset();
+    };
+    const kI = ST.range("ar-k", (k) => (k === 0 ? "시작 전" : `${k}번째(${actStr(W.acts[k - 1])}) 뒤`), rebuild);
+    const setW = () => { $("ar-k").max = String(W.acts.length); R = walRun(W.acts, { init: W.init }); kI.set(W.acts.length); };
+    ST.seg("ar-w", (v) => { W = v === "book" ? bookWorkload() : genWorkload(seed, { len: 22 }); setW(); });
+    const againSel = ST.seg("ar-2", rebuild);
+    $("ar-new").onclick = () => { seed++; W = genWorkload(seed, { len: 22 }); $("ar-w").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === "rand")); setW(); };
+    const show = (k) => {
+      if (!steps.length) return;
+      const s = steps[Math.min(k, steps.length - 1)], run = s.run === 2 ? rr2 : rr, base = s.run === 2 ? rr.log.length : cr.log.length;
+      [...$("ar-code").querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === s.line));
+      const rows = run.log.slice(0, s.logLen).map((r) => logRow(r, (r.lsn === s.lsn && s.act !== "start" && s.act !== "losers" ? "on " : "") + (r.lsn > base ? "new " : "") + (s.phase === "redo" && r.lsn === s.lsn ? (s.act === "redo" ? "redo" : "skip") : "")));
+      const lost = s.run === 1 ? R.log.slice(cr.log.length, R.states[cr.at].log).map((r, i) => logRow(r, "lost" + (i === 0 ? " cut" : ""))) : [];
+      $("ar-log").innerHTML = LOGHEAD + (rows.join("") || `<tr><td colspan="7">디스크에 로그가 없다</td></tr>`) + (lost.length ? `<tr><td colspan="7" class="why">장애로 사라진 레코드(로그 버퍼에만 있었다)</td></tr>` + lost.join("") : "");
+      const disk = s.run === 2 ? rr.disk : cr.disk, want = committedOnly(cr.log, W.init);
+      $("ar-pg").innerHTML = `<tr><th>페이지</th><th>디스크(pageLSN)</th><th>버퍼(pageLSN)</th><th>커밋된 것만</th></tr>` + Object.keys(disk).sort().map((p) => {
+        const b = s.buf[p], now = b ? b.val : disk[p].val;
+        return `<tr><td>${p}</td><td>${disk[p].val} (${disk[p].lsn})</td><td${b && b.lsn !== disk[p].lsn ? ' class="chg"' : ""}>${b ? `${b.val} (${b.lsn})` : "—"}</td><td>${want[p]}${s.act === "done" && s.phase === "done" ? (now === want[p] ? " ✓" : " ✗") : ""}</td></tr>`;
+      }).join("");
+      const tt = Object.keys(s.tt), dp = Object.keys(s.dpt).sort();
+      $("ar-tt").innerHTML = `<tr><th>T</th><th>상태</th><th>lastLSN</th></tr>` + (tt.length ? tt.map((t) => `<tr><td class="tx" style="color:${TC(+t)}">T${t}</td><td>${s.tt[t].status === "C" ? "커밋" : "진행 중"}</td><td>${s.tt[t].last}</td></tr>`).join("") : `<tr><td colspan="3">비어 있음</td></tr>`)
+        + `<tr><th>페이지</th><th colspan="2">recLSN</th></tr>` + (dp.length ? dp.map((p) => `<tr><td>${p}</td><td colspan="2">${s.dpt[p]}</td></tr>`).join("") : `<tr><td colspan="3">비어 있음</td></tr>`);
+      $("ar-vars").innerHTML = `${s.run === 2 ? "<b>2차 회복</b> · " : ""}단계 <b>${PH[s.phase]}</b>${s.lsn ? ` · LSN <b>${s.lsn}</b>` : ""} · ${s.why}`;
+      const upto = steps.slice(0, k + 1).filter((x) => x.run === s.run);
+      ST.stat("ar-o1", (s.run === 2 ? "2차 " : "") + PH[s.phase]);
+      ST.stat("ar-o2", `${upto.filter((x) => x.act === "redo").length} / ${upto.filter((x) => x.phase === "redo" && x.act === "skip").length} / ${upto.filter((x) => x.act === "undo").length}`);
+      const fin = (rr2 || rr).final, same = Object.keys(want).every((p) => want[p] === fin[p]);
+      ST.stat("ar-o3", k >= steps.length - 1 ? `${vals(fin)} ${same ? "✓ 같다" : "✗ 다르다"}` : `목표: ${vals(want)}`);
+    };
+    ready = true;
+    rebuild();
+    sp = ST.stepper("ar-step", { total: () => Math.max(0, steps.length - 1), onStep: show, speed: 2 });
+  }
+
+  /* ---------- 직접 해보기: 재실행 판정 ---------- */
+  {
+    let seed = 1, q = null, i = 0, pl = {}, right = 0, tries = 0, done = [], hint = false;
+    const msg = (t, cls) => { const el = $("rd-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const cur = () => (q && i < q.cands.length ? q.log[q.cands[i] - 1] : null);
+    const render = () => {
+      $("rd-log").innerHTML = `<tr><th>LSN</th><th>T</th><th>종류</th><th>페이지</th><th>새 값</th><th>판정</th></tr>` + q.cands.map((l, j) => {
+        const r = q.log[l - 1];
+        return `<tr class="${j === i ? "on" : ""} ${j < i ? (done[j] ? "redo" : "skip") : ""}"><td>${l}</td><td class="tx" style="color:${TC(r.t)}">T${r.t}</td><td>${KO[r.type]}</td><td>${r.page}</td><td>${r.after}</td><td>${j < i ? (done[j] ? "재실행" : "건너뜀") : j === i ? "?" : ""}</td></tr>`;
+      }).join("");
+      const pages = Object.keys(q.cr.disk).sort();
+      $("rd-tab").innerHTML = `<tr><th>페이지</th><th>DPT recLSN</th><th>지금 pageLSN</th></tr>` + pages.map((p) => `<tr><td>${p}</td><td>${p in q.dpt ? q.dpt[p] : "없음"}</td><td>${pl[p]}</td></tr>`).join("");
+      ST.stat("rd-o1", `${right} / ${tries}`); ST.stat("rd-o2", `${Math.min(i, q.cands.length)} / ${q.cands.length}`); ST.stat("rd-o3", `LSN ${q.redoStart}`);
+    };
+    const fresh = () => { q = null; for (let s = seed; !q; s++) { q = redoProblem(s); if (q) seed = s; } i = 0; done = []; pl = {}; Object.keys(q.cr.disk).forEach((p) => { pl[p] = q.cr.disk[p].lsn; }); msg("강조된 레코드를 다시 적용할지 고르자."); render(); };
+    const choose = (yes) => {
+      const r = cur(); if (!r) { msg("모두 끝났다. ‘새 문제’를 누르자."); return; }
+      const d = redoDecision(r, q.dpt, pl[r.page]);
+      tries++;
+      if (yes === d.redo) {
+        right++; done[i] = d.redo; if (d.redo) pl[r.page] = r.lsn; i++;
+        msg(i >= q.cands.length ? `정답. ${d.why}. 끝! 재실행 ${done.filter(Boolean).length}개, 건너뜀 ${done.filter((x) => !x).length}개.` : `정답. ${d.why}.`, "ok");
+      } else msg(`아니다. ${d.why}.`, "bad");
+      render();
+    };
+    $("rd-yes").onclick = () => choose(true); $("rd-no").onclick = () => choose(false);
+    $("rd-hint").onclick = () => { const r = cur(); if (!r) return; const d = redoDecision(r, q.dpt, pl[r.page]); msg(`힌트: ${d.rule === 1 ? "이 페이지가 DPT에 있는지 보자" : d.rule === 2 ? `LSN ${r.lsn}과 ${r.page}의 recLSN을 비교하자` : `${r.page}의 지금 pageLSN과 LSN ${r.lsn}을 비교하자`}. 답: ${d.redo ? "재실행" : "건너뜀"}.`); };
+    $("rd-new").onclick = () => { seed++; fresh(); };
+    fresh();
+  }
+})();
+</script>
+</body>
+</html>

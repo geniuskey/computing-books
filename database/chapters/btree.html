@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>B+트리 인덱스 · DatabaseBook</title>
+<meta name="description" content="정렬된 파일과 다단계 인덱스에서 출발해 B+트리의 탐색·범위 검색·삽입 분할·삭제를 한 단계씩 돌려 보고, 8 KB 페이지의 팬아웃과 높이, 대량 적재와 반복 삽입의 차이를 계산한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .bt-ops { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .bt-ops input[type="text"] { width: 84px; font-family: var(--mono); font-size: 14px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+  .kid-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .kid-btns .btn { font-family: var(--mono); font-size: 13px; }
+  .bt-table td, .bt-table th { text-align: center; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="btree">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 10</div>
+    <h1>B+트리 인덱스</h1>
+    <p class="lead">책다락 고객센터 직원이 주문 번호 하나를 입력한다. <a href="storage.html">9장</a>에서 계산했듯 주문 24,000,000건은 300,000페이지이고, 아무 정리 없이 쌓인 힙 파일에서 한 건을 찾으려면 전부 읽어야 한다. SSD에서 순차로 읽어도 2.46초다. 주문 번호 순으로 정렬해 두면 이분 탐색으로 19페이지면 되지만, 새 주문이 들어올 때마다 순서를 지키기가 어렵다. 이 장의 B+트리는 같은 일을 페이지 3~4개로 하면서, 넣고 지울 때도 그 성질을 스스로 지킨다. 노드가 어떻게 쪼개지고 합쳐지는지 한 단계씩 돌려 보고, 왜 높이가 3에 머무는지 계산해 보자.</p>
+    <ul class="objectives">
+      <li>정렬된 파일의 이분 탐색과 다단계 인덱스가 읽는 페이지 수를 계산한다.</li>
+      <li>B+트리의 구조(내부 노드·리프·형제 연결)와 불변식을 설명하고, 탐색 경로와 범위 검색이 읽는 페이지 수를 센다.</li>
+      <li>삽입의 리프 분할(키 복사)과 내부 분할(키 올리기), 삭제의 빌려오기와 합치기를 한 단계씩 따라간다.</li>
+      <li>키·포인터·페이지 크기로 팬아웃과 높이를 계산하고, 상위 층이 버퍼 풀에 남는 이유를 설명한다.</li>
+      <li>대량 적재와 반복 삽입의 채움 비율과 쓰기 양을 비교하고, B-트리와 B+트리의 차이를 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="sorted">
+    <h2>정렬된 파일에서 다단계 인덱스로</h2>
+    <p>주문 테이블을 <code>order_id</code> 순서로 정렬해 300,000페이지에 차례로 담았다고 하자. 주문 하나를 찾을 때는 가운데 페이지를 읽어 첫 키와 끝 키를 보고, 절반을 버리고, 다시 가운데를 읽는다. 이분 탐색이다. 그런데 비용의 단위가 페이지 I/O라는 점을 떠올리면 이야기가 달라진다. 페이지를 한 번 읽을 때마다 절반만 버리므로 최악에는 ⌊log₂ 300,000⌋ + 1 = 19페이지를 읽고, 그것도 매번 멀리 떨어진 페이지를 읽는 임의 읽기다. SSD에서 1.9 ms, HDD에서 190 ms다. 전체 스캔(SSD 2.46초)보다 훨씬 낫지만, 페이지 하나에 키가 80개나 들어 있는데 그중 첫 키와 끝 키만 보고 버리는 셈이다.</p>
+    <p>정렬된 파일의 더 큰 문제는 삽입이다. 새 주문을 제자리에 끼우려면 그 뒤의 행을 모두 한 칸씩 밀어야 하는데, 가운데에 넣는다면 평균 150,000페이지를 읽고 써야 한다. 넘치는 행을 별도 페이지에 매달아 두는 방법도 있지만, 매달린 페이지가 늘수록 탐색이 다시 느려진다.</p>
+    <p>탐색부터 고쳐 보자. 데이터 페이지마다 (그 페이지의 첫 키, 페이지 번호)를 항목 하나로 적은 작은 파일을 만든다. 키 8바이트와 페이지 번호 8바이트로 항목 하나가 16바이트이니 8 KB 페이지에 512개가 들어가고, 300,000개 항목은 586페이지다. 이 <span class="term">인덱스</span><span class="en">(index)</span>에서 찾는 키가 속한 데이터 페이지를 알아낸 다음 그 페이지만 읽으면 된다. 586페이지도 크니 같은 방법을 한 번 더 쓴다. 586페이지의 첫 키를 모으면 2페이지, 그 2페이지의 첫 키를 모으면 1페이지다. 이렇게 인덱스 위에 인덱스를 쌓은 것이 <span class="term">다단계 인덱스</span><span class="en">(multilevel index)</span>다. 이제 위에서부터 한 층에 한 페이지씩, 인덱스 3페이지와 데이터 1페이지로 모두 4페이지만 읽으면 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 720 250" style="min-width:560px" role="img" aria-label="정렬된 데이터 파일 300,000페이지 위에 1단 인덱스 586페이지, 2단 인덱스 2페이지, 루트 1페이지가 쌓인 다단계 인덱스">
+<rect x="120" y="200" width="560" height="34" rx="5" class="f-acc2-soft s-line"/><text x="400" y="222" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">300,000페이지</text><text x="110" y="222" text-anchor="end" class="t" style="font-size:12px">데이터 파일(정렬됨)</text><rect x="258.4" y="142" width="283.1" height="34" rx="5" class="f-elev s-line"/><text x="400" y="164" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">586페이지</text><text x="248.39999999999998" y="164" text-anchor="end" class="t" style="font-size:12px">1단 인덱스</text><path d="M400 176 L400 198" class="s-acc" fill="none" stroke-width="1.6"/><polygon points="400,200 396,192 404,192" class="f-acc"/><rect x="355" y="84" width="90" height="34" rx="5" class="f-elev s-line"/><text x="400" y="106" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">2페이지</text><text x="345" y="106" text-anchor="end" class="t" style="font-size:12px">2단 인덱스</text><path d="M400 118 L400 140" class="s-acc" fill="none" stroke-width="1.6"/><polygon points="400,142 396,134 404,134" class="f-acc"/><rect x="355" y="26" width="90" height="34" rx="5" class="f-acc-soft s-line"/><text x="400" y="48" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">1페이지</text><text x="345" y="48" text-anchor="end" class="t" style="font-size:12px">루트</text><path d="M400 60 L400 82" class="s-acc" fill="none" stroke-width="1.6"/><polygon points="400,84 396,76 404,76" class="f-acc"/><text x="700" y="40" text-anchor="end" class="t-dim" style="font-size:11px">항목 하나 = (그 페이지의 첫 키, 페이지 번호) 16바이트</text><text x="700" y="58" text-anchor="end" class="t-dim" style="font-size:11px">8 KB 페이지 하나에 항목 512개</text>
+      </svg></div>
+      <figcaption><b>그림 10-1.</b> 정렬된 파일 위의 다단계 인덱스. 층마다 아래층 페이지의 첫 키를 모으므로 크기가 512분의 1로 준다(막대 길이는 로그 눈금). 루트에서 내려오며 층마다 한 페이지씩 읽으면 데이터 페이지에 닿는다.</figcaption>
+    </figure>
+    <p>층의 수는 아래층 크기를 512로 거듭 나누어 1이 될 때까지의 횟수, 대략 log₅₁₂(페이지 수)다. 이분 탐색이 밑 2의 로그였던 것과 비교하면, 한 번 읽은 페이지의 정보(키 512개)를 모두 써서 512갈래로 가르기 때문에 밑이 512가 된다. 남은 문제는 삽입과 삭제다. 정적인 다단계 인덱스는 데이터가 바뀌면 다시 만들어야 한다. B+트리는 이 구조를 <b>노드마다 여유 공간을 두고 넘치면 쪼개는</b> 방식으로 늘 최신으로 유지한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">데이터 파일이 1,000,000,000페이지(8 TB)로 커지면, 다단계 인덱스(층마다 512갈래)로 찾을 때 읽는 페이지는 몇 개일까? 이분 탐색은 30페이지다.</p><p class="wi-hint">아래 시뮬레이터의 오른쪽 끝을 보자.</p><div class="opts">
+      <button class="opt">약 15개. 이분 탐색의 절반이다</button><button class="opt">약 9개</button><button class="opt" data-correct>5개. 인덱스 4층과 데이터 1페이지다</button><button class="opt">2개. 루트와 데이터 페이지면 된다</button>
+    </div><div class="quiz-exp">10⁹페이지를 512로 거듭 나누면 1,953,125 → 3,815 → 8 → 1로 인덱스가 4층이 되고, 데이터 페이지까지 5페이지다. 512⁴ ≈ 6.9 × 10¹⁰이라 4층이면 이 크기를 덮는다. 데이터가 1,000배 커지는 동안 이분 탐색은 19페이지에서 30페이지로, 다단계 인덱스는 4페이지에서 5페이지로 는다.</div></div>
+
+    <div class="sim" id="sim-sorted">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이분 탐색 vs 다단계 인덱스: 찾기 한 번에 읽는 페이지</h3></div>
+      <div class="sim-view"><canvas id="cv-sorted"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>정렬된 파일의 이분 탐색</span><span><i style="background:var(--c2)"></i>다단계 인덱스(층 수 + 데이터 1)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>데이터 페이지 수 <output id="so-n-out"></output></span><input type="range" id="so-n" min="0" max="7" step="1" value="3"></label>
+        <label class="ctrl"><span>인덱스 페이지당 항목 수 <output id="so-f-out"></output></span><input type="range" id="so-f" min="0" max="5" step="1" value="4"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이분 탐색</span><span class="v" id="so-o1">—</span></div>
+        <div class="stat"><span class="k">다단계 인덱스</span><span class="v" id="so-o2">—</span></div>
+        <div class="stat"><span class="k">층별 인덱스 페이지</span><span class="v" id="so-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 300,000페이지에서 이분 탐색 19, 다단계 인덱스 4를 확인한다. ② 항목 수를 16으로 줄이면(키가 아주 길어 페이지에 조금만 들어가면) 층이 늘어난다. 그래도 밑이 2인 이분 탐색보다는 훨씬 낮다. ③ 가로축은 로그 눈금이다. 이분 탐색은 데이터가 1,000배 될 때 10페이지 남짓 늘지만 다단계 인덱스는 1~2페이지 는다. 모형: 이분 탐색은 ⌊log₂ P⌋ + 1번 읽기, 인덱스는 페이지마다 항목 하나, 층마다 한 페이지를 읽는다.</div>
+    </div>
+  </section>
+
+  <section id="structure">
+    <h2>B+트리의 구조와 탐색</h2>
+    <p>바이어<span class="en">(Rudolf Bayer)</span>와 맥크레이트<span class="en">(Edward McCreight)</span>가 1972년에 발표한 B-트리는 디스크 블록 하나를 노드 하나로 쓰는 균형 탐색 트리다(<a href="../../algo/chapters/tree.html">AlgoBook의 트리 장</a>). 데이터베이스 인덱스는 거의 모두 그 변형인 <span class="term">B+트리</span><span class="en">(B+ tree)</span>를 쓴다. 코머<span class="en">(Douglas Comer)</span>가 1979년 논문 「The Ubiquitous B-Tree」에서 이 변형들을 정리했다. B+트리는 두 종류의 노드로 이루어진다.</p>
+    <ul>
+      <li><span class="term">내부 노드</span><span class="en">(internal node)</span>: 정렬된 키 k₁ &lt; k₂ &lt; … &lt; k_q와 자식 포인터 q + 1개. 키는 길을 안내하는 <b>구분 키</b><span class="en">(separator key)</span>일 뿐이다. i번째 자식 아래의 키 x는 kᵢ ≤ x &lt; kᵢ₊₁을 만족한다(k₀ = −∞, k_{q+1} = +∞로 본다).</li>
+      <li><span class="term">리프 노드</span><span class="en">(leaf node)</span>: 정렬된 (키, 값) 항목들. 값은 행의 RID(9장)이거나 행 자체다(<a href="indexdesign.html">11장</a>의 클러스터형 인덱스). 리프마다 오른쪽 형제를 가리키는 포인터가 있어 리프들이 키 순서대로 한 줄로 이어진다.</li>
+    </ul>
+    <p>노드 하나는 페이지 하나다. 이 장에서는 내부 노드의 최대 키 수를 m, 리프의 최대 키 수를 L이라고 쓴다. B+트리는 다음 <b>불변식</b>을 지킨다.</p>
+    <ol>
+      <li>모든 리프는 같은 깊이에 있다(완전히 균형 잡혀 있다).</li>
+      <li>루트가 아닌 내부 노드는 키가 ⌊m/2⌋개 이상, m개 이하다(자식 ⌈(m+1)/2⌉개 이상). 루트가 아닌 리프는 키가 ⌈L/2⌉개 이상, L개 이하다. 노드가 절반 이상 차 있으니 높이가 로그에 묶인다.</li>
+      <li>루트는 리프이면 키 0개 이상, 내부 노드이면 키 1개 이상이다.</li>
+      <li>모든 키는 리프에 있다. 내부 노드의 구분 키는 리프의 어떤 키의 사본이거나, 지워진 키의 흔적일 수 있다.</li>
+    </ol>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 520 190" style="min-width:480px" role="img" aria-label="키 15개를 넣은 높이 3의 B+트리, 리프끼리 점선으로 이어지고 키 28을 찾는 경로의 세 노드가 강조된 그림">
+<path d="M86 118 L46 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M112 118 L112 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M138 118 L178 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M264 118 L244 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M290 118 L310 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M409 118 L376 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M435 118 L455 164" class="s-line" fill="none" stroke-width="1.3"/><path d="M234.5 46 L112 92" class="s-line" fill="none" stroke-width="1.3"/><path d="M260.5 46 L277 92" class="s-line" fill="none" stroke-width="1.3"/><path d="M286.5 46 L422 92" class="s-line" fill="none" stroke-width="1.3"/><path d="M73 177 L84 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M139 177 L150 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M205 177 L216 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M271 177 L282 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M337 177 L348 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M403 177 L414 177" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><rect x="20" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="33" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><path d="M46 164 V190" class="s-line" stroke-width="0.8"/><text x="59" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">8</text><rect x="86" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="99" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">12</text><path d="M112 164 V190" class="s-line" stroke-width="0.8"/><text x="125" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">15</text><rect x="152" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="165" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">18</text><path d="M178 164 V190" class="s-line" stroke-width="0.8"/><text x="191" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">22</text><rect x="86" y="92" width="52" height="26" rx="4" class="f-elev s-line"/><text x="99" y="109.5" text-anchor="middle" class="t-mono" style="font-size:12px">12</text><path d="M112 92 V118" class="s-line" stroke-width="0.8"/><text x="125" y="109.5" text-anchor="middle" class="t-mono" style="font-size:12px">18</text><rect x="218" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="231" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">25</text><path d="M244 164 V190" class="s-line" stroke-width="0.8"/><rect x="246" y="166" width="22" height="22" rx="3" class="f-acc-soft"/><text x="257" y="181.5" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">28</text><rect x="284" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="297" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><path d="M310 164 V190" class="s-line" stroke-width="0.8"/><text x="323" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">33</text><rect x="264" y="92" width="26" height="26" rx="4" class="f-elev s-line"/><text x="277" y="109.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><rect x="350" y="164" width="52" height="26" rx="4" class="f-surface s-line"/><text x="363" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">37</text><path d="M376 164 V190" class="s-line" stroke-width="0.8"/><text x="389" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">41</text><rect x="416" y="164" width="78" height="26" rx="4" class="f-surface s-line"/><text x="429" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">45</text><path d="M442 164 V190" class="s-line" stroke-width="0.8"/><text x="455" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">47</text><path d="M468 164 V190" class="s-line" stroke-width="0.8"/><text x="481" y="181.5" text-anchor="middle" class="t-mono" style="font-size:12px">50</text><rect x="409" y="92" width="26" height="26" rx="4" class="f-elev s-line"/><text x="422" y="109.5" text-anchor="middle" class="t-mono" style="font-size:12px">45</text><rect x="234.5" y="20" width="52" height="26" rx="4" class="f-elev s-line"/><text x="247.5" y="37.5" text-anchor="middle" class="t-mono" style="font-size:12px">25</text><path d="M260.5 20 V46" class="s-line" stroke-width="0.8"/><text x="273.5" y="37.5" text-anchor="middle" class="t-mono" style="font-size:12px">37</text><rect x="215" y="161" width="58" height="32" rx="6" fill="none" class="s-acc" stroke-width="2.2"/><rect x="261" y="89" width="32" height="32" rx="6" fill="none" class="s-acc" stroke-width="2.2"/><rect x="231.5" y="17" width="58" height="32" rx="6" fill="none" class="s-acc" stroke-width="2.2"/>
+      </svg></div>
+      <figcaption><b>그림 10-2.</b> m = L = 3인 B+트리에 키 12, 25, 37, 41, 5, 18, 30, 45, 8, 22, 50, 33, 15, 28, 47을 차례로 넣은 결과(높이 3, 노드 11개). 점선은 리프의 형제 연결이다. 28을 찾으면 루트에서 25 ≤ 28 &lt; 37이므로 가운데 자식, 거기서 28 &lt; 30이므로 왼쪽 자식으로 가서 리프에 닿는다. 굵은 테두리가 읽은 3페이지다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="k">def</span> search(node, x):
+    <span class="k">while not</span> node.is_leaf:                 <span class="c"># 내부 노드: 페이지 하나 읽기</span>
+        i = <span class="n">0</span>
+        <span class="k">while</span> i &lt; len(node.keys) <span class="k">and</span> node.keys[i] &lt;= x:
+            i += <span class="n">1</span>                           <span class="c"># 구분 키와 같으면 오른쪽으로</span>
+        node = read_page(node.children[i])
+    <span class="k">for</span> key, rid <span class="k">in</span> node.entries:           <span class="c"># 리프: 페이지 하나 읽기</span>
+        <span class="k">if</span> key == x:
+            <span class="k">return</span> rid
+    <span class="k">return None</span></pre>
+    <p>노드 안에서는 키가 정렬되어 있으니 실제 구현은 이분 탐색으로 자식을 고른다. 그 비교는 메모리 안에서 일어나 페이지 I/O에 비하면 거의 공짜다. 탐색 비용은 내려가며 읽는 노드 수, 곧 <b>높이</b>다. 구분 키와 같은 키를 찾을 때 오른쪽으로 가는 규칙이 중요하다. 리프가 쪼개질 때 오른쪽 리프의 첫 키를 부모에 복사하기 때문에, 구분 키 k와 같은 키는 언제나 오른쪽 서브트리에 있다.</p>
+
+    <p>규칙은 “kᵢ ≤ x &lt; kᵢ₊₁인 자식으로 간다” 한 줄이지만, 같은 키에서 어느 쪽으로 갈지 자주 헷갈린다. 직접 내려가 보자.</p>
+    <div class="sim" id="sim-desc">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>B+트리에서 다음에 내려갈 자식을 골라라</h3></div>
+      <div class="sim-view"><canvas id="cv-desc"></canvas></div>
+      <div class="practice-msg" id="ds-msg">—</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>지금 노드의 자식</span><div class="kid-btns" id="ds-kids"></div></div>
+        <div class="btn-row"><button class="btn" id="ds-hint">힌트</button><button class="btn primary" id="ds-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="ds-o1">—</span></div>
+        <div class="stat"><span class="k">찾는 키</span><span class="v" id="ds-o2">—</span></div>
+        <div class="stat"><span class="k">읽은 페이지</span><span class="v" id="ds-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 굵은 테두리가 지금 읽은 노드다. 찾는 키 x에 대해 kᵢ ≤ x &lt; kᵢ₊₁인 자식 버튼을 누른다. 구분 키와 같으면 오른쪽 자식이다. 맞으면 그 자식으로 내려가고, 리프에 닿으면 키가 있는지 알려 준다. 틀리면 이유를 알려 주고, 힌트는 정답 자식을 점선으로 표시한다. 트리는 m = L = 4로 1~99 사이의 키 30개를 무작위 순서로 넣어 DB.bptree가 실제로 만든 것이고, 찾는 키의 절반쯤은 트리에 있는 키다.</div>
+    </div>
+  </section>
+
+  <section id="range">
+    <h2>점 탐색과 범위 검색의 비용</h2>
+    <p>키 하나를 찾는 <b>점 탐색</b>은 루트에서 리프까지 높이 h만큼 페이지를 읽는다. 그림 10-2에서 28을 찾을 때 3페이지였다. 인덱스가 RID만 담고 있다면 행을 가져오려고 데이터(힙) 페이지를 하나 더 읽는다.</p>
+    <p>B+트리의 진짜 장점은 <b>범위 검색</b>에서 드러난다. <code>WHERE order_id BETWEEN 15 AND 30</code>은 15를 찾듯 리프까지 내려간 뒤, 리프의 형제 연결을 따라 오른쪽으로 걸으며 30을 넘는 키가 나올 때까지 읽는다. 내부 노드는 처음 한 번만 지난다. 그림 10-2에서는 내부 노드 2개와 리프 4개, 모두 6페이지를 읽어 키 15, 18, 22, 25, 28, 30의 6개를 얻는다.</p>
+    <div class="formula">\[ \text{범위 검색의 페이지 읽기} = (h - 1) + (\text{걸친 리프 수}) \]<div class="where">h는 트리의 높이. 결과가 k개이고 리프에 키가 평균 b개씩 있다면 걸친 리프 수는 대략 ⌈k / b⌉ + 1이다. 리프들은 디스크에 꼭 붙어 있지는 않으므로 리프를 하나 넘어갈 때마다 임의 읽기가 될 수 있다.</div></div>
+    <p>같은 방법으로 <code>ORDER BY order_id</code>는 정렬 없이 리프 사슬을 따라 읽으면 되고, <code>MIN(order_id)</code>는 가장 왼쪽 리프의 첫 키다. 해시 인덱스는 등호 검색은 빠르지만 이런 일을 하지 못한다. 범위 검색이 돌려준 RID마다 힙 페이지를 하나씩 읽으면 결과가 많을 때 오히려 전체 스캔보다 느려질 수 있는데, 이 손익분기점은 <a href="indexdesign.html">11장</a>에서 계산한다.</p>
+
+    <div class="sim" id="sim-range">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>범위 검색: 한 번 내려가고 리프 사슬을 따라 걷기</h3></div>
+      <div class="sim-view"><canvas id="cv-range"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>내려가며 읽은 내부 노드</span><span><i style="background:var(--ok)"></i>읽은 리프</span><span><i style="background:var(--c2)"></i>범위 안의 키</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>키 수(1, 2, 3, …) <output id="rg-n-out"></output></span><input type="range" id="rg-n" min="10" max="120" step="10" value="60"></label>
+        <div class="ctrl"><span>노드의 최대 키 수(m = L)</span><div class="seg" id="rg-m"><button data-value="3">3</button><button data-value="4" class="on">4</button><button data-value="6">6</button></div></div>
+        <label class="ctrl"><span>범위 시작 <output id="rg-lo-out"></output></span><input type="range" id="rg-lo" min="1" max="120" value="20"></label>
+        <label class="ctrl"><span>범위 길이 <output id="rg-len-out"></output></span><input type="range" id="rg-len" min="0" max="60" value="15"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 키 수</span><span class="v" id="rg-o1">—</span></div>
+        <div class="stat"><span class="k">읽은 페이지(내부 + 리프)</span><span class="v" id="rg-o2">—</span></div>
+        <div class="stat"><span class="k">전체 리프 수</span><span class="v" id="rg-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 범위 길이를 0으로 두면 점 탐색과 같아 읽은 페이지가 대개 높이와 같다. 찾는 키가 리프의 마지막 키이면, 그다음 키가 범위 밖인지 확인하려고 오른쪽 리프를 하나 더 읽어 높이보다 1 많다. ② 범위를 늘리면 내부 노드 읽기는 그대로이고 리프만 는다. ③ 같은 키 수에서 m을 3에서 6으로 바꾸면 리프 수와 높이가 함께 준다. 트리는 키 1부터 n까지를 시드 고정의 무작위 순서로 DB.bptree에 넣어 만들고, 읽은 페이지는 DB.bptree의 range가 센 값이다. 키가 많아 글자가 작아지면 노드만 상자로 그린다.</div>
+    </div>
+  </section>
+
+  <section id="insert">
+    <h2>삽입과 분할: 키 복사와 키 올리기</h2>
+    <p>새 키는 언제나 리프에 들어간다. 탐색처럼 리프까지 내려가 정렬된 자리에 넣는다. 리프에 자리가 있으면 그것으로 끝이다. 페이지 하나를 고쳐 쓰면 된다. 리프가 이미 L개로 차 있으면 <span class="term">노드 분할</span><span class="en">(node split)</span>을 한다.</p>
+    <ul>
+      <li><b>리프 분할</b>: 넘친 L + 1개를 왼쪽 ⌈(L+1)/2⌉개, 오른쪽 나머지로 나누고 새 리프를 형제 사슬에 끼운다. 오른쪽 리프의 첫 키를 부모에 <b>복사</b>해 올린다<span class="en">(copy-up)</span>. 리프에는 모든 키가 있어야 하므로 그 키는 리프에도 남는다.</li>
+      <li><b>내부 노드 분할</b>: 부모가 구분 키를 받아 m + 1개가 되면 왼쪽 ⌈m/2⌉개를 남기고 그다음 가운데 키를 그 위 부모로 <b>올린다</b><span class="en">(push-up)</span>. 내부 노드의 키는 길잡이일 뿐이므로 아래에는 남기지 않는다. 오른쪽에 나머지 ⌊m/2⌋개를 둔다.</li>
+      <li><b>루트 분할</b>: 루트까지 넘치면 키 하나짜리 새 루트를 만든다. 높이가 1 는다. B+트리의 높이가 느는 것은 이 경우뿐이고, 늘 맨 위에서 자라므로 모든 리프의 깊이가 계속 같다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 740 285" style="min-width:600px" role="img" aria-label="키 10부터 90을 넣은 높이 2의 B+트리에 100을 넣어 리프 분할과 루트 분할이 일어나 높이 3이 된 전후 비교">
+<text x="20" y="22" class="t" style="font-size:13px;font-weight:700">넣기 전 (높이 2)</text><text x="400" y="22" class="t" style="font-size:13px;font-weight:700">100을 넣은 뒤 (높이 3)</text><path d="M116 66 L46 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M142 66 L110 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M168 66 L174 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M194 66 L251 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M73 117 L82 117" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M137 117 L146 117" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M201 117 L210 117" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><rect x="20" y="104" width="52" height="26" rx="4" class="f-surface s-line"/><text x="33" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">10</text><path d="M46 104 V130" class="s-line" stroke-width="0.8"/><text x="59" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">20</text><rect x="84" y="104" width="52" height="26" rx="4" class="f-surface s-line"/><text x="97" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><path d="M110 104 V130" class="s-line" stroke-width="0.8"/><text x="123" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">40</text><rect x="148" y="104" width="52" height="26" rx="4" class="f-surface s-line"/><text x="161" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">50</text><path d="M174 104 V130" class="s-line" stroke-width="0.8"/><text x="187" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">60</text><rect x="212" y="104" width="78" height="26" rx="4" class="f-surface s-line"/><text x="225" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">70</text><path d="M238 104 V130" class="s-line" stroke-width="0.8"/><text x="251" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">80</text><path d="M264 104 V130" class="s-line" stroke-width="0.8"/><rect x="266" y="106" width="22" height="22" rx="3" class="f-acc2-soft"/><text x="277" y="121.5" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">90</text><rect x="116" y="40" width="78" height="26" rx="4" class="f-elev s-line"/><text x="129" y="57.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><path d="M142 40 V66" class="s-line" stroke-width="0.8"/><text x="155" y="57.5" text-anchor="middle" class="t-mono" style="font-size:12px">50</text><path d="M168 40 V66" class="s-line" stroke-width="0.8"/><text x="181" y="57.5" text-anchor="middle" class="t-mono" style="font-size:12px">70</text><path d="M464 130 L426 168" class="s-line" fill="none" stroke-width="1.3"/><path d="M490 130 L490 168" class="s-line" fill="none" stroke-width="1.3"/><path d="M516 130 L554 168" class="s-line" fill="none" stroke-width="1.3"/><path d="M637 130 L618 168" class="s-line" fill="none" stroke-width="1.3"/><path d="M663 130 L682 168" class="s-line" fill="none" stroke-width="1.3"/><path d="M550.5 66 L490 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M576.5 66 L650 104" class="s-line" fill="none" stroke-width="1.3"/><path d="M453 181 L462 181" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M517 181 L526 181" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M581 181 L590 181" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><path d="M645 181 L654 181" class="s-acc2" fill="none" stroke-width="1.3" stroke-dasharray="3 3"/><rect x="400" y="168" width="52" height="26" rx="4" class="f-surface s-line"/><text x="413" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">10</text><path d="M426 168 V194" class="s-line" stroke-width="0.8"/><text x="439" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">20</text><rect x="464" y="168" width="52" height="26" rx="4" class="f-surface s-line"/><text x="477" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><path d="M490 168 V194" class="s-line" stroke-width="0.8"/><text x="503" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">40</text><rect x="528" y="168" width="52" height="26" rx="4" class="f-surface s-line"/><text x="541" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">50</text><path d="M554 168 V194" class="s-line" stroke-width="0.8"/><text x="567" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">60</text><rect x="464" y="104" width="52" height="26" rx="4" class="f-elev s-line"/><text x="477" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">30</text><path d="M490 104 V130" class="s-line" stroke-width="0.8"/><text x="503" y="121.5" text-anchor="middle" class="t-mono" style="font-size:12px">50</text><rect x="592" y="168" width="52" height="26" rx="4" class="f-surface s-line"/><text x="605" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">70</text><path d="M618 168 V194" class="s-line" stroke-width="0.8"/><text x="631" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">80</text><rect x="656" y="168" width="52" height="26" rx="4" class="f-surface s-line"/><rect x="658" y="170" width="22" height="22" rx="3" class="f-acc2-soft"/><text x="669" y="185.5" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">90</text><path d="M682 168 V194" class="s-line" stroke-width="0.8"/><text x="695" y="185.5" text-anchor="middle" class="t-mono" style="font-size:12px">100</text><rect x="637" y="104" width="26" height="26" rx="4" class="f-elev s-line"/><rect x="639" y="106" width="22" height="22" rx="3" class="f-acc2-soft"/><text x="650" y="121.5" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">90</text><rect x="550.5" y="40" width="26" height="26" rx="4" class="f-elev s-line"/><rect x="552.5" y="42" width="22" height="22" rx="3" class="f-acc-soft"/><text x="563.5" y="57.5" text-anchor="middle" class="t-mono t-acc" style="font-size:12px;font-weight:700">70</text><path d="M304 110 L382 110" class="s-acc" fill="none" stroke-width="2"/><polygon points="388,110 378,105 378,115" class="f-acc"/><text x="400" y="250" class="t-dim" style="font-size:12px">리프 분할: 90을 부모에 복사(리프에도 남는다)</text><text x="400" y="270" class="t-dim" style="font-size:12px">내부 분할: 70을 위로 올림(아래에는 남지 않는다)</text>
+      </svg></div>
+      <figcaption><b>그림 10-3.</b> m = L = 3에 10, 20, …, 90을 차례로 넣은 트리(왼쪽)에 100을 넣으면 오른쪽이 된다. 꽉 찬 리프 [70 80 90]이 [70 80]과 [90 100]으로 나뉘며 90을 부모에 복사한다. 부모(루트)는 키 4개(30 50 70 90)로 넘쳐 [30 50]과 [90]으로 나뉘고 가운데 70을 새 루트로 올린다. 90은 리프와 내부 노드에 두 번, 70은 루트에 한 번 나타난다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="k">def</span> insert(tree, key, rid):
+    path = descend(tree.root, key)            <span class="c"># 루트 → 리프, 지나온 노드를 기억</span>
+    leaf = path.pop()
+    leaf.insert_sorted(key, rid)
+    <span class="k">if</span> len(leaf) &lt;= L: <span class="k">return</span>
+    right = leaf.split_half()                 <span class="c"># 왼쪽 ⌈(L+1)/2⌉개, 오른쪽 나머지</span>
+    sep, child = right.keys[<span class="n">0</span>], right            <span class="c"># 복사: 리프에도 남는다</span>
+    <span class="k">while</span> path:
+        parent = path.pop()
+        parent.insert_after(sep, child)
+        <span class="k">if</span> len(parent.keys) &lt;= m: <span class="k">return</span>
+        sep, child = parent.split_push_middle()  <span class="c"># 올리기: 가운데 키는 아래에 남지 않는다</span>
+    tree.root = Node(keys=[sep], children=[tree.root, child])   <span class="c"># 높이 +1</span></pre>
+    <p>비용을 세 보자. 분할이 없으면 높이만큼 읽고 리프 하나를 쓴다. 리프가 쪼개지면 리프 둘과 부모를 쓰고, 분할이 위로 번질 때마다 두 페이지씩 더 쓴다. 분할은 드물다. 리프가 한 번 쪼개지면 두 리프 모두 절반쯤 비어 있으니 그 뒤로 대략 L/2번은 쪼개지지 않는다. 그래서 키 하나를 넣을 때 쓰는 페이지 수의 평균은 1에 가깝다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">그림 10-3의 왼쪽 트리에 100이 아니라 55를 넣으면 무슨 일이 생길까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘그림 10-3 트리’를 고르고 55를 넣어 보자.</p><div class="opts">
+      <button class="opt" data-correct>리프 [50 60]에 들어가 [50 55 60]이 될 뿐 분할은 없다</button><button class="opt">리프가 나뉘고 55가 부모에 복사된다</button><button class="opt">루트까지 나뉘어 높이가 3이 된다</button>
+    </div><div class="quiz-exp">루트의 구분 키 30, 50, 70에서 50 ≤ 55 &lt; 70이므로 세 번째 리프 [50 60]으로 간다. 이 리프는 키가 2개라 L = 3까지 자리가 하나 남아 있어 [50 55 60]이 되고 끝난다. 분할은 꽉 찬 리프 [70 80 90]에 키가 들어갈 때만 일어난다.</div></div>
+
+    <div class="sim" id="sim-bt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>B+트리 삽입과 삭제를 한 단계씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-bt"></canvas></div>
+        <pre class="codebox trace" id="bt-code"><span class="ln">루트에서 리프까지 내려간다</span><span class="ln">리프의 정렬된 자리에 키를 넣는다</span><span class="ln">리프가 넘침: 둘로 나누고 오른쪽 첫 키를 부모에 복사</span><span class="ln">내부 노드가 넘침: 둘로 나누고 가운데 키를 위로 올림</span><span class="ln">부모에 구분 키와 새 자식을 넣는다</span><span class="ln">루트가 나뉨: 새 루트(높이 +1)</span><span class="ln">리프에서 키를 지운다</span><span class="ln">최소 키 수보다 적어짐(언더플로)</span><span class="ln">  형제가 넉넉하면 하나 빌려온다</span><span class="ln">  아니면 형제와 합치고 부모에서 구분 키를 뺀다</span><span class="ln">루트가 비면 자식이 루트(높이 −1)</span></pre>
+      </div>
+      <div class="vars" id="bt-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 단계의 노드</span><span><i style="background:var(--c2)"></i>넣거나 지운 키, 옮긴 구분 키</span><span><i style="background:var(--ok)"></i>새로 생긴 노드</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>처음 트리(m = L = 3)</span><div class="seg" id="bt-init"><button data-value="seq" class="on">그림 10-3 트리</button><button data-value="fig">그림 10-2 트리</button><button data-value="empty">빈 트리</button></div></div>
+        <div class="ctrl"><span>키(1~999)</span><div class="bt-ops"><input type="text" id="bt-key" value="100" inputmode="numeric" aria-label="넣거나 지울 키"><button class="btn primary" id="bt-ins">넣기</button><button class="btn" id="bt-del">지우기</button><button class="btn" id="bt-rnd">무작위 키 넣기</button><button class="btn" id="bt-undo">한 연산 되돌리기</button></div></div>
+        <div class="stepper" id="bt-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">높이 / 노드 수</span><span class="v" id="bt-o1">—</span></div>
+        <div class="stat"><span class="k">이번 연산: 읽은 / 고친 페이지</span><span class="v" id="bt-o2">—</span></div>
+        <div class="stat"><span class="k">불변식 검사</span><span class="v" id="bt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 처음 상태에서 100을 넣고 한 단계씩 넘기며 리프 분할(복사) → 부모 넘침 → 내부 분할(올리기) → 새 루트를 본다. ② 그림 10-2 트리에서 47(그냥 지움), 41(오른쪽 형제에게서 빌림), 5(합침), 33(합친 뒤 내부 노드가 빌림)을 지워 본다. ③ 빈 트리에 무작위 키를 여러 번 넣어 높이가 언제 느는지 본다. 연산마다 기록된 사건을 DB.bptree가 실제로 만든 것이고, 오른쪽 아래 불변식 검사는 정렬·채움·깊이·리프 사슬을 매번 확인한다. 키 40개까지 넣을 수 있다.</div>
+    </div>
+
+    <p>분할이 언제 어디까지 번지는지 감을 잡아 두면 쓰기 비용을 어림할 때 쓸모가 있다. 키를 넣기 전에 결과를 맞혀 보자.</p>
+    <div class="sim" id="sim-split">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 키를 넣으면 어디까지 쪼개질까</h3></div>
+      <div class="sim-view"><canvas id="cv-split"></canvas></div>
+      <div class="practice-msg" id="sl-msg">—</div>
+      <div class="sim-controls">
+        <div class="btn-row" id="sl-opts"><button class="btn" data-k="0">리프에만 들어간다</button><button class="btn" data-k="1">리프가 나뉜다</button><button class="btn" data-k="2">리프와 내부 노드가 나뉜다</button><button class="btn" data-k="3">루트까지 나뉜다(높이 +1)</button></div>
+        <div class="btn-row"><button class="btn" id="sl-hint">힌트</button><button class="btn primary" id="sl-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="sl-o1">—</span></div>
+        <div class="stat"><span class="k">넣을 키</span><span class="v" id="sl-o2">—</span></div>
+        <div class="stat"><span class="k">실제 결과</span><span class="v" id="sl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> m = L = 3인 트리(무작위 키 10~16개)에 표시한 키를 넣는다. 그 키가 갈 리프를 찾고, 리프가 꽉 찼는지(키 3개), 그렇다면 부모가 꽉 찼는지를 위로 따라가며 판단한다. 판정은 같은 트리를 DB.bptree로 다시 만들어 실제로 넣어 본 사건 목록으로 한다. 문제는 네 경우가 고루 나오도록 고른다. 답을 맞히면 넣은 뒤의 트리를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="delete">
+    <h2>삭제: 빌려오기와 합치기</h2>
+    <p>삭제는 삽입을 거꾸로 한다. 리프까지 내려가 키를 지운다. 리프에 키가 ⌈L/2⌉개 이상 남으면 끝이다. 모자라게 되는 것을 <span class="term">언더플로</span><span class="en">(underflow)</span>라고 하고, 두 가지로 고친다.</p>
+    <ul>
+      <li><b>빌려오기</b><span class="en">(redistribution)</span>: 바로 옆 형제가 최소보다 많은 키를 가졌으면 하나를 넘겨받는다. 리프끼리라면 부모의 구분 키를 오른쪽 리프의 새 첫 키로 고친다. 내부 노드끼리라면 부모의 구분 키가 내려오고 형제의 끝 키가 그 자리로 올라가는 회전이 된다.</li>
+      <li><b>합치기</b><span class="en">(merge)</span>: 형제도 최소만 가졌으면 둘을 한 노드로 합치고 부모에서 둘 사이의 구분 키를 뺀다(내부 노드끼리 합칠 때는 그 구분 키를 끌어내려 가운데에 넣는다). 그러면 부모가 언더플로할 수 있어 위로 되풀이한다. 루트가 키 0개가 되면 하나 남은 자식이 새 루트가 되고 높이가 1 준다.</li>
+    </ul>
+    <p>그림 10-2의 트리로 확인해 보자(최소는 리프 2개, 내부 1개). 47을 지우면 리프 [45 47 50]이 [45 50]이 될 뿐이다. 41을 지우면 [37]이 모자라 오른쪽 형제 [45 47 50]에서 45를 빌려 [37 45]와 [47 50]이 되고 부모의 구분 키가 47로 바뀐다. 5를 지우면 [8]이 모자라고 오른쪽 형제 [12 15]도 넉넉하지 않아 합쳐 [8 12 15]가 되고, 부모에서 12가 빠진다. 33을 지우면 [30]이 왼쪽 [25 28]과 합쳐지고, 그 바람에 키가 0개가 된 부모가 왼쪽 형제 (12 18)에게서 회전으로 하나를 빌려, 18은 루트로 오르고 루트의 25가 내려온다.</p>
+    <p>구분 키는 지운 키의 사본이어도 그대로 둔다. 45를 지우면 리프 [45 47 50]이 [47 50]이 되지만 부모의 구분 키 45는 남는다. 45 이상인 키를 오른쪽으로 보내는 길잡이로서 여전히 맞기 때문이다. 실무 DBMS는 삭제를 더 게으르게 처리하는 경우가 많다. 예컨대 PostgreSQL의 B-트리 인덱스는 반쯤 빈 페이지를 합치지 않고, 완전히 빈 페이지만 VACUUM이 떼어 낸다. 지운 자리는 같은 범위에 새 키가 들어오면 다시 쓰인다. 반쯤 빈 페이지가 많이 쌓이면 인덱스를 다시 만들어(<code>REINDEX</code>) 줄인다.</p>
+  </section>
+
+  <section id="fanout">
+    <h2>팬아웃과 높이: 왜 3층이면 충분한가</h2>
+    <p>노드 하나가 가질 수 있는 최대 자식 수를 <span class="term">팬아웃</span><span class="en">(fan-out)</span>이라고 한다. 내부 노드에 키 f − 1개와 포인터 f개가 들어가야 하므로, 페이지 P바이트, 키 K바이트, 포인터 p바이트일 때</p>
+    <div class="formula">\[ f = \left\lfloor \frac{P + K}{K + p} \right\rfloor, \qquad P = 8192,\; K = p = 8 \;\Rightarrow\; f = \left\lfloor \frac{8200}{16} \right\rfloor = 512 \]<div class="where">페이지 헤더는 무시했다. 리프 항목도 (키 8바이트, RID 8바이트)라고 하면 리프 하나에 512개가 들어간다.</div></div>
+    <p>책다락의 주문 24,000,000건에 <code>order_id</code> 인덱스를 만든다고 하자. 꽉 채우면 리프는 ⌈24,000,000 / 512⌉ = 46,875페이지, 그 위층은 ⌈46,875 / 512⌉ = 92페이지, 그 위는 루트 1페이지다. <b>높이 3</b>이다. 높이 3짜리는 512³ = 134,217,728개까지 담으니 주문이 다섯 배로 늘어도 높이가 그대로다. 노드를 70%쯤만 채워도 팬아웃 약 358의 세제곱이 4,500만이 넘어 역시 3층이다. 같은 키를 가장 낮은 이진 트리에 담으면 25층이다.</p>
+    <p>더 중요한 것은 층마다 크기가 다르다는 점이다. 루트와 둘째 층은 합쳐 93페이지(약 762 KB)이고 리프는 46,875페이지(약 384 MB)다. 위의 두 층은 거의 모든 탐색이 지나가므로 버퍼 풀(<a href="storage.html">9장</a>)에 늘 남아 있다. 그래서 주문 하나를 찾는 데 실제 디스크 읽기는 리프 1페이지와 힙 1페이지, 많아야 2번이다. SSD 가정에서 0.2 ms다.</p>
+    <p>키가 길면 팬아웃이 준다. 32바이트 문자열 키라면 f = ⌊8,224 / 40⌋ = 205이고, 같은 24,000,000건이 4층이 된다. 긴 키(UUID 문자열, 긴 이메일)로 인덱스를 만들면 공간도 커지고 층도 는다. 실제 DBMS는 키의 공통 앞부분을 줄여 저장하는(접두사 압축) 등의 방법으로 팬아웃을 늘리기도 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">키 8바이트, 포인터 8바이트, 페이지 8 KB로 꽉 채운 B+트리에 키 100,000,000개(1억 개)를 넣으면 높이는?</p><p class="wi-hint">아래 시뮬레이터에서 키 수를 1억에 맞춰 보자.</p><div class="opts">
+      <button class="opt">2</button><button class="opt" data-correct>3</button><button class="opt">4</button><button class="opt">27</button>
+    </div><div class="quiz-exp">리프 ⌈10⁸ / 512⌉ = 195,313페이지 → 382페이지 → 1페이지로 3층이다. 512³ ≈ 1.34억이 1억보다 크기 때문이다. 2층은 512² = 262,144개까지만 담고, 27은 이진 트리의 높이(⌈log₂(10⁸ + 1)⌉)다.</div></div>
+
+    <div class="sim" id="sim-height">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>키 수와 높이: 팬아웃이 정하는 계단</h3></div>
+      <div class="sim-view"><canvas id="cv-height"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>B+트리(꽉 채움)</span><span><i style="background:var(--c2)"></i>B+트리(채움 비율만큼)</span><span><i style="background:var(--c3)"></i>가장 낮은 이진 트리</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>키 크기 <output id="ht-k-out"></output></span><input type="range" id="ht-k" min="0" max="6" step="1" value="1"></label>
+        <label class="ctrl"><span>채움 비율 <output id="ht-fill-out"></output></span><input type="range" id="ht-fill" min="50" max="100" step="5" value="70"></label>
+        <label class="ctrl"><span>키 수 <output id="ht-n-out"></output></span><input type="range" id="ht-n" min="0" max="8" step="1" value="5"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">팬아웃 f</span><span class="v" id="ht-o1">—</span></div>
+        <div class="stat"><span class="k">높이(꽉 채움 / 채움 비율)</span><span class="v" id="ht-o2">—</span></div>
+        <div class="stat"><span class="k">층별 페이지(위 → 아래)</span><span class="v" id="ht-o3">—</span></div>
+        <div class="stat"><span class="k">이진 트리 높이</span><span class="v" id="ht-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 키 8바이트, 키 수 2,400만에서 높이 3과 층별 페이지 1 → 92 → 46,875를 확인한다. ② 키를 32바이트로 늘리면 같은 키 수가 4층이 된다. ③ 채움 비율을 50%까지 낮춰도 높이가 거의 안 바뀌는 범위가 넓다는 것을 본다. 높이는 DB.btreeHeight, 팬아웃은 DB.fanout(포인터 8바이트, 헤더 무시)으로 계산했다. 리프 용량도 같은 팬아웃으로 쳤다. 가로축은 키 수의 로그 눈금이다.</div>
+    </div>
+  </section>
+
+  <section id="bulk">
+    <h2>대량 적재, 그리고 B-트리와의 차이</h2>
+    <p>9장의 주문 테이블처럼 이미 행이 24,000,000개 있는 테이블에 인덱스를 새로 만든다고 하자. 키를 하나씩 넣으면 넣을 때마다 루트에서 리프까지 내려가고, 리프 분할이 수만 번 일어나고, 그 리프들은 디스크의 여기저기에 흩어진다. 더 나은 방법이 있다. 키를 먼저 정렬한 뒤(<a href="exec.html">13장</a>의 외부 병합 정렬) 리프를 왼쪽부터 차례로 채우고, 리프가 다 차면 그 리프들의 첫 키로 윗층을 만들고, 이를 루트 하나가 남을 때까지 되풀이한다. 이것이 <span class="term">대량 적재</span><span class="en">(bulk loading)</span>다. 페이지마다 한 번씩만 쓰고, 리프가 디스크에 순서대로 놓여 범위 검색도 순차 읽기가 된다. PostgreSQL의 <code>CREATE INDEX</code>도 키를 정렬해 아래에서 위로 쌓는다.</p>
+    <p>대량 적재는 리프를 얼마나 채울지 고를 수 있다. 이것이 <span class="term">채움 비율</span><span class="en">(fill factor)</span>이다. 100% 채우면 공간은 가장 적게 쓰지만, 곧바로 그 사이에 새 키가 들어오면 거의 모든 리프가 쪼개진다. 그래서 나중에 삽입이 있을 테이블은 여유를 남긴다. PostgreSQL의 B-트리 인덱스는 기본 fillfactor가 90이다. 반대로 하나씩 넣을 때의 채움 비율은 넣는 순서가 정한다. 무작위 순서면 리프가 평균 70% 안팎으로 차고, 정렬된 순서로 넣으면 쪼개진 왼쪽 리프에 다시는 키가 들어오지 않아 절반 남짓에 머문다.</p>
+
+    <div class="sim" id="sim-bulk">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>대량 적재 vs 하나씩 넣기: 리프 수, 채움, 쓰기</h3></div>
+      <div class="sim-view"><canvas id="cv-bulk"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>정렬된 순서로 하나씩</span><span><i style="background:var(--c2)"></i>무작위 순서로 하나씩</span><span><i style="background:var(--c3)"></i>대량 적재</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>키 수 <output id="bk-n-out"></output></span><input type="range" id="bk-n" min="200" max="5000" step="200" value="5000"></label>
+        <div class="ctrl"><span>노드의 최대 키 수(m = L)</span><div class="seg" id="bk-m"><button data-value="4">4</button><button data-value="16">16</button><button data-value="64" class="on">64</button></div></div>
+        <label class="ctrl"><span>대량 적재의 채움 비율 <output id="bk-fill-out"></output></span><input type="range" id="bk-fill" min="50" max="100" step="5" value="90"></label>
+        <div class="btn-row"><button class="btn" id="bk-new">무작위 순서 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">리프 채움(정렬 / 무작위 / 대량)</span><span class="v" id="bk-o1">—</span></div>
+        <div class="stat"><span class="k">분할 횟수(정렬 / 무작위)</span><span class="v" id="bk-o2">—</span></div>
+        <div class="stat"><span class="k">고친 페이지 수(정렬 / 무작위 / 대량)</span><span class="v" id="bk-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값(키 5,000개, m = 64, 채움 90%)에서 리프 채움이 51.7%, 68.5%, 89.8%이고 고친 페이지 수가 5,306번, 5,228번, 90번임을 확인한다. ② m = 4로 바꾸면 정렬된 순서의 채움이 오히려 높다. 키 5개를 3개와 2개로 나누는데 왼쪽 3개가 75%이기 때문이다. 큰 노드에서만 ‘절반 남짓’이 된다. ③ 채움 비율을 100%로 올리면 리프 수가 가장 적다. 고친 페이지 수는 연산마다 내용이 바뀐 노드를 센 것이다(버퍼 풀이 같은 페이지의 여러 번 고침을 한 번 쓰기로 모을 수 있으니 실제 디스크 쓰기는 이보다 적을 수 있다). 대량 적재는 정렬이 끝난 키에서 시작한다고 보고 정렬 비용은 뺐다.</div>
+    </div>
+
+    <ol class="steps-box">
+      <li><b>대량으로 넣을 데이터인지 본다.</b> 큰 테이블을 처음 채우거나 옮길 때는 인덱스 없이 데이터를 먼저 넣고, 인덱스를 나중에 만들어 대량 적재가 일어나게 한다. 인덱스를 둔 채 수백만 행을 넣으면 행마다 트리를 고친다.</li>
+      <li><b>앞으로의 쓰기 모양을 본다.</b> 키가 늘 증가하는(주문 번호, 시각) 인덱스는 맨 오른쪽 리프에만 들어오니 채움 비율을 높게, 키가 여기저기 들어오는(이메일, 무작위 UUID) 인덱스는 여유를 남긴다.</li>
+      <li><b>키 크기를 확인한다.</b> 긴 키는 팬아웃을 줄여 층을 늘리고 버퍼 풀을 더 먹는다. 짧은 대리 키로 인덱스를 만들 수 있는지 본다(<a href="indexdesign.html">11장</a>).</li>
+      <li><b>삭제가 많았던 인덱스는 크기를 잰다.</b> 반쯤 빈 페이지가 쌓였으면 다시 만들어 줄인다.</li>
+    </ol>
+
+    <h3>B-트리와 B+트리</h3>
+    <p>AlgoBook에서 본 원래의 B-트리는 내부 노드에도 키와 값을 함께 둔다. 키는 트리 전체에서 한 번만 나타나고, 운이 좋으면 리프까지 내려가지 않고 내부 노드에서 찾기를 끝낸다. 그런데도 데이터베이스가 B+트리를 쓰는 데는 이유가 있다.</p>
+    <div class="table-wrap"><table class="bt-table">
+      <thead><tr><th></th><th>B-트리</th><th>B+트리</th></tr></thead>
+      <tbody>
+        <tr><td>값(RID·행)의 위치</td><td>모든 노드</td><td>리프에만</td></tr>
+        <tr><td>내부 노드의 팬아웃</td><td>값이 자리를 차지해 작다</td><td>키와 포인터만 있어 크다</td></tr>
+        <tr><td>같은 키가 나타나는 횟수</td><td>한 번</td><td>리프에 한 번 + 구분 키 사본</td></tr>
+        <tr><td>범위 검색·순서대로 읽기</td><td>트리를 오르내리며 순회</td><td>리프 사슬을 따라 걷기</td></tr>
+        <tr><td>탐색 비용</td><td>1 ~ 높이(키마다 다르다)</td><td>늘 높이(일정하다)</td></tr>
+      </tbody>
+    </table></div>
+    <p>내부 노드가 작으면 위층이 버퍼 풀에 쉽게 남고, 리프 사슬 덕분에 범위 검색이 순차 읽기에 가까워진다. 탐색이 늘 리프까지 간다는 단점은 위층이 메모리에 있으면 거의 사라진다. 여러 트랜잭션이 동시에 같은 B+트리를 고칠 때의 잠금(래치) 기법은 이 책에서 다루지 않는다. 다음 장은 B+트리를 어떤 열에, 어떤 순서로 만들지 고르는 법이다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>정렬된 파일의 이분 탐색은 ⌊log₂ P⌋ + 1번 임의 읽기를 한다(300,000페이지면 19). 페이지마다 첫 키를 모은 다단계 인덱스는 층마다 512갈래로 갈라 4페이지면 된다.</li>
+    <li>B+트리는 구분 키만 담은 내부 노드와 (키, 값)을 담은 리프로 이루어지고, 리프는 형제 연결로 이어진다. 모든 리프가 같은 깊이에 있고, 루트가 아닌 노드는 절반 이상 차 있다.</li>
+    <li>탐색은 kᵢ ≤ x &lt; kᵢ₊₁인 자식으로 내려가며(같으면 오른쪽) 높이만큼 페이지를 읽는다. 범위 검색은 (h − 1) + 걸친 리프 수다.</li>
+    <li>리프 분할은 오른쪽 첫 키를 부모에 복사하고, 내부 분할은 가운데 키를 위로 올린다. 루트가 나뉠 때만 높이가 1 늘어 모든 리프의 깊이가 같게 유지된다.</li>
+    <li>삭제로 노드가 최소보다 적어지면 형제에게서 빌리고, 안 되면 합친다. 합치기는 위로 번질 수 있고 루트가 비면 높이가 1 준다. 실무 DBMS는 합치기를 게으르게 하기도 한다.</li>
+    <li>8 KB 페이지, 키·포인터 8바이트면 팬아웃은 512이고, 24,000,000건은 높이 3(리프 46,875페이지, 위 두 층 93페이지)이다. 위층이 버퍼 풀에 남아 디스크 읽기는 리프와 힙 한 번씩이다.</li>
+    <li>대량 적재는 정렬된 키로 리프를 채움 비율만큼 채우고 아래에서 위로 쌓아 페이지를 한 번씩만 쓴다. 하나씩 넣으면 무작위 순서에서 리프가 약 70%, 정렬된 순서에서 절반 남짓 찬다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>팬아웃 100, 리프 하나에 키 100개인 B+트리를 꽉 채워 키 1,000,000개를 담는다. 높이는?</p><div class="opts">
+      <button class="opt">2</button><button class="opt" data-correct>3</button><button class="opt">4</button><button class="opt">20</button>
+    </div><div class="quiz-exp">리프 1,000,000 / 100 = 10,000페이지, 그 위 10,000 / 100 = 100페이지, 그 위 1페이지로 3층이다. 2층은 100 × 100 = 10,000개까지만 담는다. 20은 이진 트리의 높이(⌈log₂(10⁶ + 1)⌉)다.</div></div>
+    <div class="quiz-q"><p>m = L = 3인 B+트리에서 루트 하나뿐인 리프 [10 20 30]에 25를 넣었다. 결과로 옳은 것은?</p><div class="opts">
+      <button class="opt">리프 [10 20]과 [30], 새 루트 (25)이고 25는 루트에만 있다</button><button class="opt">리프 [10 20 25 30] 하나가 된다</button><button class="opt" data-correct>리프 [10 20]과 [25 30], 새 루트 (25)이고 25는 리프에도 있다</button><button class="opt">리프 [10]과 [25 30], 새 루트 (20)이다</button>
+    </div><div class="quiz-exp">리프가 키 4개로 넘쳐 왼쪽 ⌈4/2⌉ = 2개 [10 20], 오른쪽 [25 30]으로 나뉜다. 리프 분할은 오른쪽 첫 키 25를 부모에 복사하므로 25는 리프에도 남는다. 25를 리프에서 빼는 것은 내부 노드 분할의 방식(올리기)이다. 리프는 L = 3개를 넘을 수 없다.</div></div>
+    <div class="quiz-q"><p>높이 3인 B+트리에서 범위 검색의 결과가 리프 5개에 걸쳐 있다. 인덱스에서 읽는 페이지 수는? (힙 페이지는 세지 않는다.)</p><div class="opts">
+      <button class="opt">5</button><button class="opt">8</button><button class="opt">15</button><button class="opt" data-correct>7</button>
+    </div><div class="quiz-exp">처음 한 번만 루트와 둘째 층의 내부 노드 2개를 지나고, 그 뒤로는 리프 사슬을 따라 리프 5개를 읽는다. (h − 1) + 5 = 7이다. 리프마다 루트에서 다시 내려가면 15가 되지만 B+트리는 그럴 필요가 없다.</div></div>
+    <div class="quiz-q"><p>B+트리에서 키를 지웠더니 리프가 최소 키 수보다 적어졌다. 바로 왼쪽 형제는 최소보다 하나 많은 키를 가졌다. 무엇을 하나?</p><div class="opts">
+      <button class="opt" data-correct>왼쪽 형제의 마지막 키를 빌려오고 부모의 구분 키를 그 키로 고친다</button><button class="opt">두 리프를 합치고 부모에서 구분 키를 뺀다</button><button class="opt">아무것도 하지 않는다. 리프는 비어도 된다</button><button class="opt">트리 전체를 다시 만든다</button>
+    </div><div class="quiz-exp">형제가 최소보다 많이 가졌으면 하나를 넘겨받는 빌려오기가 먼저다. 빌린 키가 이 리프의 새 첫 키가 되므로 부모의 구분 키도 그 값으로 고친다. 합치기는 형제도 최소만 가졌을 때 한다. 불변식상 루트가 아닌 리프는 ⌈L/2⌉개 이상이어야 한다(일부 DBMS는 이를 느슨하게 처리하지만 이 장의 모형은 지킨다).</div></div>
+    <div class="quiz-q"><p>데이터베이스 인덱스가 원래의 B-트리보다 B+트리를 쓰는 이유로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt">B+트리는 균형을 맞출 필요가 없다</button><button class="opt" data-correct>내부 노드에 키와 포인터만 있어 팬아웃이 크고, 리프 사슬로 범위 검색을 이어 읽는다</button><button class="opt">B+트리는 같은 키를 한 번만 저장해 공간이 작다</button><button class="opt">B+트리는 탐색이 내부 노드에서 끝날 수 있어 항상 더 빠르다</button>
+    </div><div class="quiz-exp">값을 리프로만 내리면 내부 노드에 구분 키와 포인터가 더 많이 들어가 트리가 낮아지고, 형제 연결로 범위 검색과 순서대로 읽기가 쉬워진다. B+트리도 균형을 맞춘다. 구분 키 사본 때문에 같은 키가 두 번 나타날 수 있고, 탐색은 늘 리프까지 간다. 내부 노드에서 끝날 수 있는 것은 B-트리 쪽이다.</div></div>
+    <div class="quiz-q"><p>매일 밤 2,000만 행을 새 테이블에 옮겨 넣는 작업이 너무 느리다. 테이블에는 B+트리 인덱스가 3개 있다. 가장 먼저 해 볼 만한 것은?</p><div class="opts">
+      <button class="opt">행을 무작위 순서로 섞어 넣는다</button><button class="opt">인덱스의 채움 비율을 50%로 낮춘다</button><button class="opt" data-correct>인덱스 없이 행을 먼저 넣고, 다 넣은 뒤 인덱스를 만들어 대량 적재가 일어나게 한다</button><button class="opt">인덱스를 하나 더 만들어 넣기를 돕는다</button>
+    </div><div class="quiz-exp">인덱스를 둔 채 넣으면 행마다 세 트리를 내려가 고치고 분할이 수없이 일어난다. 나중에 만들면 키를 정렬해 아래에서 위로 페이지를 한 번씩만 쓴다. 섞어 넣거나 채움 비율을 낮추는 것은 쓰기 양을 줄이지 못하고, 인덱스를 늘리면 쓰기가 더 는다.</div></div>
+    <div class="quiz-q"><p>m = L = 4인 B+트리의 내부 노드에 구분 키 (20 40 60)이 있다. 키 40을 찾을 때 몇 번째 자식으로 내려가나? (자식은 왼쪽부터 1번이다.)</p><div class="opts">
+      <button class="opt">2번째. 40 ≤ 40이니 40의 왼쪽이다</button><button class="opt" data-correct>3번째. 40 ≤ x &lt; 60인 자식이다</button><button class="opt">4번째. 40보다 큰 쪽이다</button><button class="opt">찾지 못한다. 내부 노드에 40이 있으니 여기서 끝난다</button>
+    </div><div class="quiz-exp">i번째 자식 아래의 키는 kᵢ₋₁ ≤ x &lt; kᵢ를 만족한다. 구분 키는 오른쪽 서브트리의 가장 작은 키의 사본이므로, 같은 키는 오른쪽에 있다. B+트리는 내부 노드에서 찾기를 끝내지 않고 늘 리프까지 간다. 4번째 자식은 60 이상인 키다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function childIndex(keys, x) {
+    let i = 0;
+    while (i < keys.length && keys[i] <= x) i++;
+    return i;
+  }
+  function childLabel(keys, i) {
+    if (!keys.length) return "모든 키";
+    if (i === 0) return `x < ${keys[0]}`;
+    if (i === keys.length) return `${keys[i - 1]} ≤ x`;
+    return `${keys[i - 1]} ≤ x < ${keys[i]}`;
+  }
+  function judgeChild(keys, x, pick) {
+    const want = childIndex(keys, x);
+    if (pick === want) return { ok: true, want, why: "" };
+    if (pick < want) return { ok: false, want, why: `${x} ≥ ${keys[pick]}이므로 구분 키 ${keys[pick]}의 오른쪽으로 가야 한다(같은 키도 오른쪽이다).` };
+    return { ok: false, want, why: `${x} < ${keys[pick - 1]}이므로 구분 키 ${keys[pick - 1]}의 왼쪽으로 가야 한다.` };
+  }
+  function classifyInsert(events) {
+    const t = events.map((e) => e.type + (e.mode ? ":" + e.mode : ""));
+    if (t.includes("duplicate")) return -1;
+    if (t.includes("new-root")) return 3;
+    if (t.includes("split:pushUp")) return 2;
+    if (t.includes("split:copyUp")) return 1;
+    return 0;
+  }
+  function touchedPages(events) {
+    const read = new Set(), wrote = new Set();
+    events.forEach((e) => {
+      if (e.type === "visit") read.add(e.node);
+      if (["insert-leaf", "delete-leaf", "insert-internal", "new-root", "shrink-root"].includes(e.type)) wrote.add(e.node);
+      if (e.type === "split") { wrote.add(e.node); wrote.add(e.newNode); }
+      if (e.type === "borrow") { wrote.add(e.from); wrote.add(e.to); wrote.add(e.parent); }
+      if (e.type === "merge") { wrote.add(e.node); wrote.add(e.parent); }
+    });
+    return { read: read.size, wrote: wrote.size };
+  }
+  function treeStats(snap, leafMax) {
+    const leaves = [], levels = [];
+    const go = (n, d) => { (levels[d] = levels[d] || []).push(n); if (n.leaf) leaves.push(n); else n.children.forEach((c) => go(c, d + 1)); };
+    go(snap, 0);
+    const keys = leaves.reduce((t, n) => t + n.keys.length, 0);
+    return { height: levels.length, nodes: levels.reduce((t, l) => t + l.length, 0), leaves: leaves.length, inner: levels.slice(0, -1).reduce((t, l) => t + l.length, 0), keys, leafFill: leaves.length && keys ? keys / (leaves.length * leafMax) : 0, perLevel: levels.map((l) => l.length) };
+  }
+  function layoutTree(snap, o) {
+    const kw = (o && o.kw) || 26, gap = (o && o.gap) || 10, lh = (o && o.levelH) || 64, nodes = [], edges = [];
+    let cursor = 0;
+    const go = (n, d) => {
+      const w = Math.max(1, n.keys.length) * kw;
+      if (n.leaf) { const x = cursor; cursor += w + gap; const nd = { id: n.id, leaf: true, keys: n.keys, x, y: d * lh, w, depth: d, next: n.next }; nodes.push(nd); return nd; }
+      const kids = n.children.map((c) => go(c, d + 1)), mid = (kids[0].x + kids[kids.length - 1].x + kids[kids.length - 1].w) / 2;
+      const nd = { id: n.id, leaf: false, keys: n.keys, x: mid - w / 2, y: d * lh, w, depth: d, kids: kids.map((k) => k.id) };
+      kids.forEach((k, i) => edges.push({ from: n.id, to: k.id, x1: nd.x + (n.keys.length ? (i * w) / n.keys.length : w / 2), y1: nd.y, x2: k.x + k.w / 2, y2: k.y }));
+      nodes.push(nd);
+      return nd;
+    };
+    go(snap, 0);
+    const minX = Math.min(...nodes.map((n) => n.x));
+    nodes.forEach((n) => { n.x -= minX; });
+    edges.forEach((e) => { e.x1 -= minX; e.x2 -= minX; });
+    const leaves = nodes.filter((n) => n.leaf).sort((a, b) => a.x - b.x);
+    return { nodes, edges, leaves, width: Math.max(...nodes.map((n) => n.x + n.w)), depth: Math.max(...nodes.map((n) => n.depth)) + 1 };
+  }
+  function binSearchPages(P) {
+    return P > 0 ? Math.floor(Math.log2(P)) + 1 : 0;
+  }
+  function sparseLevels(dataPages, perPage) {
+    const out = [];
+    let n = dataPages;
+    while (n > 1) { n = Math.ceil(n / perPage); out.push(n); }
+    return out;
+  }
+  function buildCompare(n, m, fill, seed) {
+    const r = DB.rng(seed), keys = DB.range(n, (i) => i + 1), res = {};
+    const run = (order) => { const t = DB.bptree({ maxKeys: m, leafMax: m, snapshots: false }); let splits = 0, writes = 0; order.forEach((k) => { const ev = t.insert(k).events; splits += ev.filter((e) => e.type === "split").length; writes += touchedPages(ev).wrote; }); return { t, splits, writes }; };
+    const seq = run(keys), rnd = run(r.shuffle(keys));
+    const bulk = DB.bptree({ maxKeys: m, leafMax: m, snapshots: false });
+    bulk.bulkLoad(keys, { fill });
+    [["seq", seq], ["rnd", rnd], ["bulk", { t: bulk, splits: 0, writes: bulk.nodeCount() }]].forEach(([k, v]) => { res[k] = Object.assign(treeStats(v.t.snapshot(), m), { splits: v.splits, writes: v.writes }); });
+    return res;
+  }
+  function josa(n, pair) {
+    // 숫자를 한국어로 읽을 때 끝소리에 받침이 있으면 앞 조사(을·은·이), 없으면 뒤 조사(를·는·가). 0·1·3·6·7·8(영·일·삼·육·칠·팔)과 10의 배수(십·백·천·만)는 받침이 있다.
+    const d = Math.abs(Math.round(n)) % 10;
+    return String(n) + ([0, 1, 3, 6, 7, 8].includes(d) ? pair[0] : pair[1]);
+  }
+
+  const FIG_KEYS = [12, 25, 37, 41, 5, 18, 30, 45, 8, 22, 50, 33, 15, 28, 47];
+  const SEQ_KEYS = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+  // 트리 그리기: o.node(n) → {stroke, lw, dash, fill}, o.key(n, k) → 색, o.leafStyle(n)
+  function drawTree(ctx, snap, w, h, o) {
+    const P = ST.palette(), narrow = w < 480, kw = narrow ? 20 : 26, LH = 60, L = layoutTree(snap, { kw, gap: narrow ? 7 : 12, levelH: LH });
+    const sc = Math.min(1.25, (w - 16) / Math.max(L.width, 1)), natH = (L.depth - 1) * LH + 26, sy = Math.min(1.25, (h - 16) / natH);
+    const bh = Math.max(16, 26 * Math.min(sc, 1)), ox = (w - L.width * sc) / 2, oy = 8, small = kw * sc < 13, fs = Math.max(9, Math.min(13, kw * sc * 0.48));
+    const X = (x) => ox + x * sc, Y = (y) => oy + y * sy;
+    ctx.lineWidth = 1.2; ctx.strokeStyle = P.border;
+    L.edges.forEach((e) => { ctx.beginPath(); ctx.moveTo(X(e.x1), Y(e.y1) + bh); ctx.lineTo(X(e.x2), Y(e.y2)); ctx.stroke(); });
+    if (!o || o.links !== false) { ctx.strokeStyle = P.c3; ctx.setLineDash([3, 3]); L.leaves.forEach((a, i) => { const b = L.leaves[i + 1]; if (!b) return; ctx.beginPath(); ctx.moveTo(X(a.x + a.w), Y(a.y) + bh / 2); ctx.lineTo(X(b.x), Y(b.y) + bh / 2); ctx.stroke(); }); ctx.setLineDash([]); }
+    L.nodes.forEach((n) => {
+      const st = (o && o.node && o.node(n)) || {};
+      ST.rrect(ctx, X(n.x), Y(n.y), n.w * sc, bh, 4); ctx.fillStyle = st.fill || (n.leaf ? P.surface : P.bg); ctx.fill();
+      ctx.lineWidth = st.lw || 1; ctx.strokeStyle = st.stroke || P.border; ctx.setLineDash(st.dash || []); ctx.stroke(); ctx.setLineDash([]);
+      n.keys.forEach((k, i) => {
+        const kc = o && o.key ? o.key(n, k) : null;
+        if (kc) { ctx.fillStyle = kc; ctx.globalAlpha = small ? 0.8 : 0.3; ctx.fillRect(X(n.x + i * kw) + 1, Y(n.y) + 2, kw * sc - 2, bh - 4); ctx.globalAlpha = 1; }
+        if (small) return;
+        if (i) { ctx.strokeStyle = P.border; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(X(n.x + i * kw), Y(n.y)); ctx.lineTo(X(n.x + i * kw), Y(n.y) + bh); ctx.stroke(); }
+        ST.text(ctx, String(k), X(n.x + i * kw + kw / 2), Y(n.y) + bh / 2 + 0.5, { align: "center", size: fs, mono: true, bold: !!kc, color: st.text || P.text });
+      });
+    });
+    return { L, X, Y, sc, bh };
+  }
+  const buildTree = (keys, m) => { const t = DB.bptree({ maxKeys: m, leafMax: m }); keys.forEach((k) => t.insert(k)); return t; };
+
+  /* ---------- 1. 이분 탐색 vs 다단계 인덱스 ---------- */
+  {
+    const NS = [1000, 10000, 100000, 300000, 1e6, 1e7, 1e8, 1e9], FS = [16, 32, 64, 128, 512, 1024];
+    let view = null;
+    const nr = ST.range("so-n", (i) => ST.num(NS[i]) + "페이지", () => view.redraw());
+    const fr = ST.range("so-f", (i) => FS[i] + "개", () => view.redraw());
+    view = ST.canvas("#cv-sorted", (ctx, w, h) => {
+      const P = ST.palette(), f = FS[fr()], N = NS[nr()], xs = DB.range(37, (i) => Math.pow(10, 1 + i * 0.25));
+      ST.chart(ctx, null, {
+        x: [10, 1e10], y: [0, 36], logX: true, xLabel: "데이터 페이지 수 (로그)", yLabel: "읽는 페이지 수", yTicks: [0, 10, 20, 30],
+        xFmt: (v) => (v >= 1e4 ? "10" + DB.sup(Math.round(Math.log10(v))) : ST.num(v)),
+        series: [{ data: xs.map((x) => [x, binSearchPages(Math.round(x))]), color: P.c1, width: 2.2 }, { data: xs.map((x) => [x, sparseLevels(Math.round(x), f).length + 1]), color: P.c2, width: 2.2 }],
+        vlines: [{ x: N, color: P.dim }],
+        points: [{ x: N, y: binSearchPages(N), color: P.c1, r: 4 }, { x: N, y: sparseLevels(N, f).length + 1, color: P.c2, r: 4 }],
+      });
+      const lv = sparseLevels(N, f);
+      ST.stat("so-o1", binSearchPages(N) + "<small>페이지</small>");
+      ST.stat("so-o2", (lv.length + 1) + "<small>페이지</small>");
+      ST.stat("so-o3", lv.length ? lv.slice().reverse().map((x) => ST.num(x)).join(" → ") : "없음");
+    }, { aspect: 0.5, minHeight: 250, maxHeight: 340 });
+  }
+
+  /* ---------- 2. 직접 해보기: 내려갈 자식 ---------- */
+  {
+    let seed = 1, t = null, snap = null, target = 0, cur = null, path = [], right = 0, tries = 0, hint = -1, done = false, view = null;
+    const msg = (s, cls) => { const el = $("ds-msg"); el.textContent = s; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const fresh = () => {
+      const r = DB.rng(seed), keys = r.sample(DB.range(99, (i) => i + 1), 30);
+      t = buildTree(keys, 4); snap = t.snapshot(); cur = snap; path = [snap.id]; hint = -1; done = false;
+      target = r() < 0.5 ? keys[r.int(keys.length)] : 1 + r.int(99);
+      buttons(); msg(`키 ${josa(target, "을를")} 찾는다. 루트의 구분 키 (${snap.keys.join(" ")})를 보고 내려갈 자식을 고르자.`); upd();
+    };
+    const buttons = () => {
+      $("ds-kids").innerHTML = cur.leaf ? `<span class="k">리프에 닿았다</span>` : cur.children.map((c, i) => `<button class="btn" data-i="${i}">${i + 1}: ${childLabel(cur.keys, i)}</button>`).join("");
+    };
+    const upd = () => { ST.stat("ds-o1", `${right} / ${tries}`); ST.stat("ds-o2", String(target)); ST.stat("ds-o3", path.length + "<small>페이지</small>"); if (view) view.redraw(); };
+    $("ds-kids").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-i]"); if (!b || done || cur.leaf) return;
+      const j = judgeChild(cur.keys, target, +b.dataset.i); tries++;
+      if (!j.ok) { msg("아니다. " + j.why, "bad"); upd(); return; }
+      right++; hint = -1; cur = cur.children[j.want]; path.push(cur.id);
+      if (cur.leaf) {
+        done = true; const s = t.search(target), found = cur.keys.includes(target);
+        msg(`맞다. 리프 [${cur.keys.join(" ")}]에 닿았다. 키 ${josa(target, "은는")} ${found ? "있다" : "없다"}. 읽은 페이지 ${path.length}개 = 높이 ${t.height()}${s.pagesRead === path.length ? "" : " (DB 경로와 다름)"}.`, "ok");
+      } else msg(`맞다. 이제 구분 키 (${cur.keys.join(" ")})를 보고 고르자.`, "ok");
+      buttons(); upd();
+    });
+    $("ds-hint").onclick = () => { if (!cur || cur.leaf) return; hint = childIndex(cur.keys, target); msg(`점선으로 표시한 ${hint + 1}번째 자식(${childLabel(cur.keys, hint)})이 답이다.`); upd(); };
+    $("ds-new").onclick = () => { seed++; fresh(); };
+    view = ST.canvas("#cv-desc", (ctx, w, h) => {
+      if (!snap) return;
+      const P = ST.palette(), hid = hint >= 0 && !cur.leaf ? cur.children[hint].id : -1;
+      const local = cur.leaf ? { id: cur.id, leaf: true, keys: cur.keys } : { id: cur.id, leaf: false, keys: cur.keys, children: cur.children.map((c) => ({ id: c.id, leaf: true, keys: c.keys })) };
+      if (w < 480) ST.text(ctx, `지금 노드와 그 자식들만 그렸다 · 깊이 ${path.length - 1}`, 8, h - 26, { size: 11, color: P.dim });
+      drawTree(ctx, w < 480 ? local : snap, w, w < 480 ? Math.min(h - 40, 130) : h - 16, {
+        links: w >= 480,
+        node: (n) => (n.id === cur.id ? { stroke: P.accent, lw: 3 } : n.id === hid ? { stroke: P.accent, lw: 2, dash: [5, 3] } : path.includes(n.id) ? { stroke: P.ok, lw: 2 } : {}),
+        key: (n, k) => (n.leaf && k === target && done ? P.c2 : null),
+      });
+      ST.text(ctx, `찾는 키 x = ${target}`, 8, h - 8, { size: 12, bold: true, color: P.accent });
+    }, { aspect: 0.42, minHeight: 210, maxHeight: 280 });
+    fresh();
+  }
+
+  /* ---------- 3. 범위 검색 ---------- */
+  {
+    let view = null;
+    const nr = ST.range("rg-n", (v) => v + "개", () => view.redraw());
+    const mk = ST.seg("rg-m", () => view.redraw());
+    const lo = ST.range("rg-lo", (v) => String(v), () => view.redraw());
+    const ln = ST.range("rg-len", (v) => String(v), () => view.redraw());
+    view = ST.canvas("#cv-range", (ctx, w, h) => {
+      const P = ST.palette(), n = nr(), m = +mk(), a = lo(), b = a + ln();
+      const t = buildTree(DB.rng(7).shuffle(DB.range(n, (i) => i + 1)), m), r = t.range(a, b), s = t.search(a), st = treeStats(t.snapshot(), m);
+      // 범위 검색이 읽은 리프 = a가 든 리프부터 r.leavesRead개
+      const L0 = layoutTree(t.snapshot(), { kw: 26, gap: 12, levelH: 60 }), leafIds = L0.leaves.map((x) => x.id), start = leafIds.indexOf(s.path[s.path.length - 1]);
+      const readLeaves = new Set(leafIds.slice(start, start + r.leavesRead)), inner = new Set(s.path.slice(0, -1));
+      drawTree(ctx, t.snapshot(), w, h - 18, {
+        node: (nd) => (inner.has(nd.id) ? { stroke: P.accent, lw: 2.5 } : readLeaves.has(nd.id) ? { stroke: P.ok, lw: 2.5 } : {}),
+        key: (nd, k) => (nd.leaf && k >= a && k <= b ? P.c2 : null),
+      });
+      ST.text(ctx, `WHERE key BETWEEN ${a} AND ${b}`, 8, h - 8, { size: 12, mono: true, color: P.dim });
+      ST.stat("rg-o1", r.keys.length + "<small>개</small>");
+      ST.stat("rg-o2", `${r.pagesRead}<small> = ${r.pagesRead - r.leavesRead} + ${r.leavesRead}</small>`);
+      ST.stat("rg-o3", `${st.leaves}<small>개 · 높이 ${st.height}</small>`);
+    }, { aspect: 0.42, minHeight: 220, maxHeight: 300 });
+  }
+
+  /* ---------- 4. 삽입·삭제 한 단계씩 ---------- */
+  {
+    const LINE = { visit: 0, "insert-leaf": 1, duplicate: 1, "split:copyUp": 2, "split:pushUp": 3, "insert-internal": 4, "new-root": 5, "delete-leaf": 6, "not-found": 6, underflow: 7, borrow: 8, merge: 9, "shrink-root": 10 };
+    let ops = [], base = "seq", events = [], cur = null, before = null, sp = null, view = null, lastOp = null, info = { read: 0, wrote: 0 };
+    const initKeys = () => (base === "seq" ? SEQ_KEYS : base === "fig" ? FIG_KEYS : []);
+    const rebuild = (withLast) => {
+      const t = buildTree(initKeys(), 3);
+      ops.slice(0, withLast ? ops.length - 1 : ops.length).forEach(([k, key]) => (k === "ins" ? t.insert(key) : t.delete(key)));
+      return t;
+    };
+    const apply = (kind, key) => {
+      if (!Number.isInteger(key) || key < 1 || key > 999) { $("bt-vars").innerHTML = "<span>키는 1~999의 정수로 입력하자.</span>"; return; }
+      const t = rebuild(false);
+      if (kind === "ins" && t.size() >= 40) { $("bt-vars").innerHTML = "<span>키가 40개라 더 넣지 않는다. 지우거나 처음 트리를 고르자.</span>"; return; }
+      before = t.snapshot();
+      const r = kind === "ins" ? t.insert(key) : t.delete(key);
+      ops.push([kind, key]); events = r.events; cur = t; lastOp = [kind, key]; info = touchedPages(events);
+      sp.reset(); sp.set(events.length);
+    };
+    const label = (e) => {
+      switch (e.type) {
+        case "visit": return `노드 ${e.node}(깊이 ${e.level})를 읽는다`;
+        case "insert-leaf": return `리프 ${e.node}의 ${e.pos + 1}번째 자리에 ${josa(e.key, "을를")} 넣는다`;
+        case "duplicate": return `${josa(e.key, "은는")} 이미 있다(고유 키라 넣지 않는다)`;
+        case "split": return e.mode === "copyUp" ? `리프 ${josa(e.node, "이가")} 넘쳐 ${e.left}개 + ${e.right}개로 나뉜다. ${josa(e.sepKey, "을를")} 부모에 <b>복사</b>` : `내부 노드 ${josa(e.node, "이가")} 넘쳐 ${e.left}개 + ${e.right}개로 나뉜다. ${josa(e.sepKey, "을를")} 위로 <b>올림</b>`;
+        case "insert-internal": return `부모 ${e.node}에 구분 키 ${josa(e.key, "을를")} 넣는다`;
+        case "new-root": return `새 루트 ${e.node}(구분 키 ${e.sepKey}), 높이 +1`;
+        case "delete-leaf": return `리프 ${e.node}에서 ${josa(e.key, "을를")} 지운다`;
+        case "not-found": return `${josa(e.key, "은는")} 트리에 없다`;
+        case "underflow": return `노드 ${e.node}의 키 ${e.keys}개 &lt; 최소 ${e.min}개: 언더플로`;
+        case "borrow": return `${e.side === "left" ? "왼쪽" : "오른쪽"} 형제 ${e.from}에게서 ${josa(e.key, "을를")} 빌린다. 부모의 구분 키는 ${e.sepKey}`;
+        case "merge": return `노드 ${josa(e.removed, "을를")} ${e.node}에 합치고 부모 ${e.parent}에서 ${josa(e.sepKey, "을를")} 뺀다`;
+        case "shrink-root": return `루트가 비어 노드 ${josa(e.node, "이가")} 새 루트, 높이 −1`;
+        default: return e.type;
+      }
+    };
+    const show = (k) => {
+      const e = k ? events[k - 1] : null;
+      setCode("bt-code", e ? LINE[e.type + (e.mode ? ":" + e.mode : "")] ?? LINE[e.type] : -1);
+      const opTxt = lastOp ? `${lastOp[0] === "ins" ? "넣기" : "지우기"} ${lastOp[1]}` : "처음 트리";
+      $("bt-vars").innerHTML = `<span>${opTxt}</span><span>${e ? `단계 ${k}: ${label(e)}` : lastOp ? "연산 전 트리" : "넣거나 지울 키를 입력하자"}</span>`;
+      const snapNow = e ? e.snapshot : before || (cur || rebuild(false)).snapshot(), stt = treeStats(snapNow, 3);
+      ST.stat("bt-o1", `${stt.height} / ${stt.nodes}`);
+      ST.stat("bt-o2", lastOp ? `${info.read} / ${info.wrote}` : "—");
+      const errs = (cur || rebuild(false)).check();
+      ST.stat("bt-o3", errs.length ? "위반 " + errs.length : "통과");
+      if (view) view.redraw();
+    };
+    const reset = () => { ops = []; events = []; lastOp = null; before = null; cur = rebuild(false); info = { read: 0, wrote: 0 }; if (sp) sp.reset(); };
+    ST.seg("bt-init", (v) => { base = v; reset(); });
+    $("bt-ins").onclick = () => apply("ins", parseInt($("bt-key").value, 10));
+    $("bt-del").onclick = () => apply("del", parseInt($("bt-key").value, 10));
+    let rs = 1;
+    $("bt-rnd").onclick = () => { const r = DB.rng(rs++), have = new Set((cur || rebuild(false)).keys()); let k = 1 + r.int(99); for (let i = 0; i < 200 && have.has(k); i++) k = 1 + r.int(99); $("bt-key").value = k; apply("ins", k); };
+    $("bt-undo").onclick = () => { if (!ops.length) return; ops.pop(); events = []; lastOp = null; before = null; cur = rebuild(false); sp.reset(); };
+    $("bt-key").addEventListener("keydown", (ev) => { if (ev.key === "Enter") apply("ins", parseInt($("bt-key").value, 10)); });
+    cur = rebuild(false);
+    sp = ST.stepper("bt-step", { total: () => events.length, onStep: show, speed: 1.5 });
+    view = ST.canvas("#cv-bt", (ctx, w, h) => {
+      const P = ST.palette(), k = sp.k(), e = k ? events[k - 1] : null, snap = e ? e.snapshot : before || cur.snapshot();
+      const hot = new Set(), fresh = new Set();
+      if (e) {
+        ["node", "to", "from", "parent"].forEach((f) => { if (e[f] != null) hot.add(e[f]); });
+        if (e.newNode != null) fresh.add(e.newNode);
+        if (e.type === "new-root") fresh.add(e.node);
+      }
+      const keyHl = e ? [e.key, e.sepKey].filter((x) => x != null) : [];
+      if (!snap.keys.length && snap.leaf) { ST.text(ctx, "빈 트리(리프 하나)", w / 2, h / 2, { align: "center", size: 13, color: P.dim }); return; }
+      drawTree(ctx, snap, w, h, {
+        node: (n) => (fresh.has(n.id) ? { stroke: P.ok, lw: 3 } : hot.has(n.id) ? { stroke: P.accent, lw: 3 } : {}),
+        key: (n, kk) => (keyHl.includes(kk) && (hot.has(n.id) || fresh.has(n.id)) ? P.c2 : null),
+      });
+    }, { aspect: 0.5, minHeight: 230, maxHeight: 300 });
+  }
+
+  /* ---------- 5. 직접 해보기: 분할 예측 ---------- */
+  {
+    let seed = 1, keys = [], key = 0, want = 0, right = 0, tries = 0, solved = false, hint = false, view = null, after = null;
+    const NAMES = ["리프에만 들어간다", "리프가 나뉜다", "리프와 내부 노드가 나뉜다", "루트까지 나뉜다(높이 +1)"];
+    const msg = (s, cls) => { const el = $("sl-msg"); el.textContent = s; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const fresh = () => {
+      const r = DB.rng(seed), n = 10 + r.int(7);
+      keys = r.sample(DB.range(90, (i) => i + 1), n);
+      const t = buildTree(keys, 3), have = new Set(keys), cands = [[], [], [], []];
+      for (let k = 1; k <= 99; k++) if (!have.has(k)) { const c = classifyInsert(buildTree(keys, 3).insert(k).events); if (c >= 0) cands[c].push(k); }
+      const avail = [0, 1, 2, 3].filter((c) => cands[c].length), c = avail[(seed + r.int(4)) % avail.length];
+      want = c; key = cands[c][r.int(cands[c].length)]; solved = false; hint = false; after = null;
+      msg(`키 ${josa(key, "을를")} 넣으면 어떻게 될까? 높이는 지금 ${t.height()}이다.`); upd();
+    };
+    const upd = () => { ST.stat("sl-o1", `${right} / ${tries}`); ST.stat("sl-o2", String(key)); ST.stat("sl-o3", solved ? NAMES[want] : "?"); if (view) view.redraw(); };
+    $("sl-opts").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-k]"); if (!b) return;
+      if (solved) { msg("이미 풀었다. ‘새 문제’를 누르자."); return; }
+      const pick = +b.dataset.k; tries++;
+      if (pick === want) {
+        right++; solved = true; const t = buildTree(keys, 3), ev2 = t.insert(key).events; after = t.snapshot();
+        const sp = ev2.filter((e) => e.type === "split").map((e) => (e.mode === "copyUp" ? `리프 분할(${e.sepKey} 복사)` : `내부 분할(${e.sepKey} 올림)`));
+        msg(`맞다. ${sp.length ? sp.join(" → ") : "자리가 남아 분할이 없다"}. 아래는 넣은 뒤의 트리다.`, "ok");
+      } else {
+        const t = buildTree(keys, 3), s = t.search(key), leafKeys = (function find(n) { return n.leaf ? n : find(n.children[childIndex(n.keys, key)]); })(t.snapshot()).keys;
+        msg(`아니다. ${josa(key, "이가")} 갈 리프는 [${leafKeys.join(" ")}](키 ${leafKeys.length}개)이다. ${leafKeys.length < 3 ? "자리가 남아 있다." : "꽉 찼으니 부모 쪽도 따라 올라가 보자."} (경로 ${s.pagesRead}페이지)`, "bad");
+      }
+      upd();
+    });
+    $("sl-hint").onclick = () => { hint = true; msg(`힌트: ${josa(key, "이가")} 지나가는 경로를 점선으로 표시했다. 경로의 노드가 아래에서부터 꽉 찼는지(키 3개) 세어 보자.`); upd(); };
+    $("sl-new").onclick = () => { seed++; fresh(); };
+    view = ST.canvas("#cv-split", (ctx, w, h) => {
+      if (!keys.length) return;
+      const P = ST.palette(), t = buildTree(keys, 3), path = new Set(t.search(key).path);
+      drawTree(ctx, solved && after ? after : t.snapshot(), w, h - 16, {
+        node: (n) => (!solved && hint && path.has(n.id) ? { stroke: P.accent, lw: 2, dash: [5, 3] } : !solved && n.keys.length === 3 ? { stroke: P.warn, lw: 2 } : {}),
+        key: (n, k) => (solved && k === key ? P.c2 : null),
+      });
+      ST.text(ctx, solved ? `${josa(key, "을를")} 넣은 뒤` : `넣을 키 ${key} · 주황 테두리 = 꽉 찬 노드`, 8, h - 8, { size: 12, bold: true, color: P.dim });
+    }, { aspect: 0.42, minHeight: 210, maxHeight: 280 });
+    fresh();
+  }
+
+  /* ---------- 6. 키 수와 높이 ---------- */
+  {
+    const KS = [4, 8, 16, 32, 64, 128, 256], NS = [1e3, 1e4, 1e5, 1e6, 1e7, 24e6, 1e8, 1e9, 1e10];
+    let view = null;
+    const kr = ST.range("ht-k", (i) => KS[i] + "바이트", () => view.redraw());
+    const fl = ST.range("ht-fill", (v) => v + "%", () => view.redraw());
+    const nr = ST.range("ht-n", (i) => ST.kn(NS[i]) + "개", () => view.redraw());
+    view = ST.canvas("#cv-height", (ctx, w, h) => {
+      const P = ST.palette(), f = DB.fanout({ keyBytes: KS[kr()], ptrBytes: 8 }), fe = Math.max(2, Math.floor((f * fl()) / 100)), N = NS[nr()];
+      const xs = DB.range(91, (i) => Math.pow(10, 1 + i * 0.1)), bin = (n) => Math.ceil(Math.log2(n + 1));
+      ST.chart(ctx, null, {
+        x: [10, 1e10], y: [0, 36], logX: true, xLabel: "키 수 (로그)", yLabel: "높이(층)", yTicks: [0, 5, 10, 15, 20, 25, 30, 35],
+        xFmt: (v) => "10" + DB.sup(Math.round(Math.log10(v))),
+        series: [{ data: xs.map((x) => [x, DB.btreeHeight(x, f)]), color: P.c1, width: 2.4 }, { data: xs.map((x) => [x, DB.btreeHeight(x, fe)]), color: P.c2, width: 2, dash: [5, 4] }, { data: xs.map((x) => [x, bin(x)]), color: P.c3, width: 2 }],
+        vlines: [{ x: N, color: P.dim }],
+      });
+      const levels = []; let c = Math.ceil(N / f); levels.push(c); while (c > 1) { c = Math.ceil(c / f); levels.push(c); }
+      ST.stat("ht-o1", String(f) + (fe !== f ? `<small> (채움 ${fe})</small>` : ""));
+      ST.stat("ht-o2", `${DB.btreeHeight(N, f)} / ${DB.btreeHeight(N, fe)}`);
+      ST.stat("ht-o3", levels.slice().reverse().map((x) => ST.num(x)).join(" → "));
+      ST.stat("ht-o4", String(bin(N)));
+    }, { aspect: 0.5, minHeight: 250, maxHeight: 340 });
+  }
+
+  /* ---------- 7. 대량 적재 vs 하나씩 ---------- */
+  {
+    let seed = 1, res = null, view = null;
+    const nr = ST.range("bk-n", (v) => ST.num(v) + "개", () => compute());
+    const mk = ST.seg("bk-m", () => compute());
+    const fl = ST.range("bk-fill", (v) => v + "%", () => compute());
+    function compute() { res = buildCompare(nr(), +mk(), fl() / 100, seed); if (view) view.redraw(); }
+    compute();
+    view = ST.canvas("#cv-bulk", (ctx, w, h) => {
+      const P = ST.palette(), K = ["seq", "rnd", "bulk"], C = [P.c1, P.c2, P.c3], N = ["정렬 순서", "무작위", "대량 적재"], narrow = w < 480;
+      const top = 22, gap = 14, bh = Math.min(34, (h - top - 40) / 3 - gap), left = narrow ? 66 : 84, bw = w - left - (narrow ? 88 : 140), max = Math.max(...K.map((k) => res[k].leaves), 1);
+      ST.text(ctx, "리프 페이지 수(막대)와 리프 채움", left, 10, { size: 11, color: P.dim });
+      K.forEach((k, i) => {
+        const y = top + i * (bh + gap), v = res[k], wd = (v.leaves / max) * bw;
+        ST.text(ctx, N[i], left - 8, y + bh / 2, { align: "right", size: narrow ? 11 : 12, color: P.text });
+        ctx.fillStyle = C[i]; ctx.globalAlpha = 0.8; ctx.fillRect(left, y, wd, bh); ctx.globalAlpha = 1;
+        ST.text(ctx, `${ST.num(v.leaves)} · ${ST.pct(v.leafFill)}`, left + wd + 6, y + bh / 2, { size: narrow ? 10.5 : 12, mono: true, bold: true, color: P.text });
+      });
+      ST.text(ctx, `높이: ${res.seq.height} / ${res.rnd.height} / ${res.bulk.height}`, left, h - 8, { size: 11, color: P.dim });
+      ST.stat("bk-o1", K.map((k) => ST.pct(res[k].leafFill)).join(" / "));
+      ST.stat("bk-o2", `${ST.num(res.seq.splits)} / ${ST.num(res.rnd.splits)}`);
+      ST.stat("bk-o3", K.map((k) => ST.num(res[k].writes)).join(" / "));
+    }, { aspect: 0.3, minHeight: 170, maxHeight: 200 });
+    $("bk-new").onclick = () => { seed++; compute(); };
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>파티셔닝과 분산 트랜잭션 · DatabaseBook</title>
+<meta name="description" content="범위·해시 파티셔닝과 핫스팟, 일관 해싱과 가상 노드, 샤드에 걸친 질의와 보조 인덱스, 2단계 커밋의 블로킹, Raft의 리더 선출과 과반수 커밋, CAP와 PACELC를 시뮬레이션으로 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  #cv-move, #cv-ring { touch-action: none; }
+  .sh-res td, .sh-res th { font-size: 13px; }
+  .sh-sql { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; color: var(--text-dim); margin: 0 0 8px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="sharding">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 20</div>
+    <h1>파티셔닝과 분산 트랜잭션</h1>
+    <p class="lead">유명 작가의 신간이 자정에 예약 판매를 시작한다. 몇 분 사이에 주문이 평소의 수십 배로 몰리고, 그 책의 재고 행 하나에 쓰기가 줄을 선다. 데이터를 여러 서버에 나눠 담았는데도 서버 한 대만 뜨겁다. 왜일까? 데이터가 한 대에 다 들어가지 않거나 한 대가 쓰기를 다 받아 내지 못하면 데이터를 쪼개야 한다. 이 장은 어떻게 쪼갤지, 서버를 늘릴 때 무엇이 움직이는지, 쪼갠 조각에 걸친 질의와 트랜잭션은 어떻게 하는지, 그리고 여러 서버가 “누가 리더인가”에 어떻게 동의하는지를 시뮬레이션으로 따라간다.</p>
+    <ul class="objectives">
+      <li>수직 분할과 수평 분할을 구별하고, 범위·해시 파티셔닝의 부하와 질의 비용을 비교한다.</li>
+      <li>핫스팟이 생기는 원인을 파티션 키와 작업 부하에서 찾고, 키에 접미사를 붙여 흩는 방법과 그 대가를 설명한다.</li>
+      <li>mod-N과 일관 해싱이 서버를 늘릴 때 옮기는 키의 비율(N/(N + 1) vs 1/(N + 1))을 계산하고, 가상 노드가 부하를 고르게 하는 이유를 설명한다.</li>
+      <li>로컬·글로벌 보조 인덱스에서 질의가 닿는 샤드 수를 세고, 흩어 모으기 질의의 꼬리 지연을 어림한다.</li>
+      <li>2단계 커밋을 한 단계씩 돌려 조정자 장애 때의 블로킹을 보고, Raft의 리더 선출과 과반수 커밋, CAP와 PACELC를 정확히 말한다.</li>
+    </ul>
+  </header>
+
+  <section id="why">
+    <h2>한 대에 담을 수 없을 때</h2>
+    <p>먼저 책다락의 크기를 어림해 보자. 주문 상품 행(order_items)은 48,000,000행이다. 인덱스까지 합쳐 행 하나에 200바이트가 든다고 가정하면 48,000,000 × 200 B = 9.6 GB(10⁹ 바이트 기준)다. 피크 때 초당 주문 40건도 서버 한 대가 넉넉히 받는다. <b>지금의 책다락에는 데이터를 쪼갤 이유가 없다.</b> 쪼개면 질의와 트랜잭션이 훨씬 어려워지므로, 한 대(와 <a href="replication.html">19장</a>의 복제)로 버틸 수 있으면 그것이 가장 좋은 설계다.</p>
+    <p>이야기가 달라지는 것은 책다락이 해외로 커져 주문이 100배가 될 때다. 주문 상품은 960 GB가 되고 피크 쓰기는 초당 4,000건이 된다. 저장 공간은 큰 디스크로 버틸 수 있어도, 모든 쓰기가 한 리더의 로그와 버퍼 풀을 지나가는 것은 한계가 있다. 복제는 읽기를 나눠 주지만 쓰기는 나눠 주지 못한다. 모든 사본이 모든 쓰기를 받아야 하기 때문이다. 쓰기를 나누려면 데이터 자체를 나눠야 한다.</p>
+    <p>나누는 방법은 두 가지다. <span class="term">수직 분할</span><span class="en">(vertical partitioning)</span>은 테이블이나 열 단위로 나눠 서로 다른 서버에 둔다. 회원·주문은 이 서버, 리뷰·추천은 저 서버에 두는 식이다. 간단하지만 가장 큰 테이블 하나가 한 대를 넘으면 소용이 없다. <span class="term">수평 분할</span><span class="en">(horizontal partitioning)</span>은 한 테이블의 <b>행</b>을 나눈다. 회원 1~400,000의 주문은 서버 1, 그다음은 서버 2에 두는 식이다. 이 장에서 <span class="term">파티셔닝</span><span class="en">(partitioning)</span>은 수평 분할을 뜻하고, 나눈 조각 하나를 <span class="term">파티션</span><span class="en">(partition)</span>, 파티션을 여러 서버에 나눠 두는 일을 <span class="term">샤딩</span><span class="en">(sharding)</span>, 그 서버나 조각을 <span class="term">샤드</span><span class="en">(shard)</span>라고 부른다. 행이 어느 파티션에 갈지는 행의 한 열(또는 열 묶음)로 정하는데, 이 열을 <span class="term">파티션 키</span><span class="en">(partition key)</span>라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="수직 분할은 테이블을 서버별로 나누고, 수평 분할은 한 테이블의 행을 회원 ID 범위로 나눠 서버 세 대에 둔다">
+        <text x="190" y="24" text-anchor="middle" class="t" style="font-weight:700">수직 분할: 테이블(열)로 나눈다</text>
+        <rect x="30" y="44" width="150" height="150" rx="8" class="f-acc-soft s-acc"/>
+        <text x="105" y="70" text-anchor="middle" class="t" style="font-weight:700">서버 1</text>
+        <text x="105" y="100" text-anchor="middle" class="t-mono" style="font-size:12.5px">members</text>
+        <text x="105" y="122" text-anchor="middle" class="t-mono" style="font-size:12.5px">orders</text>
+        <text x="105" y="144" text-anchor="middle" class="t-mono" style="font-size:12.5px">order_items</text>
+        <rect x="200" y="44" width="150" height="150" rx="8" class="f-acc2-soft s-acc2"/>
+        <text x="275" y="70" text-anchor="middle" class="t" style="font-weight:700">서버 2</text>
+        <text x="275" y="100" text-anchor="middle" class="t-mono" style="font-size:12.5px">reviews</text>
+        <text x="275" y="122" text-anchor="middle" class="t-mono" style="font-size:12.5px">books</text>
+        <text x="190" y="220" text-anchor="middle" class="t-dim" style="font-size:12px">가장 큰 테이블이 한 대를 넘으면 소용없다</text>
+        <line x1="400" y1="30" x2="400" y2="230" class="s-axis" stroke-dasharray="4 4"/>
+        <text x="600" y="24" text-anchor="middle" class="t" style="font-weight:700">수평 분할: 행으로 나눈다 (파티션 키 = member_id)</text>
+        <rect x="430" y="44" width="110" height="150" rx="8" class="f-surface s-line"/>
+        <text x="485" y="70" text-anchor="middle" class="t" style="font-weight:700">샤드 1</text>
+        <text x="485" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">회원</text>
+        <text x="485" y="120" text-anchor="middle" class="t-mono" style="font-size:12px">1 ~ 400,000</text>
+        <rect x="550" y="44" width="110" height="150" rx="8" class="f-surface s-line"/>
+        <text x="605" y="70" text-anchor="middle" class="t" style="font-weight:700">샤드 2</text>
+        <text x="605" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">회원</text>
+        <text x="605" y="120" text-anchor="middle" class="t-mono" style="font-size:12px">400,001 ~ 800,000</text>
+        <rect x="670" y="44" width="110" height="150" rx="8" class="f-surface s-line"/>
+        <text x="725" y="70" text-anchor="middle" class="t" style="font-weight:700">샤드 3</text>
+        <text x="725" y="100" text-anchor="middle" class="t-mono" style="font-size:12px">회원</text>
+        <text x="725" y="120" text-anchor="middle" class="t-mono" style="font-size:12px">800,001 ~ 1,200,000</text>
+        <text x="605" y="160" text-anchor="middle" class="t-dim" style="font-size:12px">세 샤드 모두 같은 스키마</text>
+        <text x="605" y="220" text-anchor="middle" class="t-dim" style="font-size:12px">회원의 주문·주문 상품을 같은 샤드에 함께 둔다</text>
+      </svg></div>
+      <figcaption><b>그림 20-1.</b> 수직 분할과 수평 분할. 수평 분할에서는 모든 샤드가 같은 스키마를 갖고, 파티션 키(여기서는 member_id)의 값이 행이 갈 샤드를 정한다. 같은 회원의 주문과 주문 상품을 같은 샤드에 두면 그 회원에 대한 조인이 한 샤드 안에서 끝난다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="partition">
+    <h2>범위 파티셔닝, 해시 파티셔닝, 핫스팟</h2>
+    <p>키를 샤드에 나눠 주는 대표적인 방법은 둘이다. <span class="term">범위 파티셔닝</span><span class="en">(range partitioning)</span>은 키의 값 구간마다 샤드를 정한다. 그림 20-1처럼 회원 ID 1~400,000은 샤드 1에 두는 식이다. 정렬 순서가 보존되므로 “3월의 주문”, “ID 1,000~2,000” 같은 범위 질의가 샤드 한두 개에서 끝난다. <span class="term">해시 파티셔닝</span><span class="en">(hash partitioning)</span>은 키를 해시 함수(<a href="../../algo/chapters/hash.html">AlgoBook의 해시</a>)에 넣은 값으로 샤드를 정한다. 비슷한 키도 멀리 흩어지므로 부하가 고르게 퍼지지만, 범위 질의는 모든 샤드에 물어야 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 210" style="min-width:560px" role="img" aria-label="주문 날짜로 범위 파티셔닝하면 오늘 주문이 모두 마지막 샤드에 몰리고, 회원 ID 해시로 나누면 고르게 퍼진다">
+        <text x="20" y="30" class="t" style="font-weight:700">범위: 주문 날짜</text>
+        <rect x="170" y="14" width="140" height="30" class="f-surface s-line"/><text x="240" y="34" text-anchor="middle" class="t-mono" style="font-size:12px">1월</text>
+        <rect x="310" y="14" width="140" height="30" class="f-surface s-line"/><text x="380" y="34" text-anchor="middle" class="t-mono" style="font-size:12px">2월</text>
+        <rect x="450" y="14" width="140" height="30" class="f-surface s-line"/><text x="520" y="34" text-anchor="middle" class="t-mono" style="font-size:12px">3월</text>
+        <rect x="590" y="14" width="140" height="30" class="f-bad-soft s-line"/><text x="660" y="34" text-anchor="middle" class="t-mono" style="font-size:12px;font-weight:700">4월(오늘)</text>
+        <text x="660" y="66" text-anchor="middle" class="t-dim" style="font-size:12px">새 주문 쓰기 100%</text>
+        <text x="380" y="66" text-anchor="middle" class="t-dim" style="font-size:12px">“3월 주문” 질의는 샤드 하나</text>
+        <text x="20" y="120" class="t" style="font-weight:700">해시: 회원 ID</text>
+        <rect x="170" y="104" width="140" height="30" class="f-ok-soft s-line"/><text x="240" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">h(id) mod 4 = 0</text>
+        <rect x="310" y="104" width="140" height="30" class="f-ok-soft s-line"/><text x="380" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">= 1</text>
+        <rect x="450" y="104" width="140" height="30" class="f-ok-soft s-line"/><text x="520" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">= 2</text>
+        <rect x="590" y="104" width="140" height="30" class="f-ok-soft s-line"/><text x="660" y="124" text-anchor="middle" class="t-mono" style="font-size:12px">= 3</text>
+        <text x="450" y="156" text-anchor="middle" class="t-dim" style="font-size:12px">새 주문 쓰기가 샤드마다 약 25%</text>
+        <text x="450" y="178" text-anchor="middle" class="t-dim" style="font-size:12px">“3월 주문” 질의는 네 샤드 모두에 묻는다</text>
+      </svg></div>
+      <figcaption><b>그림 20-2.</b> 같은 테이블을 두 가지로 나눴다. 시간 순서로 늘어나는 키로 범위 파티셔닝하면 새 쓰기가 모두 마지막 구간에 몰린다. 해시는 쓰기를 고르게 흩지만 범위 질의를 모든 샤드에 보내야 한다.</figcaption>
+    </figure>
+    <p>어느 한 샤드에 부하가 몰리는 것을 <span class="term">핫스팟</span><span class="en">(hotspot)</span>이라고 한다. 원인은 둘로 나뉜다. 하나는 그림 20-2처럼 <b>키 배치</b>가 나쁜 경우다. 날짜나 자동 증가 ID처럼 단조 증가하는 키로 범위 파티셔닝하면 새 행이 모두 마지막 파티션으로 간다. 해시로 바꾸면 고쳐진다. 다른 하나는 <b>키 하나</b>가 뜨거운 경우다. 유명 작가의 신간 한 권이 전체 주문의 30%를 차지하면, 도서 ID로 어떻게 나누든 그 책의 행은 한 샤드에 있으므로 그 샤드가 30% 넘게 받는다. 해시는 서로 다른 키를 흩을 뿐 같은 키를 쪼개지 못한다.</p>
+    <p>뜨거운 키 하나를 쪼개는 흔한 방법은 키 뒤에 작은 번호를 붙이는 것이다. 신간의 판매 기록을 <code>(book_id, 0)</code>~<code>(book_id, 7)</code>의 여덟 키에 번갈아 쓰면 해시가 이 여덟 키를 여러 샤드에 흩는다. 대가는 읽기다. 그 책의 판매량을 알려면 여덟 키를 모두 읽어 더해야 한다. 그래서 이 방법은 미리 알고 있는 소수의 뜨거운 키에만 쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">샤드 8개를 도서 ID의 해시로 나눴다. 신간 한 권이 모든 주문의 30%를 차지하면 가장 바쁜 샤드는 전체 부하의 대략 몇 %를 받을까?</p><p class="wi-hint">아래 시뮬레이터에서 파티션 키를 ‘도서 ID 해시’로, 신간 비중을 30%로 두자.</p><div class="opts">
+      <button class="opt">12.5%. 해시가 고르게 흩는다</button><button class="opt">30%. 신간만 그 샤드에 간다</button><button class="opt" data-correct>약 39%. 신간 30%에 나머지 70%의 8분의 1이 더해진다</button><button class="opt">100%. 모든 주문이 그 샤드로 간다</button>
+    </div><div class="quiz-exp">해시는 서로 다른 도서를 여덟 샤드에 흩으므로 나머지 70%는 샤드마다 약 70% / 8 = 8.75%씩 간다. 신간의 30%는 그 책이 속한 샤드 하나에 모두 간다. 그 샤드는 약 30 + 8.75 = 38.75%를 받아 평균(12.5%)의 3배가 넘는다.</div></div>
+
+    <div class="sim" id="sim-part">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>파티션 키와 핫스팟: 샤드마다 받는 쓰기</h3></div>
+      <div class="sim-view"><canvas id="cv-part"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>샤드가 받은 쓰기</span><span><i style="background:var(--bad)"></i>가장 바쁜 샤드</span><span><i style="background:var(--text-dim)"></i>평균(고르게 나눴을 때)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>파티션 키</span><div class="seg" id="pt-key"><button data-value="date">주문 날짜(범위)</button><button data-value="member" class="on">회원 ID(해시)</button><button data-value="bookRange">도서 ID(범위)</button><button data-value="bookHash">도서 ID(해시)</button><button data-value="bookSalt">도서 ID(해시)+접미사 8</button></div></div>
+        <label class="ctrl"><span>샤드 수 <output id="pt-n-out"></output></span><input type="range" id="pt-n" min="2" max="16" step="1" value="8"></label>
+        <label class="ctrl"><span>신간 한 권의 주문 비중 <output id="pt-hot-out"></output></span><input type="range" id="pt-hot" min="0" max="60" step="5" value="30"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">가장 바쁜 샤드 / 평균</span><span class="v" id="pt-o1">—</span></div>
+        <div class="stat"><span class="k">“회원 한 명의 주문” 질의가 닿는 샤드</span><span class="v" id="pt-o2">—</span></div>
+        <div class="stat"><span class="k">“오늘 주문 전체”</span><span class="v" id="pt-o3">—</span></div>
+        <div class="stat"><span class="k">“신간의 판매 기록”</span><span class="v" id="pt-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘주문 날짜(범위)’: 오늘의 새 주문이 모두 마지막 샤드로 간다. ② ‘회원 ID(해시)’: 신간 비중과 상관없이 고르다. 주문을 회원으로 나눴기 때문이다. 대신 “신간의 판매 기록”은 모든 샤드에 물어야 한다. ③ ‘도서 ID(해시)’에서 신간 비중을 올리면 한 샤드만 솟는다. ④ ‘+접미사 8’은 그 샤드를 낮추는 대신 신간을 읽을 때 여러 샤드를 읽는다. <b>모형:</b> 오늘 들어온 주문 상품 20,000건. 회원은 1,200,000명 중 고르게, 도서는 300,000종에서 인기 순위의 로그가 고르게(지프 분포에 가깝게) 뽑힌다. 해시는 FNV-1a에 비트 섞기를 더한 32비트 해시를 샤드 수로 나눈 나머지다.</div>
+    </div>
+    <ol class="steps-box">
+      <li><b>가장 자주 오는 질의의 조건을 본다.</b> “회원의 주문 목록”이 대부분이면 member_id가 후보다. 그 질의가 샤드 하나에서 끝나야 한다.</li>
+      <li><b>함께 읽는 테이블을 같은 키로 나눈다.</b> orders와 order_items를 둘 다 member_id 기준으로 나누면(order_items에는 주문의 회원으로) 회원 단위 조인이 한 샤드 안에서 끝난다.</li>
+      <li><b>쓰기가 몰리는지 확인한다.</b> 날짜·자동 증가 ID처럼 단조 증가하는 키로 범위 분할하지 않는다. 범위 질의가 꼭 필요하면 (회원, 날짜)처럼 앞에 흩어지는 열을 둔다.</li>
+      <li><b>뜨거운 키를 따로 다룬다.</b> 키 하나가 전체의 큰 몫이면 어떤 분할도 소용없다. 접미사로 쪼개거나, 캐시·대기열로 앞에서 받아 낸다.</li>
+      <li><b>여러 샤드에 걸치는 연산을 센다.</b> 그 키로 나눴을 때 흩어 모으기 질의와 여러 샤드 트랜잭션이 얼마나 생기는지 어림하고, 자주 생기면 키를 다시 고른다.</li>
+    </ol>
+  </section>
+
+  <section id="consistent">
+    <h2>재분배와 일관 해싱</h2>
+    <p>샤드 4개로 운영하다 하나를 더했다. 해시 파티셔닝을 <code>h(key) mod N</code>으로 했다면 무슨 일이 생길까? N이 4에서 5로 바뀌면 대부분의 키에서 나머지가 달라진다. 키가 그대로 남는 것은 h mod 4 = h mod 5인 경우뿐이고, 해시 값이 고르다면 그 비율은 1/(N + 1)이다. 나머지 N/(N + 1), 곧 4/5 = 80%의 데이터가 다른 샤드로 옮겨 가야 한다. 새 샤드가 받아야 할 몫은 1/5뿐인데 말이다. 데이터를 옮기는 동안 네트워크와 디스크가 바쁘고, 옮기는 중인 키를 어디서 읽을지도 복잡해진다.</p>
+    <div class="formula">\[ \text{mod-}N\text{: } \frac{N}{N+1} \qquad \text{일관 해싱: } \frac{1}{N+1} \]<div class="where">샤드를 N개에서 N + 1개로 늘릴 때 다른 샤드로 옮겨지는 키의 비율(해시 값이 고르다고 가정). N = 4이면 80%와 20%, N = 10이면 90.9%와 9.1%다.</div></div>
+    <p><span class="term">일관 해싱</span><span class="en">(consistent hashing)</span>은 1997년 카거 등이 웹 캐시를 위해 발표한 방법이다. 해시 값의 공간을 원(링)으로 보고, 서버도 이름의 해시로 원 위의 점에 놓는다. 키는 원에서 자기 해시 값으로부터 시계 방향으로 가다가 처음 만나는 서버의 것이다. 서버를 하나 더하면 새 서버의 점과 그 앞 서버의 점 사이에 있던 키만 새 서버로 옮긴다. 다른 키는 움직이지 않는다. 서버가 빠질 때도 그 서버의 키만 다음 서버로 넘어간다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:560px" role="img" aria-label="해시 링 위의 서버 A, B, C와 키들. 새 서버 D를 B와 C 사이에 넣으면 B에서 D 사이의 키만 C에서 D로 옮겨진다">
+        <circle cx="200" cy="140" r="100" fill="none" class="s-line" stroke-width="2"/>
+        <rect x="192" y="32" width="16" height="16" class="f-acc"/><text x="200" y="26" text-anchor="middle" class="t" style="font-weight:700">A</text>
+        <rect x="279" y="182" width="16" height="16" class="f-acc"/><text x="306" y="214" text-anchor="middle" class="t" style="font-weight:700">B</text>
+        <rect x="105" y="182" width="16" height="16" class="f-acc"/><text x="96" y="214" text-anchor="middle" class="t" style="font-weight:700">C</text>
+        <circle cx="271" cy="70" r="6" class="f-surface s-line"/><circle cx="298" cy="128" r="6" class="f-surface s-line"/>
+        <circle cx="240" cy="232" r="6" class="f-surface s-line"/><circle cx="175" cy="237" r="6" class="f-surface s-line"/>
+        <circle cx="102" cy="120" r="6" class="f-surface s-line"/><circle cx="140" cy="60" r="6" class="f-surface s-line"/>
+        <text x="200" y="146" text-anchor="middle" class="t-dim" style="font-size:12px">시계 방향</text>
+        <text x="200" y="164" text-anchor="middle" class="t-dim" style="font-size:12px">첫 서버가 주인</text>
+        <line x1="380" y1="140" x2="420" y2="140" class="s-acc" stroke-width="2.4"/><polygon points="430,140 420,145 420,135" class="f-acc"/>
+        <text x="405" y="126" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">D 추가</text>
+        <circle cx="600" cy="140" r="100" fill="none" class="s-line" stroke-width="2"/>
+        <path d="M 640 231.7 A 100 100 0 0 1 513.4 190" fill="none" class="s-acc2" stroke-width="7" stroke-opacity=".45"/>
+        <rect x="592" y="32" width="16" height="16" class="f-acc"/><text x="600" y="26" text-anchor="middle" class="t" style="font-weight:700">A</text>
+        <rect x="679" y="182" width="16" height="16" class="f-acc"/><text x="706" y="214" text-anchor="middle" class="t" style="font-weight:700">B</text>
+        <rect x="505" y="182" width="16" height="16" class="f-acc"/><text x="496" y="214" text-anchor="middle" class="t" style="font-weight:700">C</text>
+        <rect x="532" y="223" width="16" height="16" class="f-acc2"/><text x="540" y="262" text-anchor="middle" class="t-acc" style="font-weight:700">D</text>
+        <circle cx="671" cy="70" r="6" class="f-surface s-line"/><circle cx="698" cy="128" r="6" class="f-surface s-line"/>
+        <circle cx="640" cy="232" r="6" class="f-ok-soft s-acc2" stroke-width="2.5"/><circle cx="575" cy="237" r="6" class="f-ok-soft s-acc2" stroke-width="2.5"/>
+        <circle cx="502" cy="120" r="6" class="f-surface s-line"/><circle cx="540" cy="60" r="6" class="f-surface s-line"/>
+        <text x="740" y="250" class="t-dim" style="font-size:12px">이 두 키만</text>
+        <text x="740" y="268" class="t-dim" style="font-size:12px">C → D로 옮긴다</text>
+      </svg></div>
+      <figcaption><b>그림 20-3.</b> 일관 해싱. 키는 시계 방향으로 처음 만나는 서버의 것이다. 새 서버 D가 B와 C 사이에 들어오면, B 다음부터 D까지의 호에 있던 키만 C에서 D로 옮긴다. 나머지 키의 주인은 그대로다.</figcaption>
+    </figure>
+    <p>서버마다 점을 하나씩만 두면 문제가 있다. 점들의 간격이 무작위라 어떤 서버는 원의 큰 호를, 어떤 서버는 작은 호를 맡는다. 새 서버도 이웃 서버 하나의 몫만 덜어 준다. 그래서 서버 하나를 원 위의 여러 점에 놓는다. 이 점들을 <span class="term">가상 노드</span><span class="en">(virtual node, vnode)</span>라고 한다. 서버마다 가상 노드 v개를 두면 서버의 몫은 작은 호 v개의 합이 되어 고르게 되고(서버 몫의 변동 계수가 대략 1/√v로 준다), 새 서버는 여러 서버에서 조금씩 키를 가져온다. Cassandra와 Amazon의 Dynamo가 이 방식을 쓴다.</p>
+    <div class="callout deep"><strong>일관 해싱만 있는 것은 아니다</strong><p>파티션 수를 서버 수보다 훨씬 많이 고정해 두고(예: 서버 10대에 파티션 1,000개) 서버를 늘릴 때 <b>파티션 단위로</b> 옮기는 방법도 널리 쓴다. 키 → 파티션 대응은 바뀌지 않고 파티션 → 서버 대응만 바뀌므로, 옮기는 양은 일관 해싱처럼 새 서버의 몫뿐이다. 범위 파티셔닝을 쓰는 시스템은 파티션이 너무 커지면 둘로 쪼개고 쪼갠 것을 옮긴다.</p></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">키가 1,000만 개, 샤드 10개를 <code>h(key) mod N</code>으로 나눴다. 샤드를 11개로 늘리면 몇 개쯤의 키가 다른 샤드로 옮겨질까?</p><p class="wi-hint">아래 두 시뮬레이터에서 mod-N과 일관 해싱의 비율을 확인하자.</p><div class="opts">
+      <button class="opt">약 91만 개. 새 샤드의 몫 1/11만큼</button><button class="opt" data-correct>약 909만 개. 10/11이 옮겨진다</button><button class="opt">0개. 기존 키는 그대로다</button><button class="opt">1,000만 개 전부</button>
+    </div><div class="quiz-exp">h mod 10 = h mod 11인 키만 남으므로 남는 비율은 1/11, 옮겨지는 비율은 10/11 ≈ 90.9%로 약 909만 개다. 일관 해싱이었다면 새 샤드의 몫인 약 1/11, 곧 91만 개 정도만 옮긴다. 모든 키가 옮겨지지 않는 것은 나머지가 우연히 같은 키가 있기 때문이다.</div></div>
+
+    <div class="sim" id="sim-ring">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>해시 링에 서버 하나 더하기</h3></div>
+      <div class="sim-view"><canvas id="cv-ring"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>옮겨진 키(새 서버로)</span><span><i style="background:var(--c1)"></i><i style="background:var(--c2)"></i><i style="background:var(--c3)"></i>서버마다 맡은 호와 키</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>서버 수 N <output id="rg-n-out"></output></span><input type="range" id="rg-n" min="2" max="8" step="1" value="4"></label>
+        <label class="ctrl"><span>서버마다 가상 노드 v <output id="rg-v-out"></output></span><input type="range" id="rg-v" min="0" max="6" step="1" value="0"></label>
+        <div class="ctrl"><span>보기</span><div class="seg" id="rg-view"><button data-value="before">추가 전</button><button data-value="after" class="on">서버 S(N+1) 추가 후</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">옮겨진 키(일관 해싱)</span><span class="v" id="rg-o1">—</span></div>
+        <div class="stat"><span class="k">mod-N이었다면</span><span class="v" id="rg-o2">—</span></div>
+        <div class="stat"><span class="k">이론 1/(N+1) · N/(N+1)</span><span class="v" id="rg-o3">—</span></div>
+        <div class="stat"><span class="k">가장 큰 몫 / 가장 작은 몫</span><span class="v" id="rg-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① v = 1에서 ‘추가 전’과 ‘추가 후’를 오가며 새 서버가 이웃 하나의 호만 가져가는 것을 보자. ② v를 올리면 호가 잘게 쪼개지고, 새 서버가 여러 서버에서 조금씩 가져온다. 가장 큰 몫과 가장 작은 몫의 비도 1에 가까워진다. ③ 옮겨진 키는 언제나 새 서버로만 간다. 기존 서버끼리는 키를 주고받지 않는다. <b>모형:</b> 키 240개. 서버의 점은 “서버 이름/번호”의 32비트 해시, 키의 위치는 키 이름의 해시다.</div>
+    </div>
+
+    <div class="sim" id="sim-vnode">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>옮기는 비율과 부하 불균형: 이론과 비교</h3></div>
+      <div class="sim-view"><canvas id="cv-vnode"></canvas></div>
+      <div class="legend" id="vn-legend"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>그래프</span><div class="seg" id="vn-view"><button data-value="move" class="on">N → N + 1에서 옮기는 키</button><button data-value="cv">가상 노드 수와 불균형</button></div></div>
+        <div class="btn-row"><button class="btn" id="vn-new">다른 해시 씨앗</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k" id="vn-k1">—</span><span class="v" id="vn-o1">—</span></div>
+        <div class="stat"><span class="k" id="vn-k2">—</span><span class="v" id="vn-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 첫 그래프에서 mod-N 점이 N/(N + 1) 곡선을, 일관 해싱(v = 64) 점이 1/(N + 1) 곡선을 따라가는지 보자. ② 둘째 그래프에서 서버 8대의 몫의 변동 계수(표준편차 ÷ 평균)가 1/√v 선을 따라 줄어든다. v = 1이면 몫이 평균의 두 배인 서버가 흔하다. <b>모형:</b> 키 3,000개, 서버 이름의 해시에 씨앗을 섞는다. 변동 계수는 씨앗 8개의 평균이다.</div>
+    </div>
+
+    <p>서버를 더할 때 어떤 키가 움직일지는 원 위에서 손으로 찾을 수 있다. 아래 문제로 연습해 보자.</p>
+    <div class="sim" id="sim-move">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>새 서버 E가 들어오면 어떤 키가 옮겨질까?</h3></div>
+      <div class="sim-view"><canvas id="cv-move"></canvas></div>
+      <div class="practice-msg" id="mv-msg">옮겨질 키를 모두 눌러 고른 뒤 ‘제출’을 누르자.</div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>난이도</span><div class="seg" id="mv-lvl"><button data-value="1" class="on">서버마다 점 1개</button><button data-value="2">서버마다 점 2개</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="mv-go">제출</button><button class="btn" id="mv-hint">힌트</button><button class="btn" id="mv-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="mv-o1">—</span></div>
+        <div class="stat"><span class="k">고른 키</span><span class="v" id="mv-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 키(작은 원)는 시계 방향으로 처음 만나는 서버 점(네모)의 것이다. 키의 색은 지금 주인 서버의 색이다. 점선 네모가 새 서버 E의 자리다. E가 들어온 뒤 주인이 바뀌는 키를 모두 고른다. 키를 다시 누르면 선택이 풀린다. 힌트는 E가 가져갈 호를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="secondary">
+    <h2>보조 인덱스와 여러 샤드에 걸친 질의</h2>
+    <p>주문을 member_id로 나누면 “회원 3의 주문”은 샤드 하나에서 끝난다. 그런데 “도서 7을 산 주문”은 어떨까? 도서 7의 주문은 여러 회원의 것이므로 여러 샤드에 흩어져 있다. 도서 ID에 대한 <a href="indexdesign.html">보조 인덱스</a>를 만들 수 있지만, 그 인덱스를 어떻게 나누느냐가 다시 문제다.</p>
+    <ul>
+      <li><span class="term">로컬 보조 인덱스</span><span class="en">(local secondary index)</span>: 샤드마다 자기 행에 대한 인덱스만 둔다. 쓰기는 한 샤드 안에서 끝나지만, 도서로 찾는 질의는 모든 샤드에 보내 결과를 모아야 한다.</li>
+      <li><span class="term">글로벌 보조 인덱스</span><span class="en">(global secondary index)</span>: 인덱스 자체를 인덱스 키(도서 ID)로 나눈다. 도서 7의 항목은 모두 한 인덱스 파티션에 있으므로 그곳에 물어 주문의 위치를 알아낸 뒤 해당 샤드에만 간다. 대신 주문 하나를 쓰면 다른 샤드의 인덱스 파티션도 고쳐야 하므로, 그 쓰기가 여러 샤드 트랜잭션(뒤의 2단계 커밋)이 되거나 인덱스가 잠깐 뒤처지는 것을 받아들여야 한다.</li>
+    </ul>
+    <p>모든 샤드에 질의를 보내고 결과를 모으는 방식을 <span class="term">흩어 모으기</span><span class="en">(scatter-gather)</span>라고 한다. 비용은 샤드 수만큼 일이 느는 것만이 아니다. 응답 시간은 <b>가장 늦은 샤드</b>가 정한다. 샤드 하나의 처리 시간이 평균 μ인 지수 분포라고 가정하면, N개 중 가장 늦은 것의 평균은 μ에 조화수 H_N을 곱한 값이다.</p>
+    <div class="formula">\[ E[\text{흩어 모으기 지연}] = \text{RTT} + \mu H_N, \qquad H_N = 1 + \tfrac{1}{2} + \cdots + \tfrac{1}{N} \]<div class="where">RTT는 데이터센터 안 왕복 0.5 ms, μ는 샤드 하나의 평균 처리 시간(여기서는 2 ms로 가정). 샤드 하나에만 보내면 0.5 + 2 = 2.5 ms다.</div></div>
+    <p>샤드 16개에 흩어 모으면 0.5 + 2 × H₁₆(≈ 3.38) ≈ 7.26 ms가 된다. 샤드 하나에 묻는 질의의 약 2.9배다. 평균만 그렇고, 샤드 하나가 가끔 아주 느리면(가비지 컬렉션, 디스크 문제) 샤드가 많을수록 그 “가끔”을 만날 확률이 커진다.</p>
+    <div class="sim" id="sim-scatter">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>책다락 미니를 샤드로 나눠 질의하기</h3></div>
+      <div class="sim-view"><canvas id="cv-scatter"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>시뮬레이션: 가장 늦은 샤드까지의 평균 지연</span><span><i style="background:var(--c2)"></i>이론 0.5 + 2 × H_N ms</span><span><i style="background:var(--c3)"></i>샤드 하나에만 묻기 2.5 ms</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>샤드 수(member_id mod N) <output id="sc-n-out"></output></span><input type="range" id="sc-n" min="2" max="8" step="1" value="6"></label>
+        <div class="ctrl"><span>질의</span><div class="seg" id="sc-q"><button data-value="member" class="on">회원 3의 주문</button><button data-value="book">도서 8을 산 주문</button></div></div>
+        <div class="ctrl"><span>도서 ID 보조 인덱스</span><div class="seg" id="sc-ix"><button data-value="local" class="on">로컬</button><button data-value="global">글로벌</button></div></div>
+      </div>
+      <div class="sim-panel"><p class="sh-sql" id="sc-sql"></p><div id="sc-res"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">질의를 보낸 샤드</span><span class="v" id="sc-o1">—</span></div>
+        <div class="stat"><span class="k">샤드에서 읽은 행(합)</span><span class="v" id="sc-o2">—</span></div>
+        <div class="stat"><span class="k">결과 행 · 한 대에서 돌린 결과와</span><span class="v" id="sc-o3">—</span></div>
+        <div class="stat"><span class="k">예상 지연(위 모형)</span><span class="v" id="sc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘회원 3의 주문’은 샤드 3 mod N 하나에만 간다. ② ‘도서 8을 산 주문’을 로컬 인덱스로 하면 모든 샤드에 간다. 글로벌로 바꾸면 인덱스 파티션 하나에 묻고, 도서 8을 산 회원(5, 5, 3)이 있는 샤드에만 간다. 샤드가 적으면 인덱스에 한 번 더 묻는 비용 때문에 오히려 손해다. ③ 샤드 수를 바꿔도 모은 결과는 한 대에서 돌린 결과와 같다. <b>모형:</b> 샤드마다 DB.sample()의 책다락 미니를 만들고 member_id mod N이 다른 주문과 그 주문 상품을 지운 뒤, 실제로 SQL을 실행한다. 글로벌 인덱스는 (book_id, order_id, member_id) 항목을 book_id mod N으로 나눠 둔다. 지연 그래프는 샤드 1~32개에서 시도 2,000번의 평균이며 처리 시간은 평균 2 ms의 지수 분포로 가정했다.</div>
+    </div>
+  </section>
+
+  <section id="twopc">
+    <h2>분산 트랜잭션과 2단계 커밋</h2>
+    <p>주문 하나가 두 샤드를 건드린다고 하자. 주문 행은 회원의 샤드에, 재고 행은 도서의 샤드에 있다. “주문을 넣고 재고를 하나 줄인다”는 둘 다 되거나 둘 다 안 되어야 한다. 샤드마다 따로 커밋하면 한쪽만 커밋된 채 다른 쪽이 실패할 수 있다. 여러 노드에 걸친 트랜잭션을 원자적으로 끝내는 고전적인 방법이 <span class="term">2단계 커밋</span><span class="en">(two-phase commit, 2PC)</span>이다. <a href="locking.html">16장</a>의 2단계 잠금(2PL)과 이름이 비슷하지만 전혀 다른 것이다.</p>
+    <ol>
+      <li><b>준비 단계</b>: <span class="term">조정자</span><span class="en">(coordinator)</span>가 모든 <span class="term">참여자</span><span class="en">(participant)</span>에게 PREPARE를 보낸다. 참여자는 커밋할 수 있으면 변경과 “준비됨” 기록을 디스크에 쓴 뒤 YES로, 아니면 NO로 답한다. YES라고 답한 참여자는 이제 <b>혼자서 커밋도 취소도 할 수 없다</b>. 잠금도 계속 쥐고 있어야 한다.</li>
+      <li><b>커밋 단계</b>: 모두 YES면 조정자는 COMMIT 결정을, 하나라도 NO면 ABORT 결정을 자기 로그에 쓴다. 이 기록이 디스크에 닿는 순간이 트랜잭션의 운명이 정해지는 순간이다. 그다음 결정을 참여자에게 보내고, 참여자는 그대로 따른 뒤 잠금을 푼다.</li>
+    </ol>
+    <p>데이터센터 안(왕복 0.5 ms, 디스크 쓰기 0.1 ms 가정)에서 시간을 재 보자. PREPARE가 가는 데 0.25 ms, 참여자의 준비 기록 0.1 ms, YES가 오는 데 0.25 ms, 조정자의 결정 기록 0.1 ms로 결정까지 0.7 ms다. 결정이 참여자에게 가서 기록되고 잠금이 풀리는 것은 1.05 ms다. 한 샤드 안의 커밋(로그 쓰기 0.1 ms)보다 몇 배 길고, 그동안 잠금이 잡혀 있어 같은 행을 원하는 다른 트랜잭션이 기다린다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="조정자가 PREPARE를 보내고 두 참여자가 YES로 답한 뒤 조정자가 결정을 기록하고 죽으면, 참여자들은 불확실 상태로 결정을 기다리며 막힌다">
+        <text x="20" y="44" class="t" style="font-weight:700">조정자</text>
+        <text x="20" y="134" class="t" style="font-weight:700">참여자 1</text>
+        <text x="20" y="214" class="t" style="font-weight:700">참여자 2</text>
+        <line x1="110" y1="40" x2="780" y2="40" class="s-axis"/><line x1="110" y1="130" x2="780" y2="130" class="s-axis"/><line x1="110" y1="210" x2="780" y2="210" class="s-axis"/>
+        <line x1="130" y1="44" x2="196" y2="124" class="s-line" stroke-width="1.6"/><polygon points="200,129 191,124 198,118" style="fill:var(--text-dim)"/>
+        <line x1="130" y1="44" x2="196" y2="204" class="s-line" stroke-width="1.6"/><polygon points="199,209 191,201 199,198" style="fill:var(--text-dim)"/>
+        <text x="138" y="70" class="t-mono" style="font-size:11.5px">PREPARE</text>
+        <rect x="200" y="120" width="40" height="20" rx="3" class="f-warn-soft s-line"/><text x="220" y="134" text-anchor="middle" class="t-mono" style="font-size:10.5px">준비</text>
+        <rect x="200" y="200" width="40" height="20" rx="3" class="f-warn-soft s-line"/><text x="220" y="214" text-anchor="middle" class="t-mono" style="font-size:10.5px">준비</text>
+        <line x1="240" y1="126" x2="306" y2="46" class="s-line" stroke-width="1.6"/><polygon points="310,41 309,51 301,46" style="fill:var(--text-dim)"/>
+        <line x1="240" y1="206" x2="306" y2="48" class="s-line" stroke-width="1.6"/><polygon points="310,42 310,53 302,49" style="fill:var(--text-dim)"/>
+        <text x="268" y="100" class="t-mono" style="font-size:11.5px">YES</text>
+        <rect x="312" y="30" width="96" height="20" rx="3" class="f-ok-soft s-line"/><text x="360" y="44" text-anchor="middle" class="t-mono" style="font-size:10.5px">COMMIT 기록</text>
+        <text x="430" y="45" class="t" style="font-size:18px;font-weight:700;fill:var(--bad)">✕</text>
+        <text x="452" y="45" class="t-dim" style="font-size:12px">조정자 장애</text>
+        <rect x="240" y="122" width="520" height="16" rx="3" class="f-bad-soft"/>
+        <rect x="240" y="202" width="520" height="16" rx="3" class="f-bad-soft"/>
+        <text x="500" y="160" text-anchor="middle" class="t" style="font-size:12.5px;font-weight:700">불확실: 결정을 모른 채 잠금을 쥐고 기다린다</text>
+        <text x="500" y="180" text-anchor="middle" class="t-dim" style="font-size:12px">다른 참여자에게 물어도 모두 YES였다면 아무도 결정을 모른다</text>
+      </svg></div>
+      <figcaption><b>그림 20-4.</b> 2단계 커밋의 블로킹. YES로 답한 참여자는 결정을 들을 때까지 커밋도 취소도 할 수 없다. 조정자가 결정을 기록한 직후 죽으면 결정은 조정자의 디스크에만 있고, 참여자들은 조정자가 돌아올 때까지 잠금을 쥔 채 막힌다.</figcaption>
+    </figure>
+    <p>2PC의 약점은 바로 이것이다. 참여자가 YES라고 답한 뒤 조정자가 죽으면, 참여자는 다른 참여자에게 물어볼 수는 있다. 누군가 NO였거나 아직 투표하지 않았다면 취소해도 안전하다. 하지만 모두 YES였다면 조정자가 COMMIT을 기록했는지 아무도 모르므로 기다리는 수밖에 없다. 이 성질을 <span class="term">블로킹</span><span class="en">(blocking)</span>이라고 한다. 조정자가 돌아오는 데 30초가 걸리면 그 트랜잭션이 잠근 행들(인기 도서의 재고 행일 수도 있다)이 30초 동안 막힌다. 그래서 실제 시스템은 조정자의 결정 자체를 복제된 로그(뒤의 합의)에 기록해 조정자 한 대의 장애가 전체를 막지 않게 한다.</p>
+<pre class="codebox"><span class="c">-- PostgreSQL의 2단계 커밋 명령(참여자 한 곳에서). max_prepared_transactions가 0보다 커야 한다</span>
+<span class="k">BEGIN</span>;
+<span class="k">UPDATE</span> stock <span class="k">SET</span> qty = qty - <span class="n">1</span> <span class="k">WHERE</span> book_id = <span class="n">7</span> <span class="k">AND</span> warehouse_id = <span class="n">1</span>;
+<span class="k">PREPARE TRANSACTION</span> <span class="s">'order-9001'</span>;      <span class="c">-- 준비 단계: 디스크에 기록하고 세션과 분리된다</span>
+<span class="c">-- … 조정자가 모든 참여자의 준비를 확인한 뒤 …</span>
+<span class="k">COMMIT PREPARED</span> <span class="s">'order-9001'</span>;          <span class="c">-- 또는 ROLLBACK PREPARED 'order-9001'</span></pre>
+    <p>준비된 트랜잭션은 세션이 끊겨도, 서버가 재시작해도 남아 잠금을 계속 쥔다. 조정자가 사라진 준비된 트랜잭션은 운영자가 <code>pg_prepared_xacts</code> 뷰에서 찾아 직접 정리해야 한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">참여자 셋이 모두 YES를 보냈고, 조정자가 COMMIT 결정을 디스크에 기록한 직후 죽었다. 조정자는 30초 뒤에 돌아온다. 참여자들은?</p><p class="wi-hint">아래 시뮬레이터에서 장애를 ‘결정 기록 직후 조정자 장애’로 두자.</p><div class="opts">
+      <button class="opt">타임아웃이 지나면 스스로 취소한다</button><button class="opt">서로 물어 과반수로 커밋한다</button><button class="opt">곧바로 커밋한다. 모두 YES였으니까</button><button class="opt" data-correct>약 30초 동안 잠금을 쥔 채 결정을 기다린다</button>
+    </div><div class="quiz-exp">모두 YES였으므로 조정자가 COMMIT을 기록했는지 ABORT를 기록했는지(예를 들어 시간 초과로) 참여자 누구도 모른다. 스스로 취소하면 조정자가 COMMIT을 기록했을 때 원자성이 깨지고, 스스로 커밋하면 그 반대가 깨진다. 그래서 조정자가 돌아와 결정을 다시 보낼 때까지 막힌다.</div></div>
+
+    <div class="sim" id="sim-2pc">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>2단계 커밋을 한 단계씩: 장애와 블로킹</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-2pc"></canvas></div>
+        <pre class="codebox trace" id="tp-code"><span class="ln">조정자: 모두에게 PREPARE</span><span class="ln">참여자: 준비 기록 후 YES (또는 NO, 취소)</span><span class="ln">조정자: 표를 모은다</span><span class="ln">조정자: 결정을 디스크에 기록</span><span class="ln">조정자: 결정을 보낸다</span><span class="ln">참여자: 결정을 기록, 잠금 해제</span><span class="ln">(장애) 기다린다 / 되살아난다</span></pre>
+      </div>
+      <div class="vars" id="tp-vars"></div>
+      <div class="legend"><span><i style="background:var(--warn)"></i>준비됨(불확실, 잠금 쥠)</span><span><i style="background:var(--ok)"></i>커밋</span><span><i style="background:var(--bad)"></i>취소 · 장애</span><span><i style="background:var(--accent)"></i>지금 단계</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>장애</span><div class="seg" id="tp-crash"><button data-value="none" class="on">없음</button><button data-value="coord-before">결정 기록 전 조정자 장애</button><button data-value="coord-after">결정 기록 직후 조정자 장애</button><button data-value="part">YES 뒤 참여자 1 장애</button></div></div>
+        <div class="ctrl"><span>참여자 3의 표</span><div class="seg" id="tp-vote"><button data-value="yes" class="on">YES</button><button data-value="no">NO</button></div></div>
+        <label class="ctrl"><span>죽은 노드가 돌아오는 시간 <output id="tp-rec-out"></output></span><input type="range" id="tp-rec" min="1" max="60" step="1" value="30"></label>
+        <div class="stepper" id="tp-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결정</span><span class="v" id="tp-o1">—</span></div>
+        <div class="stat"><span class="k">결정을 기록한 시각</span><span class="v" id="tp-o2">—</span></div>
+        <div class="stat"><span class="k">마지막 참여자가 잠금을 푼 시각</span><span class="v" id="tp-o3">—</span></div>
+        <div class="stat"><span class="k">가장 오래 불확실했던 참여자</span><span class="v" id="tp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 장애 없음: 결정 0.7 ms, 잠금 해제 1.05 ms를 확인하자. ② 참여자 3을 NO로 바꾸면 조정자는 NO를 받자마자 ABORT를 정한다. NO를 보낸 참여자는 기다리지 않고 혼자 취소한다. ③ ‘결정 기록 직후 조정자 장애’에서 불확실 시간이 조정자가 돌아오는 시간만큼 늘어난다. ④ ‘결정 기록 전’이면 돌아온 조정자는 기록이 없으므로 ABORT를 정한다(추정 취소). ⑤ 참여자 장애는 그 참여자만 늦게 끝난다. 돌아와서 준비 기록을 보고 조정자에게 결정을 묻는다. <b>모형:</b> 참여자 3개, 편도 0.25 ms, 디스크 쓰기 0.1 ms. 그림의 가로축은 사건의 순서이며 아래 숫자가 실제 시각이다.</div>
+    </div>
+  </section>
+
+  <section id="raft">
+    <h2>합의와 Raft</h2>
+    <p>지금까지 “리더를 승격한다”, “조정자의 결정을 복제된 로그에 기록한다”는 말을 쉽게 했다. 그런데 서버 여럿이 누가 리더인지, 로그의 다음 항목이 무엇인지에 <b>같은 답</b>을 내는 것은 그 자체로 어려운 문제다. 메시지는 늦거나 사라지고, 서버는 멈췄다 돌아오고, 죽음과 느림을 구별할 수 없다(<a href="replication.html">19장</a>의 스플릿 브레인). 이 조건에서 여러 노드가 하나의 값에 동의하는 문제를 <span class="term">합의</span><span class="en">(consensus)</span>라고 한다. 램포트의 Paxos(논문 출판 1998)가 고전이고, 이해하기 쉽게 설계한 <span class="term">Raft</span>(온가로·아우스터하우트, 2014)가 널리 쓰인다.</p>
+    <p>Raft의 핵심 재료는 <b>과반수</b>와 <b>임기</b>다.</p>
+    <ul>
+      <li><b>임기</b>(term): 1, 2, 3…으로 커지는 번호다. 임기마다 리더는 많아야 하나다. 19장의 펜싱 토큰처럼, 낡은 임기의 메시지를 받은 노드는 그것을 거부하고, 더 큰 임기를 본 리더는 곧바로 팔로워로 내려간다.</li>
+      <li><b>리더 선출</b>: 팔로워는 선출 타임아웃(Raft 논문의 예는 150~300 ms에서 무작위) 동안 리더의 하트비트를 받지 못하면 임기를 1 올리고 후보가 되어 표를 청한다. 노드는 임기마다 한 표만 주고, <b>자기보다 로그가 뒤처진 후보에게는 표를 주지 않는다</b>. 과반수의 표를 얻은 후보가 리더다. 타임아웃을 무작위로 하는 이유는 여러 노드가 동시에 후보가 되어 표가 갈리는 것을 피하기 위해서다.</li>
+      <li><b>로그 복제와 커밋</b>: 리더는 받은 쓰기를 자기 로그에 붙이고 팔로워에게 보낸다. 자기 임기의 항목이 <b>과반수</b>의 로그에 들어가면 커밋된 것으로 본다. 과반수 둘은 반드시 한 노드 이상 겹치므로, 커밋된 항목은 이후 어느 리더의 로그에도 들어 있다(표를 주는 규칙 덕분이다).</li>
+    </ul>
+    <p>노드 5개면 과반수는 3이고 2개가 죽어도 진행한다. 노드 3개면 1개, 4개여도 1개까지만 견딘다(4개의 과반수는 3). 그래서 합의 그룹은 보통 홀수로 둔다. 커밋에 필요한 시간은 리더의 로그 쓰기, 가장 빠른 과반수까지의 왕복, 팔로워의 로그 쓰기로, 19장의 반동기 복제와 같은 꼴이다. 같은 데이터센터라면 0.1 + 0.5 + 0.1 = 0.7 ms다.</p>
+    <div class="sim" id="sim-raft">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>Raft: 리더 선출과 과반수 커밋</h3></div>
+      <div class="sim-view"><canvas id="cv-raft"></canvas></div>
+      <div class="vars" id="rf-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>리더</span><span><i style="background:var(--c2)"></i>후보</span><span><i style="background:var(--surface);border:1px solid var(--border)"></i>팔로워</span><span><i style="background:var(--bad)"></i>죽음</span><span><i style="background:var(--ok)"></i>커밋된 항목(굵은 테두리)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>사건</span><div class="seg" id="rf-scn"><button data-value="crash" class="on">1초에 리더 장애</button><button data-value="part">1초에 네트워크 분할(리더 + 1 | 3)</button></div></div>
+        <div class="ctrl"><span>선출 타임아웃</span><div class="seg" id="rf-to"><button data-value="rand" class="on">무작위 150~300 ms</button><button data-value="same">모두 150 ms</button></div></div>
+        <div class="btn-row"><button class="btn" id="rf-new">다시 뽑기</button></div>
+        <div class="stepper" id="rf-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 리더(임기)</span><span class="v" id="rf-o1">—</span></div>
+        <div class="stat"><span class="k">커밋된 항목</span><span class="v" id="rf-o2">—</span></div>
+        <div class="stat"><span class="k">사건 뒤 새 리더까지</span><span class="v" id="rf-o3">—</span></div>
+        <div class="stat"><span class="k">버려진(덮어쓴) 항목</span><span class="v" id="rf-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘리더 장애’: 하트비트가 끊긴 뒤 타임아웃이 가장 먼저 끝난 팔로워가 임기를 올려 리더가 된다. 죽었던 옛 리더는 돌아와서 더 큰 임기를 보고 팔로워가 된다. ② ‘네트워크 분할’: 소수 쪽(2개)의 옛 리더는 쓰기를 받아 로그에 붙이지만 과반수를 못 모아 커밋하지 못한다. 다수 쪽(3개)은 새 리더를 뽑아 계속 커밋한다. 분할이 풀리면 옛 리더 쪽의 커밋되지 않은 항목이 덮어써진다. ③ 타임아웃을 ‘모두 150 ms’로 하면 모두가 동시에 후보가 되어 자기에게 투표하고, 표가 갈려 리더가 뽑히지 않는다. <b>모형:</b> 서버 5개, 편도 0.25 ms ±10%, 하트비트 50 ms, 클라이언트 쓰기 200 ms마다(자기가 리더라고 믿는 모든 노드에). 장애·분할은 1초에 일어나 2.2초에 풀린다. 새 리더는 임기 시작 때 빈 항목(·)을 하나 붙인다. 로그 칸의 숫자는 그 항목의 임기다.</div>
+    </div>
+    <p>시뮬레이터의 분할 장면은 19장의 스플릿 브레인과 닮았지만 결과가 다르다. 옛 리더도 쓰기를 받기는 하지만 <b>커밋을 알리지 못한다</b>. 과반수를 모을 수 없기 때문이다. 그래서 클라이언트에게 성공을 알린 쓰기가 사라지는 일이 없다. 대가는 가용성이다. 소수 쪽의 클라이언트는 분할이 풀릴 때까지 쓰지 못한다. 이것이 다음 절의 CAP가 말하는 선택이다.</p>
+  </section>
+
+  <section id="cap">
+    <h2>CAP, PACELC, 분산 SQL</h2>
+    <p><span class="term">CAP 정리</span><span class="en">(CAP theorem)</span>는 브루어가 2000년 강연에서 추측으로 내놓고 길버트와 린치가 2002년에 증명했다. 정확히 말하면 이렇다. <b>네트워크 분할이 일어나면, 분할된 양쪽에서 요청을 받는 시스템은 선형화 가능성(C)과 가용성(A) 가운데 하나를 포기해야 한다.</b> 여기서 C는 모든 읽기가 가장 최근에 완료된 쓰기를 보는 <span class="term">선형화 가능성</span><span class="en">(linearizability)</span>이고, ACID의 C(제약을 지키는 것, <a href="txn.html">15장</a>)와는 다른 뜻이다. A는 고장 나지 않은 노드가 받은 모든 요청에 결국 응답한다는 아주 강한 뜻이다.</p>
+    <p>흔히 듣는 “C, A, P 중 둘을 고른다”는 오해를 부른다. 분할(P)은 고르는 것이 아니라 일어나는 일이다. 분할이 일어났을 때 Raft처럼 소수 쪽 쓰기를 멈추면 C를 지키고 A를 포기한 것이고, 19장의 리더 없는 복제에서 w = 1, r = 1로 양쪽이 다 받으면 A를 지키고 C를 포기한 것이다. 또 CAP는 분할이 <b>없을 때</b>에 대해서는 아무 말도 하지 않는다. 아바디(2012)의 <span class="term">PACELC</span>는 이 빈칸을 채운다. 분할(P)이면 가용성(A)과 일관성(C) 사이에서, 그렇지 않으면(E) 지연(L)과 일관성(C) 사이에서 고른다. 평소에도 과반수나 먼 복제본의 확인을 기다릴수록 일관성은 강해지고 지연은 커진다. 19장의 0.1 ms 대 150.2 ms가 바로 이 L과 C의 맞바꿈이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>설계</th><th>분할될 때(PA/PC)</th><th>평소(EL/EC)</th></tr></thead>
+      <tbody>
+        <tr><td>리더 없는 복제, w = r = 1</td><td>양쪽 모두 응답(PA), 오래된 값을 읽을 수 있다</td><td>가장 빠른 복제본 하나만 기다린다(EL)</td></tr>
+        <tr><td>리더 없는 복제, w + r &gt; n</td><td>정족수를 모으지 못한 쪽은 실패한다</td><td>정족수를 기다린다. 오래된 읽기가 줄지만 선형화 가능성까지 보장하지는 않는다(19장)</td></tr>
+        <tr><td>합의(Raft·Paxos) 기반</td><td>소수 쪽은 쓰지 못한다(PC)</td><td>과반수의 확인을 기다린다(EC)</td></tr>
+      </tbody>
+    </table></div>
+    <p>요즘은 파티셔닝, 복제, 합의를 한데 묶어 “SQL을 쓰는 분산 데이터베이스”를 만든다. 구글의 Spanner(2012년 논문)는 데이터를 범위로 나누고 범위마다 Paxos 그룹으로 복제하며, 여러 그룹에 걸친 트랜잭션은 2단계 커밋으로 끝낸다. 조정자와 참여자가 모두 복제된 그룹이므로 서버 한 대의 장애가 2PC를 막지 않는다. CockroachDB, TiDB, YugabyteDB도 범위마다 Raft 그룹을 두는 같은 구조를 따른다. 이런 시스템은 앞의 모든 비용을 그대로 진다. 여러 범위에 걸친 트랜잭션은 2PC의 왕복을, 쓰기는 과반수의 왕복을 기다린다. 그래서 분산 SQL에서도 파티션 키를 잘 골라 트랜잭션 대부분이 한 범위 안에서 끝나게 하는 것이 성능의 핵심이다.</p>
+    <div class="callout warn"><strong>분산은 마지막 수단이다</strong><p>이 장의 모든 기법은 비용이 크다. 한 대의 큰 서버와 읽기 복제본, 캐시로 버틸 수 있는 동안은 그쪽이 거의 언제나 단순하고 빠르다. 샤딩을 시작하기 전에, 가장 큰 테이블의 크기와 초당 쓰기 수를 이 장처럼 어림해 보자.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>복제는 읽기를 나누지만 쓰기는 나누지 못한다. 쓰기와 저장을 나누려면 행을 파티션 키로 나눠(수평 분할) 여러 샤드에 둔다. 지금의 책다락(주문 상품 9.6 GB)처럼 한 대로 버틸 수 있으면 나누지 않는 것이 낫다.</li>
+    <li>범위 파티셔닝은 범위 질의를 한두 샤드로 끝내지만 단조 증가하는 키에서 마지막 파티션에 쓰기가 몰린다. 해시 파티셔닝은 부하를 흩지만 범위 질의를 모든 샤드에 보내야 한다.</li>
+    <li>키 하나가 뜨거우면(신간 30%) 어떤 분할도 그 키를 쪼개지 못한다. 접미사로 쪼개면 쓰기는 흩어지지만 읽기가 여러 샤드에 걸친다.</li>
+    <li>샤드를 N개에서 N + 1개로 늘리면 mod-N은 키의 N/(N + 1)을, 일관 해싱은 약 1/(N + 1)만 옮긴다. 가상 노드는 서버 몫의 변동 계수를 약 1/√v로 줄이고, 새 서버가 여러 서버에서 조금씩 가져오게 한다.</li>
+    <li>로컬 보조 인덱스는 쓰기가 한 샤드에서 끝나지만 인덱스 질의가 흩어 모으기가 되고, 글로벌 보조 인덱스는 그 반대다. 흩어 모으기의 지연은 가장 늦은 샤드가 정하며 평균이 RTT + μH_N로 자란다.</li>
+    <li>2단계 커밋은 준비와 커밋 두 단계로 원자성을 지키지만, YES를 보낸 참여자는 조정자가 결정을 알려 줄 때까지 잠금을 쥔 채 막힌다(블로킹). 결정 0.7 ms, 잠금 해제 1.05 ms(데이터센터 안 가정)가 한 샤드 커밋 0.1 ms에 비해 크다.</li>
+    <li>Raft는 임기와 과반수로 리더를 뽑고 로그를 복제한다. 자기 임기의 항목이 과반수에 들어가면 커밋이며, 분할된 소수 쪽은 커밋하지 못한다. CAP는 분할 때 선형화 가능성과 가용성 중 하나를 포기해야 한다는 정리이고, PACELC는 평소의 지연과 일관성의 맞바꿈을 더한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>주문 테이블을 <code>ordered_at</code>(주문 시각)의 범위로 샤드 4개에 나눴다. 가장 먼저 생길 문제는?</p><div class="opts">
+      <button class="opt">한 달 치 주문을 읽는 질의가 모든 샤드에 간다</button><button class="opt" data-correct>새 주문 쓰기가 모두 최근 구간의 샤드 하나에 몰린다</button><button class="opt">샤드끼리 스키마가 달라진다</button><button class="opt">회원 한 명의 주문이 언제나 샤드 하나에 모인다</button>
+    </div><div class="quiz-exp">시각은 단조 증가하므로 지금 들어오는 주문은 모두 최근 구간에 속한다. 나머지 세 샤드는 쓰기를 거의 받지 않는다. 범위 파티셔닝이므로 한 달 치 질의는 오히려 샤드 한두 개에서 끝나고, 회원 한 명의 주문은 여러 시기에 걸쳐 여러 샤드에 흩어진다.</div></div>
+    <div class="quiz-q"><p>일관 해싱(가상 노드 충분)으로 서버 4대를 쓰다가 1대를 더했다. 옮겨지는 키의 비율과 방향은?</p><div class="opts">
+      <button class="opt">약 80%, 모든 서버끼리 서로 주고받는다</button><button class="opt">약 25%, 새 서버에서 기존 서버로</button><button class="opt">0%, 새 서버는 새 키만 받는다</button><button class="opt" data-correct>약 20%, 기존 서버들에서 새 서버로만</button>
+    </div><div class="quiz-exp">새 서버가 맡게 될 몫은 1/(N + 1) = 1/5이고, 그 호에 있던 키만 새 서버로 옮긴다. 기존 서버끼리는 키를 주고받지 않는다. 80%는 mod-N의 N/(N + 1)이고, 25%는 서버 4대일 때의 몫이다.</div></div>
+    <div class="quiz-q"><p>주문을 member_id 해시로 샤드 16개에 나누고, 도서 ID 인덱스는 샤드마다 로컬로 두었다. “도서 7을 산 주문” 질의는 몇 개의 샤드에 가는가?</p><div class="opts">
+      <button class="opt" data-correct>16개 모두. 도서 7의 주문이 어느 샤드에 있는지 모르기 때문이다</button><button class="opt">1개. 도서 7의 인덱스가 있는 샤드다</button><button class="opt">7 mod 16 = 7번 샤드 하나</button><button class="opt">도서 7을 산 회원 수만큼</button>
+    </div><div class="quiz-exp">로컬 인덱스는 샤드마다 자기 행만 색인하므로 도서 7의 주문이 있을 수 있는 모든 샤드, 곧 16개에 물어야 한다(흩어 모으기). 인덱스 파티션 하나에 묻고 해당 샤드에만 가는 것은 글로벌 인덱스일 때다. 7 mod 16은 도서 ID로 나눴을 때의 계산이다.</div></div>
+    <div class="quiz-q"><p>흩어 모으기에서 샤드 하나의 처리 시간이 평균 2 ms의 지수 분포이고 RTT가 0.5 ms다. 샤드 4개에 동시에 보내면 평균 응답 시간은? (H₄ = 1 + 1/2 + 1/3 + 1/4 ≈ 2.08)</p><div class="opts">
+      <button class="opt">2.5 ms. 동시에 보내므로 하나와 같다</button><button class="opt">8.5 ms. 네 샤드의 시간을 더한다</button><button class="opt" data-correct>약 4.67 ms. 가장 늦은 샤드를 기다린다</button><button class="opt">약 1.0 ms. 일이 넷으로 나뉜다</button>
+    </div><div class="quiz-exp">동시에 보내도 응답은 가장 늦은 샤드가 와야 끝난다. 지수 분포 넷 중 최댓값의 평균은 μH₄ = 2 × 2.083 ≈ 4.17 ms이고, RTT 0.5 ms를 더해 약 4.67 ms다. 시간을 더하는 것은 차례로 보낼 때이고, 여기서는 각 샤드가 질의 전체를 자기 데이터에 대해 처리하므로 일이 줄지 않는다.</div></div>
+    <div class="quiz-q"><p>2단계 커밋에서 참여자 P1이 YES를 보낸 직후 조정자의 연락이 끊겼다. P1이 다른 참여자 P2에게 물었더니 P2는 “나는 NO를 보냈다”고 한다. P1은?</p><div class="opts">
+      <button class="opt">조정자가 돌아올 때까지 기다려야 한다</button><button class="opt" data-correct>취소해도 안전하다. NO가 하나라도 있으면 결정은 ABORT일 수밖에 없다</button><button class="opt">커밋해야 한다. 자기는 YES였다</button><button class="opt">P2에게 커밋을 강요한다</button>
+    </div><div class="quiz-exp">조정자는 모든 참여자가 YES일 때만 COMMIT을 정할 수 있다. P2가 NO였다면 결정은 ABORT뿐이므로 P1은 안전하게 취소하고 잠금을 푼다. 블로킹은 다른 참여자도 모두 YES여서 아무도 결정을 모를 때 생긴다.</div></div>
+    <div class="quiz-q"><p>Raft 클러스터가 노드 5개다. 네트워크가 2개 | 3개로 나뉘었고 옛 리더는 2개 쪽에 있다. 분할 중 일어나는 일로 옳은 것은?</p><div class="opts">
+      <button class="opt">양쪽 리더가 모두 쓰기를 커밋해 나중에 병합한다</button><button class="opt">아무 쪽도 쓰지 못한다</button><button class="opt">옛 리더 쪽만 커밋한다. 임기가 먼저 시작됐다</button><button class="opt" data-correct>3개 쪽에서 새 리더가 뽑혀 커밋하고, 옛 리더는 받은 쓰기를 커밋하지 못한다</button>
+    </div><div class="quiz-exp">커밋에는 과반수 3개가 필요하다. 2개 쪽의 옛 리더는 쓰기를 로그에 붙여도 과반수를 못 모아 커밋하지 못하고, 3개 쪽은 임기를 올려 새 리더를 뽑아 커밋한다. 분할이 풀리면 옛 리더는 더 큰 임기를 보고 물러나고, 커밋되지 않은 항목은 덮어써진다. 병합은 Raft가 하지 않는 일이다.</div></div>
+    <div class="quiz-q"><p>CAP 정리에 대한 설명으로 옳은 것은?</p><div class="opts">
+      <button class="opt">모든 분산 시스템은 C, A, P 중 아무거나 둘을 골라 설계한다</button><button class="opt">CAP의 C는 ACID의 C와 같은 뜻이다</button><button class="opt" data-correct>분할이 일어나면 선형화 가능성과 가용성 중 하나를 포기해야 하고, 분할이 없을 때의 맞바꿈은 말하지 않는다</button><button class="opt">CAP는 2012년 아바디가 증명했다</button>
+    </div><div class="quiz-exp">분할은 고르는 것이 아니라 일어나는 것이므로 “아무거나 둘”은 틀린 말이다. CAP의 C는 선형화 가능성이고 ACID의 C는 제약을 지키는 것이다. CAP는 브루어(2000)가 제시하고 길버트·린치(2002)가 증명했으며, 아바디(2012)는 평소의 지연과 일관성을 더한 PACELC를 제안했다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const ms = (x) => (x >= 1000 ? ST.num(x / 1000, 2) + " s" : x >= 10 ? ST.num(x, 1) + " ms" : ST.num(x, 2) + " ms");
+  const NODE_COL = (P, i) => [P.c1, P.c2, P.c3, P.c4, P.c5, P.accent2, P.warn, P.dim][i % 8];
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 32비트 해시: FNV-1a 뒤에 비트를 섞는다(murmur3의 마지막 단계)
+  function hash32(s) {
+    let h = 2166136261;
+    s = String(s);
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) >>> 0; h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) >>> 0; h ^= h >>> 16;
+    return h >>> 0;
+  }
+  // 파티션 키별로 오늘의 주문 상품 쓰기가 샤드에 어떻게 나뉘는지 센다
+  function partLoad(o) {
+    const r = DB.rng(o.seed), N = o.N, load = new Array(N).fill(0), BOOKS = 300000, HOT = 123457;
+    for (let i = 0; i < o.reqs; i++) {
+      const member = 1 + r.int(1200000), hot = r() < o.hot;
+      const book = hot ? HOT : 1 + ((Math.floor(Math.pow(BOOKS, r())) - 1) * 7919 + 12345) % BOOKS;
+      let s;
+      if (o.key === "date") s = N - 1;
+      else if (o.key === "member") s = hash32("m" + member) % N;
+      else if (o.key === "bookRange") s = Math.min(N - 1, Math.floor(((book - 1) * N) / BOOKS));
+      else s = hash32("b" + book + (o.key === "bookSalt" && book === HOT ? "/" + (i % o.salt) : "")) % N;
+      load[s]++;
+    }
+    const max = o.reqs ? DB.max(load) : 0;
+    return { load, ratio: o.reqs ? max / (o.reqs / N) : 0, top: o.reqs ? max / o.reqs : 0, hot: HOT };
+  }
+  // 세 질의가 닿는 샤드 수
+  function shardsTouched(key, query, N, salt) {
+    if (query === "member") return key === "member" ? 1 : N;
+    if (query === "today") return key === "date" ? 1 : N;
+    if (key === "bookRange" || key === "bookHash") return 1;
+    if (key === "bookSalt") return new Set(DB.range(salt, (j) => hash32("b123457/" + j) % N)).size;
+    return N;
+  }
+  // 해시 링: 서버마다 점 v개. 점 = {pos ∈ [0,1), node}
+  function ringBuild(names, v, seedSalt) {
+    const pts = [];
+    names.forEach((nm) => { for (let i = 0; i < v; i++) pts.push({ pos: hash32(nm + "/" + i + (seedSalt ? "/" + seedSalt : "")) / 4294967296, node: nm }); });
+    return pts.sort((a, b) => a.pos - b.pos || (a.node < b.node ? -1 : 1));
+  }
+  // 키 위치 x에서 시계 방향으로 처음 만나는 점의 서버(이분 탐색, 끝을 넘으면 맨 앞)
+  function ringOwner(ring, x) {
+    let lo = 0, hi = ring.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (ring[m].pos < x) lo = m + 1; else hi = m; }
+    return ring[lo === ring.length ? 0 : lo].node;
+  }
+  // 서버마다 맡은 원의 몫(호 길이의 합)
+  function ringShares(ring) {
+    const sh = {};
+    ring.forEach((p, i) => { const prev = i ? ring[i - 1].pos : ring[ring.length - 1].pos - 1; sh[p.node] = (sh[p.node] || 0) + (p.pos - prev); });
+    return sh;
+  }
+  // N → N + 1에서 옮겨지는 키의 비율: 일관 해싱과 mod-N
+  function moveStats(N, v, nKeys, seedSalt) {
+    const names = DB.range(N, (i) => "S" + (i + 1)), before = ringBuild(names, v, seedSalt), after = ringBuild(names.concat("S" + (N + 1)), v, seedSalt);
+    let ring = 0, mod = 0, toNew = 0;
+    for (let j = 0; j < nKeys; j++) {
+      const h = hash32("key/" + seedSalt + "/" + j), x = h / 4294967296, a = ringOwner(before, x), b = ringOwner(after, x);
+      if (a !== b) { ring++; if (b === "S" + (N + 1)) toNew++; }
+      if (h % N !== h % (N + 1)) mod++;
+    }
+    return { ring: ring / nKeys, mod: mod / nKeys, onlyToNew: toNew === ring };
+  }
+  // 서버 몫의 변동 계수(표준편차 ÷ 평균)
+  function loadCV(N, v, seedSalt) {
+    const sh = ringShares(ringBuild(DB.range(N, (i) => "S" + (i + 1)), v, seedSalt)), xs = DB.range(N, (i) => sh["S" + (i + 1)] || 0), m = DB.mean(xs);
+    return Math.sqrt(DB.mean(xs.map((x) => (x - m) * (x - m)))) / m;
+  }
+  // 직접 해보기: 서버 A~D(점 v개)와 키 12개, 새 서버 E(점 v개)
+  function makeMoveProblem(seed, v) {
+    const r = DB.rng(seed), names = ["A", "B", "C", "D"], pts = [];
+    const far = (x) => pts.every((p) => Math.min(Math.abs(p.pos - x), 1 - Math.abs(p.pos - x)) > 0.035);
+    const place = (nm) => { for (let i = 0; i < v; i++) { let x = r(); for (let k = 0; k < 50 && !far(x); k++) x = r(); pts.push({ pos: x, node: nm }); } };
+    names.forEach(place);
+    const before = pts.slice().sort((a, b) => a.pos - b.pos);
+    place("E");
+    const after = pts.slice().sort((a, b) => a.pos - b.pos), keys = [];
+    while (keys.length < 12) { const x = r(); if (after.every((p) => Math.min(Math.abs(p.pos - x), 1 - Math.abs(p.pos - x)) > 0.012) && keys.every((k) => Math.abs(k - x) > 0.02)) keys.push(x); }
+    keys.sort((a, b) => a - b);
+    const answer = keys.map((x, i) => (ringOwner(before, x) !== ringOwner(after, x) ? i : -1)).filter((i) => i >= 0);
+    return { before, after, keys, answer, v };
+  }
+  function judgeMove(pr, picked) {
+    const want = new Set(pr.answer), got = new Set(picked);
+    const missing = pr.answer.filter((i) => !got.has(i)), extra = picked.filter((i) => !want.has(i)).sort((a, b) => a - b);
+    return { ok: !missing.length && !extra.length, missing, extra };
+  }
+  // 책다락 미니를 member_id mod N으로 나눈 샤드들
+  function shardDBs(N) {
+    return DB.range(N, (k) => { const db = DB.sample(); DB.sql(`DELETE FROM orders WHERE member_id % ${N} <> ${k}; DELETE FROM order_items WHERE order_id NOT IN (SELECT order_id FROM orders)`, db); return db; });
+  }
+  // 질의를 필요한 샤드에만 보내고 결과를 모은다
+  function scatterQuery(shards, q, v, idx) {
+    const N = shards.length, base = "SELECT o.order_id, o.member_id, oi.book_id, oi.qty FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE ";
+    let sql = base + (q === "member" ? `o.member_id = ${v}` : `oi.book_id = ${v}`), targets, index = null;
+    if (q === "member") targets = [v % N];
+    else if (idx === "local") targets = DB.range(N);
+    else {
+      // 글로벌 인덱스 파티션 v mod N에서 도서 v의 항목(주문, 회원)을 찾는다
+      const part = v % N, entries = [];
+      shards.forEach((db) => { const r = DB.sql(`SELECT oi.book_id, o.order_id, o.member_id FROM order_items oi JOIN orders o ON o.order_id = oi.order_id`, db); r.rows.forEach((row) => { if (row[0] % N === part && row[0] === v) entries.push(row); }); });
+      targets = [...new Set(entries.map((e) => e[2] % N))].sort((a, b) => a - b);
+      index = { part, entries: entries.length };
+      if (entries.length) sql += ` AND o.order_id IN (${[...new Set(entries.map((e) => e[1]))].sort((a, b) => a - b).join(", ")})`;
+    }
+    const per = [], rows = [];
+    let scanned = 0;
+    targets.forEach((k) => { const r = DB.sql(sql, shards[k]); per.push({ k, n: r.rowCount }); scanned += r.stats.rowsScanned; rows.push(...r.rows); });
+    rows.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
+    return { sql, targets, per, rows, scanned, index, contacted: targets.length + (index ? 1 : 0) };
+  }
+  // 흩어 모으기 지연: RTT + 샤드 N개 처리 시간의 최댓값(지수 분포, 평균 mu)
+  function scatterLatency(N, mu, rtt, trials, seed) {
+    const r = DB.rng(seed);
+    let s = 0;
+    for (let k = 0; k < trials; k++) { let m = 0; for (let i = 0; i < N; i++) m = Math.max(m, r.exp(mu)); s += rtt + m; }
+    return s / trials;
+  }
+  // 2단계 커밋의 사건 기록
+  function twoPC(o) {
+    const ow = o.rtt / 2, f = o.flush, n = o.n, ev = [], msgs = [];
+    const P = DB.range(n, () => ({ vote: null, prepAt: null, doneAt: null, crashAt: null, recAt: null }));
+    const add = (t, who, line, text) => ev.push({ t, who, line, text });
+    add(0, "C", 0, "조정자가 모든 참여자에게 PREPARE를 보낸다.");
+    let anyNo = false;
+    for (let i = 0; i < n; i++) {
+      msgs.push({ from: -1, to: i, kind: "PREPARE", t0: 0, t1: ow });
+      if (i === o.no) { anyNo = true; P[i].vote = "NO"; P[i].doneAt = ow; add(ow, i, 1, `P${i + 1}: 커밋할 수 없어 NO를 보내고 혼자 취소한다. 잠금도 푼다.`); msgs.push({ from: i, to: -1, kind: "NO", t0: ow, t1: 2 * ow }); }
+      else {
+        P[i].vote = "YES"; P[i].prepAt = ow + f;
+        add(ow + f, i, 1, `P${i + 1}: 준비 기록을 디스크에 쓰고 YES를 보낸다. 이제 혼자서는 커밋도 취소도 못 한다.`);
+        msgs.push({ from: i, to: -1, kind: "YES", t0: ow + f, t1: 2 * ow + f });
+        if (o.crash === "part" && i === 0) { P[0].crashAt = ow + f; P[0].recAt = ow + f + o.recover; add(ow + f, 0, 6, "P1이 YES를 보낸 직후 죽는다."); }
+      }
+    }
+    const tv = anyNo ? 2 * ow : 2 * ow + f;
+    let decision = anyNo ? "ABORT" : "COMMIT", tDec, sendAt;
+    add(tv, "C", 2, anyNo ? "조정자가 NO를 받았다. 더 기다릴 필요 없이 ABORT다." : "조정자가 모든 YES를 받았다.");
+    if (o.crash === "coord-before") {
+      add(tv, "C", 6, "조정자가 결정을 기록하기 전에 죽는다. YES를 보낸 참여자들은 결정을 모른 채 기다린다.");
+      decision = "ABORT"; tDec = tv + o.recover + f; sendAt = tDec;
+      add(tDec, "C", 3, "조정자가 돌아왔다. 로그에 결정이 없으므로 ABORT로 정해 기록한다(추정 취소).");
+    } else if (o.crash === "coord-after") {
+      tDec = tv + f; sendAt = tDec + o.recover;
+      add(tDec, "C", 3, `조정자가 ${decision} 결정을 디스크에 기록한다.`);
+      add(tDec, "C", 6, "조정자가 결정을 보내기 전에 죽는다. 결정은 조정자의 디스크에만 있다.");
+      add(sendAt, "C", 6, "조정자가 돌아와 로그에서 결정을 읽는다.");
+    } else { tDec = tv + f; sendAt = tDec; add(tDec, "C", 3, `조정자가 ${decision} 결정을 디스크에 기록한다. 이제 결과가 정해졌다.`); }
+    add(sendAt, "C", 4, `조정자가 ${decision}${decision === "COMMIT" ? "을" : "를"} 보낸다.`);
+    for (let i = 0; i < n; i++) {
+      if (P[i].vote === "NO") continue;
+      const arrive = sendAt + ow;
+      msgs.push({ from: -1, to: i, kind: decision, t0: sendAt, t1: arrive });
+      if (P[i].crashAt != null && arrive < P[i].recAt) {
+        add(P[i].recAt, i, 6, `P${i + 1}이 돌아와 로그에서 준비 기록을 찾는다. 결정을 모르므로 조정자에게 묻는다.`);
+        msgs.push({ from: i, to: -1, kind: "결정?", t0: P[i].recAt, t1: P[i].recAt + ow }, { from: -1, to: i, kind: decision, t0: P[i].recAt + ow, t1: P[i].recAt + 2 * ow });
+        P[i].doneAt = P[i].recAt + 2 * ow + f;
+      } else P[i].doneAt = arrive + f;
+      add(P[i].doneAt, i, 5, `P${i + 1}: ${decision}${decision === "COMMIT" ? "을" : "를"} 기록하고 잠금을 푼다.`);
+    }
+    ev.forEach((e, i) => { e.i = i; });
+    ev.sort((a, b) => a.t - b.t || a.i - b.i);
+    const unsure = P.map((p) => (p.vote === "YES" ? p.doneAt - p.prepAt : 0));
+    return { ev, msgs, decision, decideAt: tDec, lastDone: DB.max(P.map((p) => p.doneAt)), unsure, maxUnsure: DB.max(unsure), P };
+  }
+  // 단순화한 Raft: 리더 선출, 로그 복제, 과반수 커밋, 장애와 분할
+  function raftSim(o) {
+    const R = DB.rng(o.seed), n = o.n || 5, HB = o.hb || 50, END = o.end || 3200;
+    const nodes = DB.range(n, (i) => ({ id: i, role: "F", term: 0, voted: -1, log: [], commit: 0, alive: true, deadline: 0, votes: 0, next: [], match: [], nextHb: Infinity }));
+    const timer = (nd, t) => { nd.deadline = t + (o.same ? o.tmin : o.tmin + R() * (o.tmax - o.tmin)); };
+    nodes.forEach((nd) => timer(nd, 0));
+    const msgs = [], ev = [];
+    let cut = null, wid = 0;
+    const lost = new Set();
+    const link = (a, b) => nodes[a].alive && nodes[b].alive && (!cut || cut.has(a) === cut.has(b));
+    const send = (t, from, to, m) => { if (link(from, to)) msgs.push({ at: t + o.delay * (0.9 + 0.2 * R()), from, to, m }); };
+    const lastTerm = (nd) => (nd.log.length ? nd.log[nd.log.length - 1].term : 0);
+    const snap = (t, kind, text) => ev.push({ t, kind, text, nodes: nodes.map((nd) => ({ role: nd.alive ? nd.role : "X", term: nd.term, commit: nd.commit, log: nd.log.map((e) => ({ term: e.term, cmd: e.cmd })) })), cut: cut ? [...cut] : null, dropped: lost.size });
+    const toFollower = (nd, term, t) => {
+      if (term > nd.term) { nd.term = term; nd.voted = -1; }
+      if (nd.role !== "F") { const was = nd.role; nd.role = "F"; nd.nextHb = Infinity; if (was === "L") snap(t, "down", `S${nd.id + 1}이 더 큰 임기 ${term}을 보고 팔로워로 내려간다.`); }
+    };
+    const append = (t, ld, i) => { const prev = ld.next[i] - 1; send(t, ld.id, i, { type: "AE", term: ld.term, prev, prevTerm: prev > 0 ? ld.log[prev - 1].term : 0, entries: ld.log.slice(prev).map((e) => ({ term: e.term, cmd: e.cmd })), commit: ld.commit }); };
+    const broadcast = (t, ld) => { for (let i = 0; i < n; i++) if (i !== ld.id) append(t, ld, i); ld.nextHb = t + HB; };
+    const advance = (t, ld) => {
+      for (let N = ld.log.length; N > ld.commit; N--) {
+        if (ld.log[N - 1].term !== ld.term) break;
+        const cnt = 1 + ld.match.filter((m, i) => i !== ld.id && m >= N).length;
+        if (cnt * 2 > n) { ld.commit = N; snap(t, "commit", `S${ld.id + 1}(리더)이 항목 ${N}까지 커밋한다. ${n}개 중 ${cnt}개가 가졌다.`); break; }
+      }
+    };
+    const script = (o.script || []).slice().sort((a, b) => a.t - b.t);
+    let si = 0, tw = o.writeFrom == null ? 300 : o.writeFrom, victim = -1;
+    snap(0, "start", "서버 다섯 대가 모두 팔로워로 시작한다. 임기 0.");
+    for (let guard = 0; guard < 300000; guard++) {
+      let tM = Infinity, mi = -1;
+      msgs.forEach((m, i) => { if (m.at < tM) { tM = m.at; mi = i; } });
+      let tT = Infinity, ti = -1, tH = Infinity, hi = -1;
+      nodes.forEach((nd, i) => { if (!nd.alive) return; if (nd.role !== "L" && nd.deadline < tT) { tT = nd.deadline; ti = i; } if (nd.role === "L" && nd.nextHb < tH) { tH = nd.nextHb; hi = i; } });
+      const tS = si < script.length ? script[si].t : Infinity, t = Math.min(tM, tT, tH, tS, tw);
+      if (!(t <= END)) break;
+      if (t === tS) {
+        const s = script[si++], lead = nodes.filter((nd) => nd.alive && nd.role === "L").sort((a, b) => b.term - a.term)[0];
+        if (s.type === "crash" && lead) { victim = lead.id; lead.alive = false; lead.role = "F"; lead.nextHb = Infinity; snap(t, "crash", `리더 S${victim + 1}이 죽는다.`); }
+        else if (s.type === "recover" && victim >= 0) { const nd = nodes[victim]; nd.alive = true; timer(nd, t); snap(t, "recover", `S${victim + 1}이 돌아온다. 저장해 둔 임기 ${nd.term}과 로그를 가지고 팔로워로 시작한다.`); }
+        else if (s.type === "part" && lead) { cut = new Set([lead.id, (lead.id + 1) % n]); snap(t, "part", `네트워크가 나뉜다: {S${lead.id + 1}, S${((lead.id + 1) % n) + 1}} | 나머지 세 대.`); }
+        else if (s.type === "heal" && cut) { cut = null; snap(t, "heal", "네트워크 분할이 풀린다."); }
+      } else if (t === tw) {
+        tw += o.writeEvery || 200;
+        nodes.forEach((ld) => {
+          if (!ld.alive || ld.role !== "L") return;
+          const cmd = "w" + ++wid;
+          ld.log.push({ term: ld.term, cmd }); ld.match[ld.id] = ld.log.length;
+          snap(t, "write", `클라이언트가 S${ld.id + 1}(리더, 임기 ${ld.term})에 쓰기 ${cmd}를 보낸다. 로그 ${ld.log.length}번에 붙인다.`);
+          broadcast(t, ld);
+        });
+      } else if (t === tM) {
+        const { from, to, m } = msgs.splice(mi, 1)[0], me = nodes[to];
+        if (!link(from, to)) continue;
+        if (m.type === "RV") {
+          if (m.term > me.term) toFollower(me, m.term, t);
+          const upToDate = m.lastTerm > lastTerm(me) || (m.lastTerm === lastTerm(me) && m.lastIndex >= me.log.length);
+          const grant = m.term === me.term && (me.voted === -1 || me.voted === from) && upToDate;
+          if (grant) { me.voted = from; timer(me, t); }
+          send(t, to, from, { type: "VR", term: me.term, granted: grant });
+        } else if (m.type === "VR") {
+          if (m.term > me.term) toFollower(me, m.term, t);
+          else if (me.role === "C" && m.term === me.term && m.granted) {
+            me.votes++;
+            if (me.votes * 2 > n) {
+              me.role = "L"; me.next = new Array(n).fill(me.log.length + 1); me.match = new Array(n).fill(0);
+              me.log.push({ term: me.term, cmd: "·" }); me.match[me.id] = me.log.length;
+              snap(t, "leader", `S${me.id + 1}이 ${n}표 중 ${me.votes}표를 얻어 임기 ${me.term}의 리더가 된다. 빈 항목(·)을 붙인다.`);
+              broadcast(t, me);
+            }
+          }
+        } else if (m.type === "AE") {
+          if (m.term < me.term) { send(t, to, from, { type: "AR", term: me.term, ok: false, match: 0 }); continue; }
+          if (m.term > me.term || me.role !== "F") toFollower(me, m.term, t);
+          me.term = m.term; timer(me, t);
+          if (m.prev > me.log.length || (m.prev > 0 && me.log[m.prev - 1].term !== m.prevTerm)) { send(t, to, from, { type: "AR", term: me.term, ok: false, match: 0 }); continue; }
+          let cut0 = 0;
+          m.entries.forEach((e, j) => {
+            const idx = m.prev + j + 1;
+            if (me.log.length >= idx && me.log[idx - 1].term !== e.term) { cut0 += me.log.length - idx + 1; me.log.slice(idx - 1).forEach((x) => lost.add(x.term + ":" + x.cmd)); me.log.length = idx - 1; }
+            if (me.log.length < idx) me.log.push({ term: e.term, cmd: e.cmd });
+          });
+          const lastNew = m.prev + m.entries.length;
+          if (m.commit > me.commit) me.commit = Math.max(me.commit, Math.min(m.commit, lastNew));
+          if (cut0) { snap(t, "truncate", `S${to + 1}이 커밋되지 않은 항목 ${cut0}개를 버리고 리더 S${from + 1}의 로그로 덮어쓴다.`); }
+          send(t, to, from, { type: "AR", term: me.term, ok: true, match: lastNew });
+        } else if (m.type === "AR") {
+          if (m.term > me.term) toFollower(me, m.term, t);
+          else if (me.role === "L" && m.term === me.term) {
+            if (m.ok) { me.match[from] = Math.max(me.match[from], m.match); me.next[from] = me.match[from] + 1; advance(t, me); }
+            else { me.next[from] = Math.max(1, me.next[from] - 1); append(t, me, from); }
+          }
+        }
+      } else if (t === tH) broadcast(t, nodes[hi]);
+      else {
+        const nd = nodes[ti];
+        nd.role = "C"; nd.term++; nd.voted = nd.id; nd.votes = 1; timer(nd, t);
+        snap(t, "elect", `S${nd.id + 1}의 선출 타임아웃이 끝났다. 임기 ${nd.term}의 후보가 되어 표를 청한다.`);
+        for (let i = 0; i < n; i++) if (i !== nd.id) send(t, nd.id, i, { type: "RV", term: nd.term, lastIndex: nd.log.length, lastTerm: lastTerm(nd) });
+      }
+    }
+    snap(END, "end", "시뮬레이션 끝.");
+    return { ev, dropped: lost.size, nodes };
+  }
+
+  /* ---------- 파티션 키와 핫스팟 ---------- */
+  {
+    let res = null, view = null;
+    const calc = () => {
+      res = partLoad({ key: key(), N: nG(), hot: hotG() / 100, salt: 8, reqs: 20000, seed: 1 });
+      ST.stat("pt-o1", ST.num(res.ratio, 2) + "배 <small>(" + ST.pct(res.top, 1) + ")</small>");
+      const sh = (q) => shardsTouched(key(), q, nG(), 8) + "<small> / " + nG() + "개</small>";
+      ST.stat("pt-o2", sh("member")); ST.stat("pt-o3", sh("today")); ST.stat("pt-o4", sh("book"));
+      if (view) view.redraw();
+    };
+    const key = ST.seg("pt-key", calc), nG = ST.range("pt-n", (v) => v + "개", calc), hotG = ST.range("pt-hot", (v) => v + "%", calc);
+    calc();
+    view = ST.canvas("#cv-part", (ctx, w, h) => {
+      const P = ST.palette(), N = res.load.length, top = DB.max(res.load), ymax = Math.max(0.2, Math.ceil((top / 20000) * 10 + 0.5) / 10);
+      const ch = ST.chart(ctx, null, { x: [0, N], y: [0, ymax], xTicks: DB.range(N, (i) => i + 0.5), xFmt: (v) => (N > 10 && w < 480 && Math.floor(v) % 2 ? "" : String(Math.floor(v) + 1)), xLabel: "샤드 번호", yLabel: "받은 쓰기 비율", yFmt: (v) => Math.round(v * 100) + "%",
+        hlines: [{ y: 1 / N, color: P.dim, label: "평균 " + ST.pct(1 / N, 1) }] });
+      ST.bars(ctx, ch, res.load.map((c, i) => [i, i + 1, c / 20000]), { color: (i, b) => (res.load[i] === top ? P.bad : P.c1), alpha: 0.8, gap: 3 });
+    }, { aspect: 0.42, minHeight: 230, maxHeight: 300 });
+  }
+
+  /* ---------- 해시 링 ---------- */
+  {
+    const VS = [1, 2, 4, 8, 16, 32, 64];
+    let st = null, view = null;
+    const calc = () => {
+      const N = nG(), v = VS[vG()], names = DB.range(N, (i) => "S" + (i + 1)), newName = "S" + (N + 1);
+      const before = ringBuild(names, v), after = ringBuild(names.concat(newName), v);
+      const keys = DB.range(240, (j) => { const hk = hash32("key/0/" + j); return { x: hk / 4294967296, h: hk }; });
+      const owners = keys.map((k) => [ringOwner(before, k.x), ringOwner(after, k.x)]);
+      const moved = owners.filter(([a, b]) => a !== b).length, modMoved = keys.filter((k) => k.h % N !== k.h % (N + 1)).length;
+      const sh = ringShares(view === null || viewG() === "after" ? after : before), vals = Object.values(sh);
+      st = { N, v, before, after, keys, owners, newName };
+      ST.stat("rg-o1", `${moved}<small> / 240 (${ST.pct(moved / 240, 1)})</small>`);
+      ST.stat("rg-o2", `${modMoved}<small> / 240 (${ST.pct(modMoved / 240, 1)})</small>`);
+      ST.stat("rg-o3", `${ST.pct(1 / (N + 1), 1)} · ${ST.pct(N / (N + 1), 1)}`);
+      ST.stat("rg-o4", ST.num(DB.max(vals) / DB.min(vals), 2) + "<small>배</small>");
+      if (view) view.redraw();
+    };
+    const nG = ST.range("rg-n", (v) => v + "대", calc), vG = ST.range("rg-v", (i) => String(VS[i]), calc), viewG = ST.seg("rg-view", calc);
+    calc();
+    view = ST.canvas("#cv-ring", (ctx, w, h) => {
+      const P = ST.palette(), after = viewG() === "after", ring = after ? st.after : st.before, cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 26;
+      const ang = (x) => x * Math.PI * 2 - Math.PI / 2, col = (nm) => NODE_COL(P, +nm.slice(1) - 1);
+      ring.forEach((p, i) => {
+        const prev = i ? ring[i - 1].pos : ring[ring.length - 1].pos - 1;
+        ctx.strokeStyle = col(p.node); ctx.lineWidth = 7; ctx.globalAlpha = 0.55;
+        ctx.beginPath(); ctx.arc(cx, cy, R, ang(prev), ang(p.pos)); ctx.stroke(); ctx.globalAlpha = 1;
+      });
+      st.keys.forEach((k, j) => {
+        const [a, b] = st.owners[j], movedK = a !== b, own = after ? b : a, rr = R - 16 - (j % 3) * 7, x = cx + rr * Math.cos(ang(k.x)), y = cy + rr * Math.sin(ang(k.x));
+        ctx.fillStyle = after && movedK ? P.accent : col(own); ctx.beginPath(); ctx.arc(x, y, after && movedK ? 3.6 : 2.4, 0, 7); ctx.fill();
+      });
+      ring.forEach((p) => {
+        const x = cx + R * Math.cos(ang(p.pos)), y = cy + R * Math.sin(ang(p.pos)), s = st.v > 8 ? 5 : 9;
+        ctx.fillStyle = col(p.node); ctx.fillRect(x - s / 2, y - s / 2, s, s);
+        if (p.node === st.newName) { ctx.strokeStyle = P.accent; ctx.lineWidth = 2; ctx.strokeRect(x - s / 2 - 2, y - s / 2 - 2, s + 4, s + 4); }
+        if (st.v <= 2) ST.text(ctx, p.node, cx + (R + 15) * Math.cos(ang(p.pos)), cy + (R + 15) * Math.sin(ang(p.pos)), { align: "center", size: 11.5, bold: true, color: col(p.node) });
+      });
+      ST.text(ctx, after ? `${st.newName} 추가 후` : "추가 전", cx, cy, { align: "center", size: 13, bold: true, color: P.dim });
+    }, { aspect: 0.62, minHeight: 280, maxHeight: 380 });
+  }
+
+  /* ---------- 옮기는 비율과 불균형: 이론과 비교 ---------- */
+  {
+    let seed = 1, data = null, view = null;
+    const NS = DB.range(15, (i) => i + 2), VS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+    const calc = () => {
+      data = {
+        move: NS.map((N) => Object.assign({ N }, moveStats(N, 64, 3000, seed))),
+        cv: VS.map((v) => ({ v, cv: DB.mean(DB.range(8, (k) => loadCV(8, v, seed * 100 + k))) })),
+      };
+      show();
+    };
+    const show = () => {
+      const m = vw() === "move";
+      $("vn-legend").innerHTML = m ? '<span><i style="background:var(--c1)"></i>일관 해싱(v = 64)</span><span><i style="background:var(--c2)"></i>mod-N</span><span><i style="background:var(--text-dim)"></i>이론 1/(N+1), N/(N+1)</span>' : '<span><i style="background:var(--c1)"></i>서버 8대의 몫 변동 계수</span><span><i style="background:var(--c2)"></i>이론 1/√v</span>';
+      if (m) { const d = data.move[2]; $("vn-k1").textContent = "N = 4 → 5: 일관 해싱"; $("vn-k2").textContent = "N = 4 → 5: mod-N"; ST.stat("vn-o1", ST.pct(d.ring, 1)); ST.stat("vn-o2", ST.pct(d.mod, 1)); }
+      else { $("vn-k1").textContent = "v = 1의 변동 계수"; $("vn-k2").textContent = "v = 256의 변동 계수"; ST.stat("vn-o1", ST.num(data.cv[0].cv, 2)); ST.stat("vn-o2", ST.num(data.cv[8].cv, 3)); }
+      if (view) view.redraw();
+    };
+    const vw = ST.seg("vn-view", show);
+    calc();
+    view = ST.canvas("#cv-vnode", (ctx, w, h) => {
+      const P = ST.palette();
+      if (vw() === "move") {
+        const th = (f) => DB.range(141, (i) => { const N = 2 + (14 * i) / 140; return [N, f(N)]; });
+        ST.chart(ctx, null, { x: [2, 16], y: [0, 1], xLabel: "기존 서버 수 N", yLabel: "옮겨지는 키 비율", yFmt: (v) => Math.round(v * 100) + "%",
+          series: [{ data: th((N) => 1 / (N + 1)), color: P.dim, width: 1.6, dash: [6, 4] }, { data: th((N) => N / (N + 1)), color: P.dim, width: 1.6, dash: [6, 4] }, { data: data.move.map((d) => [d.N, d.ring]), color: P.c1, width: 2 }, { data: data.move.map((d) => [d.N, d.mod]), color: P.c2, width: 2 }],
+          points: data.move.map((d) => ({ x: d.N, y: d.ring, color: P.c1, r: 3.5 })).concat(data.move.map((d) => ({ x: d.N, y: d.mod, color: P.c2, r: 3.5 }))) });
+      } else {
+        ST.chart(ctx, null, { x: [1, 256], y: [0.01, 2], logX: true, logY: true, xTicks: [1, 4, 16, 64, 256], xFmt: (v) => String(v), yTicks: [0.01, 0.1, 1], yFmt: (v) => String(v), xLabel: "서버마다 가상 노드 수 v (로그)", yLabel: "몫의 변동 계수 (로그)",
+          series: [{ data: DB.range(101, (i) => { const v = Math.pow(256, i / 100); return [v, 1 / Math.sqrt(v)]; }), color: P.c2, width: 1.8, dash: [6, 4] }, { data: data.cv.map((d) => [d.v, d.cv]), color: P.c1, width: 2.2 }],
+          points: data.cv.map((d) => ({ x: d.v, y: d.cv, color: P.c1, r: 3.5 })) });
+      }
+    }, { aspect: 0.48, minHeight: 240, maxHeight: 330 });
+    $("vn-new").onclick = () => { seed++; calc(); };
+  }
+
+  /* ---------- 직접 해보기: 옮겨질 키 고르기 ---------- */
+  {
+    let seed = 1, pr = null, picked = new Set(), right = 0, tries = 0, shown = false, hint = false, view = null, keyXY = [];
+    const msg = (t, cls) => { const el = $("mv-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const upd = () => { ST.stat("mv-o1", `${right} / ${tries}`); ST.stat("mv-o2", picked.size ? [...picked].sort((a, b) => a - b).map((i) => "k" + (i + 1)).join(" ") : "없음"); if (view) view.redraw(); };
+    const fresh = () => { pr = makeMoveProblem(seed, +lvl()); picked = new Set(); shown = false; hint = false; msg("옮겨질 키를 모두 눌러 고른 뒤 ‘제출’을 누르자. 하나도 없다고 생각하면 아무것도 고르지 않고 제출한다."); upd(); };
+    const lvl = ST.seg("mv-lvl", () => { seed++; fresh(); });
+    view = ST.canvas("#cv-move", (ctx, w, h) => {
+      if (!pr) return;
+      const P = ST.palette(), cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 34, ang = (x) => x * Math.PI * 2 - Math.PI / 2;
+      const col = (nm) => NODE_COL(P, "ABCDE".indexOf(nm)), ring = pr.before;
+      ctx.strokeStyle = P.border; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+      if (hint || shown) pr.after.forEach((p, i) => { if (p.node !== "E") return; const prev = i ? pr.after[i - 1].pos : pr.after[pr.after.length - 1].pos - 1; ctx.strokeStyle = P.accent; ctx.lineWidth = 8; ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.arc(cx, cy, R, ang(prev), ang(p.pos)); ctx.stroke(); ctx.globalAlpha = 1; });
+      pr.after.forEach((p) => {
+        const x = cx + R * Math.cos(ang(p.pos)), y = cy + R * Math.sin(ang(p.pos)), isE = p.node === "E";
+        if (isE) { ctx.setLineDash([3, 3]); ctx.strokeStyle = col("E"); ctx.lineWidth = 2; ctx.strokeRect(x - 7, y - 7, 14, 14); ctx.setLineDash([]); }
+        else { ctx.fillStyle = col(p.node); ctx.fillRect(x - 7, y - 7, 14, 14); }
+        ST.text(ctx, p.node, cx + (R + 20) * Math.cos(ang(p.pos)), cy + (R + 20) * Math.sin(ang(p.pos)), { align: "center", size: 13, bold: true, color: col(p.node) });
+      });
+      keyXY = pr.keys.map((x, i) => {
+        const rr = R - 26, px = cx + rr * Math.cos(ang(x)), py = cy + rr * Math.sin(ang(x)), own = ringOwner(ring, x), sel = picked.has(i), ans = shown && pr.answer.includes(i);
+        ctx.beginPath(); ctx.arc(px, py, 10, 0, 7); ctx.fillStyle = col(own); ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1;
+        if (sel) { ctx.lineWidth = 3; ctx.strokeStyle = P.accent; ctx.stroke(); }
+        if (ans) { ctx.lineWidth = 2; ctx.setLineDash([3, 2]); ctx.strokeStyle = P.ok; ctx.beginPath(); ctx.arc(px, py, 14, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
+        ST.text(ctx, "k" + (i + 1), px, py + 0.5, { align: "center", size: 9.5, bold: true, color: P.onAccent });
+        return [px, py];
+      });
+    }, { aspect: 0.7, minHeight: 300, maxHeight: 400 });
+    fresh();
+    ST.drag("#cv-move", {
+      hit: (x, y) => { let best = null, bd = 16; keyXY.forEach(([a, b], i) => { const d = Math.hypot(a - x, b - y); if (d < bd) { bd = d; best = i; } }); return best; },
+      move: () => {},
+      end: (i) => { if (i == null || shown) return; if (picked.has(i)) picked.delete(i); else picked.add(i); upd(); },
+    });
+    $("mv-go").onclick = () => {
+      if (shown) { msg("이미 맞혔다. ‘새 문제’를 누르자."); return; }
+      tries++;
+      const j = judgeMove(pr, [...picked]);
+      if (j.ok) { right++; shown = true; msg(pr.answer.length ? `정답. ${pr.answer.map((i) => "k" + (i + 1)).join(", ")}만 E로 옮긴다. 다른 키의 주인은 그대로다.` : "정답. E의 호에 키가 없어 아무것도 옮기지 않는다.", "ok"); }
+      else msg(`아니다. ${j.missing.length ? `빠뜨린 키가 ${j.missing.length}개 있다. ` : ""}${j.extra.length ? `${j.extra.map((i) => "k" + (i + 1)).join(", ")}는 E와 그 앞 점 사이에 있지 않아 주인이 그대로다.` : ""}`, "bad");
+      upd();
+    };
+    $("mv-hint").onclick = () => { hint = true; msg("밝게 칠한 호가 E가 가져갈 구간이다. E의 점에서 시계 반대 방향으로 가다 처음 만나는 다른 점까지다."); upd(); };
+    $("mv-new").onclick = () => { seed++; fresh(); };
+  }
+
+  /* ---------- 샤드로 나눠 질의하기 ---------- */
+  {
+    const cache = {}, lat = DB.range(32, (i) => ({ N: i + 1, sim: scatterLatency(i + 1, 2, 0.5, 2000, 5), th: 0.5 + 2 * DB.sum(DB.range(i + 1, (k) => 1 / (k + 1))) }));
+    let res = null, view = null;
+    const full = DB.sample();
+    const calc = () => {
+      const N = nG(), shards = cache[N] || (cache[N] = shardDBs(N)), q = qG(), v = q === "member" ? 3 : 8;
+      res = scatterQuery(shards, q, v, ixG());
+      const one = DB.sql(res.sql.replace(/ AND o\.order_id IN \([^)]*\)/, ""), full), same = DB.sameResult({ ok: true, columns: ["order_id", "member_id", "book_id", "qty"], rows: res.rows, rowCount: res.rows.length }, one);
+      $("sc-sql").textContent = (res.index ? `인덱스 파티션 ${res.index.part}(= ${v} mod ${N})에서 도서 ${v}의 항목 ${res.index.entries}개를 찾았다 → 샤드 ${res.targets.join(", ")}에만 보낸다.\n` : `샤드 ${res.targets.join(", ")}에 보낸다.\n`) + res.sql + ";";
+      $("sc-res").innerHTML = res.per.map((p) => `<span class="cell${p.n ? " ok" : ""}" style="display:inline-block;margin:0 6px 6px 0;padding:2px 8px">샤드 ${p.k}: ${p.n}행</span>`).join("") + DB.renderResult({ ok: true, columns: ["order_id", "member_id", "book_id", "qty"], rows: res.rows, rowCount: res.rows.length }, { maxRows: 20 });
+      ST.stat("sc-o1", `${res.contacted}<small> / ${N}개${res.index ? "(인덱스 1 포함)" : ""}</small>`);
+      ST.stat("sc-o2", ST.num(res.scanned));
+      ST.stat("sc-o3", `${res.rows.length}행 · ${same.ok ? "같다" : "다르다"}`);
+      const k = res.targets.length, L = k <= 1 ? 2.5 : lat[k - 1].th;
+      ST.stat("sc-o4", ST.num(L + (res.index ? 2.5 : 0), 2) + " ms");
+      if (view) view.redraw();
+    };
+    const nG = ST.range("sc-n", (v) => v + "개", calc), qG = ST.seg("sc-q", calc), ixG = ST.seg("sc-ix", calc);
+    calc();
+    view = ST.canvas("#cv-scatter", (ctx, w, h) => {
+      const P = ST.palette(), k = res.targets.length;
+      ST.chart(ctx, null, { x: [1, 32], y: [0, 10], xTicks: [1, 4, 8, 16, 24, 32], xFmt: (v) => String(v), xLabel: "질의를 보낸 샤드 수", yLabel: "평균 응답 시간 (ms)",
+        series: [{ data: lat.map((d) => [d.N, 2.5]), color: P.c3, width: 1.6, dash: [3, 3] }, { data: lat.map((d) => [d.N, d.th]), color: P.c2, width: 2, dash: [6, 4] }, { data: lat.map((d) => [d.N, d.sim]), color: P.c1, width: 2.2 }],
+        points: [{ x: k, y: lat[k - 1].sim, color: P.accent, r: 6, label: `${k}개` }] });
+    }, { aspect: 0.42, minHeight: 230, maxHeight: 300 });
+  }
+
+  /* ---------- 2단계 커밋 ---------- */
+  {
+    let res = null, sp = null, view = null, times = [];
+    const calc = () => {
+      res = twoPC({ n: 3, no: voteG() === "no" ? 2 : -1, crash: crashG(), rtt: 0.5, flush: 0.1, recover: recG() * 1000 });
+      times = [...new Set(res.ev.map((e) => e.t).concat(...res.msgs.map((m) => [m.t0, m.t1])))].sort((a, b) => a - b);
+    };
+    const changed = () => { calc(); if (sp) sp.reset(); };
+    const crashG = ST.seg("tp-crash", changed), voteG = ST.seg("tp-vote", changed), recG = ST.range("tp-rec", (v) => v + "초", changed);
+    calc();
+    const show = (k) => {
+      const e = res.ev[Math.min(k, res.ev.length - 1)];
+      setCode("tp-code", e.line);
+      $("tp-vars").innerHTML = `시각 <b>${ms(e.t)}</b> &nbsp; ${e.text}`;
+      ST.stat("tp-o1", res.decision); ST.stat("tp-o2", ms(res.decideAt)); ST.stat("tp-o3", ms(res.lastDone)); ST.stat("tp-o4", ms(res.maxUnsure));
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("tp-step", { total: () => res.ev.length - 1, onStep: show, speed: 1.5 });
+    view = ST.canvas("#cv-2pc", (ctx, w, h) => {
+      const P = ST.palette(), small = w < 420, L = small ? 34 : 56, Rr = w - 12, k = sp ? sp.k() : 0, now = res.ev[Math.min(k, res.ev.length - 1)].t;
+      const X = (t) => L + (times.indexOf(t) / Math.max(1, times.length - 1)) * (Rr - L), Y = (who) => (who === -1 || who === "C" ? h * 0.14 : h * (0.38 + 0.22 * who));
+      ["C", 0, 1, 2].forEach((who) => { ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(L, Y(who)); ctx.lineTo(Rr, Y(who)); ctx.stroke(); ST.text(ctx, who === "C" ? (small ? "C" : "조정자") : "P" + (who + 1), 4, Y(who), { size: small ? 11 : 12, bold: true }); });
+      res.P.forEach((p, i) => {
+        if (p.prepAt != null) { const a = X(p.prepAt), b = X(Math.min(p.doneAt, now >= p.doneAt ? p.doneAt : now)); if (now >= p.prepAt) { ctx.fillStyle = P.warn; ctx.globalAlpha = 0.3; ctx.fillRect(a, Y(i) - 7, Math.max(2, b - a), 14); ctx.globalAlpha = 1; } }
+        if (p.crashAt != null && now >= p.crashAt) { ctx.fillStyle = P.bad; ctx.globalAlpha = 0.2; ctx.fillRect(X(p.crashAt), Y(i) - 10, X(Math.min(p.recAt, now)) - X(p.crashAt), 20); ctx.globalAlpha = 1; }
+        if (p.doneAt != null && now >= p.doneAt) { ctx.fillStyle = res.decision === "COMMIT" ? P.ok : P.bad; ctx.beginPath(); ctx.arc(X(p.doneAt), Y(i), 5, 0, 7); ctx.fill(); }
+      });
+      res.msgs.forEach((m) => {
+        if (m.t0 > now) return;
+        const done = m.t1 <= now, x1 = X(m.t0), x2 = done ? X(m.t1) : X(m.t0) + (X(m.t1) - X(m.t0)) * 0.5, y1 = Y(m.from), y2 = done ? Y(m.to) : (Y(m.from) + Y(m.to)) / 2;
+        ST.arrow(ctx, x1, y1, x2, y2, { color: m.kind === "COMMIT" ? P.ok : m.kind === "ABORT" || m.kind === "NO" ? P.bad : P.dim, lw: 1.4, head: 6 });
+      });
+      const ce = res.ev.filter((e) => e.who === "C" && e.line === 6 && e.t <= now);
+      ce.forEach((e) => ST.text(ctx, "✕", X(e.t), Y("C") - 12, { align: "center", size: 13, bold: true, color: P.bad }));
+      ctx.strokeStyle = P.accent; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(X(now), 4); ctx.lineTo(X(now), h - 22); ctx.stroke(); ctx.setLineDash([]);
+      const tl = small ? [times[0], times[times.length - 1]] : times;
+      tl.forEach((t, i) => { if (!small && times.length > 12 && i % 2 && t !== now) return; ST.text(ctx, ms(t).replace(" ms", "").replace(" s", "s"), X(t), h - 8, { align: "center", size: 9.5, mono: true, color: t === now ? P.accent : P.dim }); });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 330 });
+  }
+
+  /* ---------- Raft ---------- */
+  {
+    let seed = 1, res = null, sp = null, view = null;
+    const calc = () => {
+      const script = scnG() === "crash" ? [{ t: 1000, type: "crash" }, { t: 2200, type: "recover" }] : [{ t: 1000, type: "part" }, { t: 2200, type: "heal" }];
+      res = raftSim({ n: 5, seed, delay: 0.25, hb: 50, tmin: 150, tmax: 300, same: toG() === "same", end: 3200, writeFrom: 300, writeEvery: 200, script });
+    };
+    const changed = () => { calc(); if (sp) { sp.refresh(); sp.set(res.ev.length - 1); } };
+    const scnG = ST.seg("rf-scn", changed), toG = ST.seg("rf-to", changed);
+    calc();
+    const show = (k) => {
+      const e = res.ev[Math.min(k, res.ev.length - 1)], lead = e.nodes.map((nd, i) => [nd, i]).filter(([nd]) => nd.role === "L").sort((a, b) => b[0].term - a[0].term);
+      $("rf-vars").innerHTML = `시각 <b>${ST.num(e.t, 1)} ms</b> &nbsp; ${e.text}`;
+      ST.stat("rf-o1", lead.length ? lead.map(([nd, i]) => `S${i + 1}(${nd.term})`).join(", ") : "없음");
+      ST.stat("rf-o2", String(Math.max(...e.nodes.map((nd) => nd.commit))));
+      const ev0 = res.ev.find((x) => x.kind === "crash" || x.kind === "part"), nl = ev0 ? res.ev.find((x) => x.t > ev0.t && x.kind === "leader") : null;
+      ST.stat("rf-o3", !ev0 ? "—" : nl ? ST.num(nl.t - ev0.t, 0) + " ms" : "뽑히지 않음");
+      ST.stat("rf-o4", e.dropped + "<small>개</small>");
+      if (view) view.redraw();
+    };
+    sp = ST.stepper("rf-step", { total: () => res.ev.length - 1, onStep: show, speed: 2 });
+    view = ST.canvas("#cv-raft", (ctx, w, h) => {
+      const P = ST.palette(), e = res.ev[Math.min(sp ? sp.k() : 0, res.ev.length - 1)], n = e.nodes.length, small = w < 480;
+      const colW = (w - 16) / n, cell = Math.max(9, Math.min(20, (colW - 10) / 4)), maxRows = Math.floor((h - 92) / (cell + 3)), perRow = Math.max(1, Math.floor((colW - 8) / (cell + 2)));
+      if (e.cut) { const cutSet = new Set(e.cut); const xs = DB.range(n).filter((i) => cutSet.has(i)); ctx.fillStyle = P.bad; ctx.globalAlpha = 0.08; xs.forEach((i) => ctx.fillRect(8 + i * colW, 2, colW, h - 4)); ctx.globalAlpha = 1; }
+      e.nodes.forEach((nd, i) => {
+        const x0 = 8 + i * colW, bx = x0 + 4, bw = colW - 8;
+        const fill = nd.role === "X" ? P.bad : nd.role === "L" ? P.accent : nd.role === "C" ? P.c2 : P.surface, tc = nd.role === "F" ? P.text : P.onAccent;
+        ST.box(ctx, bx, 6, bw, 46, { fill, stroke: P.border, r: 8 });
+        ST.text(ctx, "S" + (i + 1), bx + bw / 2, 20, { align: "center", size: 13, bold: true, color: tc });
+        ST.text(ctx, (small ? "" : { L: "리더 ", C: "후보 ", F: "", X: "죽음 " }[nd.role]) + "임기 " + nd.term, bx + bw / 2, 39, { align: "center", size: small ? 10 : 11.5, color: tc });
+        const shown = nd.log.slice(-perRow * maxRows), off = nd.log.length - shown.length;
+        shown.forEach((en, j) => {
+          const idx = off + j + 1, cx = bx + (j % perRow) * (cell + 2), cy = 62 + Math.floor(j / perRow) * (cell + 3), com = idx <= nd.commit;
+          ctx.fillStyle = NODE_COL(P, (en.term - 1 + 8) % 5); ctx.globalAlpha = com ? 0.9 : 0.35; ctx.fillRect(cx, cy, cell, cell); ctx.globalAlpha = 1;
+          if (com) { ctx.strokeStyle = P.ok; ctx.lineWidth = 2; ctx.strokeRect(cx + 1, cy + 1, cell - 2, cell - 2); }
+          if (cell >= 12) ST.text(ctx, String(en.term), cx + cell / 2, cy + cell / 2 + 0.5, { align: "center", size: 9, mono: true, bold: true, color: P.onAccent });
+        });
+        ST.text(ctx, small ? `커밋 ${nd.commit}` : `로그 ${nd.log.length} · 커밋 ${nd.commit}`, bx + bw / 2, h - 10, { align: "center", size: small ? 9.5 : 11, color: P.dim });
+      });
+    }, { aspect: 0.32, minHeight: 220, maxHeight: 280 });
+    sp.set(res.ev.length - 1);
+    $("rf-new").onclick = () => { seed++; changed(); };
+  }
+})();
+</script>
+</body>
+</html>

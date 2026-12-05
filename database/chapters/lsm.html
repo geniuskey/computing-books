@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>LSM 트리와 쓰기 최적화 · DatabaseBook</title>
+<meta name="description" content="쓰기를 모아서 한꺼번에. 멤테이블과 SSTable, 여러 단계를 확인하는 읽기 경로, 블룸 필터의 거짓 양성률, 크기 계층과 단계 계층 컴팩션, 쓰기·읽기·공간 증폭, 묘비를 직접 돌려 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .lsm { border-top: 1px solid var(--border); }
+  .lsm-row { display: flex; gap: 10px; align-items: flex-start; padding: 7px 14px; border-bottom: 1px solid var(--border); }
+  .lsm-row:last-child { border-bottom: 0; }
+  .lsm-k { flex: none; width: 64px; font-size: 12.5px; color: var(--text-dim); padding-top: 4px; }
+  .lsm-k small { display: block; font-size: 10.5px; color: var(--text-faint); }
+  .lsm-files { display: flex; flex-wrap: wrap; gap: 6px; min-height: 30px; align-items: flex-start; }
+  .sst { font: 12px/1.35 var(--mono); border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px; background: var(--surface); color: var(--text); text-align: left; }
+  .sst b { display: block; font-size: 10.5px; color: var(--text-dim); font-weight: 600; }
+  .sst .tb { color: var(--bad); font-weight: 700; }
+  .sst .hl { color: var(--accent); font-weight: 700; text-decoration: underline; }
+  .sst.new { border-color: var(--c2); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c2) 35%, transparent); }
+  .sst.cur { border-color: var(--accent); background: var(--accent-soft); }
+  .sst.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .sst.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+  .sst.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  .sst.skip { opacity: .42; }
+  .sst.bl { border-style: dashed; border-color: var(--c2); }
+  button.sst { cursor: pointer; }
+  button.sst:hover { border-color: var(--accent); }
+  .lsm-empty { font-size: 12px; color: var(--text-faint); padding-top: 5px; }
+  .cmp-tab td, .cmp-tab th { font-size: 13px; }
+  .gs-q { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 15px; }
+  .gs-q code { font-size: 15px; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="lsm">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 12</div>
+    <h1>LSM 트리와 쓰기 최적화</h1>
+    <p class="lead">책다락이 상품 페이지 조회 기록을 모으기 시작했다. 피크 때 초당 2,500건의 조회가 모두 기록으로 쌓인다. <a href="btree.html">10장</a>의 B+트리에 넣으면 기록 한 건마다 트리 어딘가의 리프 페이지를 찾아 고쳐 써야 한다. 그런데 쓰기가 읽기보다 훨씬 많은 데이터라면, 쓰기를 메모리에 모았다가 정렬된 파일로 한꺼번에 내려 쓰는 편이 낫지 않을까? 이 장에서는 그 생각에서 나온 LSM 트리를 한 단계씩 돌려 보고, 그 대가로 읽기와 공간이 무엇을 치르는지 직접 센다.</p>
+    <ul class="objectives">
+      <li>제자리 갱신과 덧붙이기 쓰기의 I/O 차이를 어림하고, 멤테이블·WAL·SSTable로 이루어진 LSM 트리의 쓰기 경로를 설명한다.</li>
+      <li>점 조회가 멤테이블과 여러 단계의 SSTable을 어떤 순서로 확인하는지 따라가고, 읽어야 할 SSTable을 직접 고른다.</li>
+      <li>블룸 필터의 거짓 양성률 (1 − e<sup>−kn/m</sup>)<sup>k</sup>를 유도하고 실험값과 비교하며, 가장 좋은 해시 함수 개수를 구한다.</li>
+      <li>크기 계층과 단계 계층 컴팩션을 돌려 쓰기·읽기·공간 증폭을 재고, 그 맞바꿈(RUM)을 설명한다.</li>
+      <li>삭제가 묘비로 기록되는 이유와 묘비를 너무 일찍 버리면 지운 값이 되살아나는 과정을 보인다.</li>
+    </ul>
+  </header>
+
+  <section id="append">
+    <h2>제자리 갱신과 덧붙이기 쓰기</h2>
+    <p>B+트리는 <b>제자리 갱신</b><span class="en">(in-place update)</span> 구조다. 새 키를 넣으려면 그 키가 들어갈 리프를 찾아 페이지를 읽고, 고친 페이지를 같은 자리에 다시 쓴다. 키가 흩어져 들어오고 리프가 버퍼에 다 들어가지 않으면(<a href="indexdesign.html">11장</a>), 삽입 한 번에 임의 읽기 한 번과 임의 쓰기 한 번이 든다. 이 책의 가정(HDD 임의 I/O 10 ms, SSD 0.1 ms)으로 계산하면 HDD는 초당 50건, SSD는 초당 5,000건이 한계다. 게다가 100바이트짜리 기록 하나를 넣으려고 8 KB 페이지 전체를 쓰므로, 디스크에 쓰는 바이트는 넣은 바이트의 약 82배다.</p>
+    <p>반대쪽 끝에는 <b>덧붙이기 쓰기</b><span class="en">(append-only write)</span>가 있다. 새 기록을 파일 끝에 계속 붙이기만 하면 디스크는 순차 쓰기만 한다. 순차 쓰기는 HDD 100 MB/s, SSD 1 GB/s이므로 100바이트 기록을 HDD에서도 초당 100만 건 쓸 수 있다. 문제는 읽기다. 정렬되지 않은 로그에서 키 하나를 찾으려면 전부 훑어야 한다.</p>
+    <p><span class="term">LSM 트리</span><span class="en">(log-structured merge-tree)</span>는 둘 사이의 타협이다. 오닐(O'Neil) 등이 1996년 논문에서 제안했다. 쓰기는 메모리에 모아 정렬해 두었다가, 정렬된 파일로 한꺼번에 순차로 내려 쓴다. 파일은 한번 쓰면 고치지 않는다. 파일이 쌓이면 배경에서 여러 파일을 병합해 더 큰 정렬된 파일로 다시 쓴다. 같은 데이터를 여러 번 다시 쓰게 되지만 모두 순차 쓰기다. 다시 쓰는 배수, 곧 <span class="term">쓰기 증폭</span><span class="en">(write amplification)</span>을 WAL까지 합쳐 10으로 잡아도, 기록 하나에 1,000바이트를 순차로 쓰는 셈이라 HDD에서 초당 100,000건, SSD에서 초당 1,000,000건을 쓸 수 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>100바이트 기록 삽입(키가 흩어짐)</th><th>HDD</th><th>SSD</th></tr></thead>
+      <tbody>
+        <tr><td>B+트리: 리프 임의 읽기 1번 + 임의 쓰기 1번</td><td class="num">50건/초</td><td class="num">5,000건/초</td></tr>
+        <tr><td>LSM 트리: 쓰기 증폭 10의 순차 쓰기</td><td class="num">100,000건/초</td><td class="num">1,000,000건/초</td></tr>
+      </tbody>
+    </table></div>
+    <p>이 표는 디스크 대역폭만 본 어림이다. 실제로는 CPU, 컴팩션이 쓰는 대역폭과 읽기의 경쟁, B+트리의 버퍼 적중이 끼어들어 차이가 이보다 작다. 그래도 방향은 분명하다. 쓰기가 많고 키가 흩어진 데이터일수록 LSM 트리가 유리하다. 그 대가는 읽기와 공간에서 치른다. 이 장의 나머지는 그 대가를 세는 일이다.</p>
+  </section>
+
+  <section id="memtable">
+    <h2>멤테이블, WAL, SSTable</h2>
+    <p>LSM 트리의 쓰기 경로는 세 부품으로 이루어진다. 이 이름들은 구글의 Bigtable 논문(2006)에서 널리 퍼졌다.</p>
+    <ul>
+      <li><span class="term">멤테이블</span><span class="en">(memtable)</span>: 메모리 안의 정렬된 자료 구조(스킵 리스트나 균형 트리)다. 모든 쓰기는 먼저 여기에 들어간다. 같은 키를 다시 쓰면 멤테이블 안의 값을 바꾼다.</li>
+      <li><span class="term">WAL</span><span class="en">(write-ahead log, 선행 기록 로그)</span>: 멤테이블은 메모리에 있어 전원이 꺼지면 사라진다. 그래서 쓰기마다 먼저 로그 파일 끝에 덧붙인다(순차 쓰기). 재시작하면 로그를 다시 읽어 멤테이블을 복원한다. 멤테이블이 디스크로 내려가면 그 로그는 지워도 된다(로그의 원리는 <a href="recovery.html">18장</a>).</li>
+      <li><span class="term">SSTable</span><span class="en">(sorted string table)</span>: 멤테이블이 정해진 크기에 이르면 키 순서대로 파일 하나에 내려 쓴다. 이것을 <span class="term">플러시</span><span class="en">(flush)</span>라고 한다. SSTable은 키로 정렬되어 있고 <b>한번 쓰면 고치지 않는다</b>(불변). 파일 안에는 데이터 블록들, 블록마다 첫 키를 적은 인덱스 블록, 블룸 필터가 들어 있다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="put이 WAL에 덧붙여지고 멤테이블에 들어간다. 멤테이블이 차면 L0 SSTable로 플러시되고, 컴팩션이 L0를 L1로, L1을 L2로 병합한다.">
+        <rect x="20" y="30" width="110" height="40" rx="6" class="f-acc-soft s-acc"/><text x="75" y="55" text-anchor="middle" class="t-mono" style="font-size:13px">put(k, v)</text>
+        <rect x="190" y="20" width="200" height="60" rx="8" class="f-ok-soft s-line"/><text x="290" y="44" text-anchor="middle" class="t" style="font-weight:700">멤테이블(메모리)</text><text x="290" y="64" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">정렬됨 · 고칠 수 있음</text>
+        <rect x="190" y="110" width="200" height="34" rx="6" class="f-surface s-line"/><text x="290" y="132" text-anchor="middle" class="t-mono" style="font-size:12px">WAL: 디스크 끝에 덧붙임</text>
+        <line x1="130" y1="50" x2="188" y2="50" class="s-acc" stroke-width="2"/><path d="M130 58 C 160 90, 160 120, 188 127" class="s-acc" fill="none" stroke-width="2"/>
+        <line x1="400" y1="140" x2="400" y2="276" class="s-axis" stroke-dasharray="4 4"/><text x="408" y="160" class="t-dim" style="font-size:11px">메모리 ↑ · 디스크 ↓</text>
+        <line x1="390" y1="50" x2="470" y2="50" class="s-line" stroke-width="2"/><text x="430" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">플러시</text>
+        <text x="460" y="30" class="t" style="font-weight:700;font-size:13px">L0</text>
+        <rect x="480" y="34" width="80" height="30" rx="4" class="f-surface s-line"/><text x="520" y="54" text-anchor="middle" class="t-mono" style="font-size:11px">3…40</text>
+        <rect x="570" y="34" width="80" height="30" rx="4" class="f-surface s-line"/><text x="610" y="54" text-anchor="middle" class="t-mono" style="font-size:11px">1…37</text>
+        <text x="662" y="54" class="t-dim" style="font-size:11px">범위가 겹친다</text>
+        <text x="460" y="112" class="t" style="font-weight:700;font-size:13px">L1</text>
+        <rect x="480" y="116" width="70" height="30" rx="4" class="f-surface s-line"/><text x="515" y="136" text-anchor="middle" class="t-mono" style="font-size:11px">1…12</text>
+        <rect x="556" y="116" width="70" height="30" rx="4" class="f-surface s-line"/><text x="591" y="136" text-anchor="middle" class="t-mono" style="font-size:11px">14…27</text>
+        <rect x="632" y="116" width="70" height="30" rx="4" class="f-surface s-line"/><text x="667" y="136" text-anchor="middle" class="t-mono" style="font-size:11px">29…40</text>
+        <text x="710" y="136" class="t-dim" style="font-size:11px">안 겹침</text>
+        <text x="460" y="196" class="t" style="font-weight:700;font-size:13px">L2</text>
+        <g><rect x="480" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="520" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="560" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="600" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="640" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="680" y="200" width="36" height="30" rx="4" class="f-surface s-line"/><rect x="720" y="200" width="36" height="30" rx="4" class="f-surface s-line"/></g>
+        <text x="618" y="252" text-anchor="middle" class="t-dim" style="font-size:11px">단계마다 T배 크다 · 파일끼리 키 범위가 겹치지 않는다</text>
+        <path d="M440 70 C 430 95, 440 110, 476 128" class="s-acc2" fill="none" stroke-width="2" stroke-dasharray="5 3"/><path d="M440 150 C 430 180, 440 195, 476 212" class="s-acc2" fill="none" stroke-width="2" stroke-dasharray="5 3"/>
+        <text x="300" y="190" text-anchor="middle" class="t-dim" style="font-size:12px">컴팩션(배경): 겹치는 파일을 병합해</text><text x="300" y="208" text-anchor="middle" class="t-dim" style="font-size:12px">아래 단계에 새 파일로 쓴다</text>
+      </svg></div>
+      <figcaption><b>그림 12-1.</b> LSM 트리의 쓰기 경로(단계 계층 컴팩션). 쓰기는 WAL에 덧붙인 뒤 멤테이블에 들어간다. 멤테이블이 차면 L0의 SSTable로 플러시된다. L0의 파일끼리는 키 범위가 겹치지만, 컴팩션이 만든 L1 아래의 파일들은 단계 안에서 겹치지 않는다.</figcaption>
+    </figure>
+    <p>플러시만 계속하면 L0에 작은 파일이 끝없이 쌓이고, 읽기는 그 파일들을 모두 확인해야 한다. 그래서 배경에서 <span class="term">컴팩션</span><span class="en">(compaction)</span>이 돈다. 여러 SSTable을 병합 정렬(<a href="../../algo/chapters/fastsort.html">AlgoBook</a>의 병합과 같다)로 읽어 하나의 정렬된 흐름으로 만들고, 같은 키가 여러 번 나오면 <b>가장 최근 값만</b> 남겨 새 파일로 쓴 뒤 옛 파일을 지운다. 이 장의 기본 모형인 <span class="term">단계 계층 컴팩션</span><span class="en">(leveled compaction)</span>은 디스크를 L0, L1, L2, …로 나누고, L1부터는 단계 안의 파일끼리 키 범위가 겹치지 않게 유지한다. 단계 i의 한도는 앞 단계의 T배(크기 비 T)다.</p>
+    <ol>
+      <li>L0의 파일이 정해진 수(아래 시뮬레이터에서는 3개)에 이르면, L0 전부와 키 범위가 겹치는 L1 파일들을 병합해 L1에 새 파일들로 쓴다.</li>
+      <li>단계 i(i ≥ 1)의 크기가 한도를 넘으면, 그 단계의 파일 하나와 키 범위가 겹치는 i + 1 단계의 파일들을 병합해 i + 1 단계에 쓴다. 고를 파일은 키 순서로 돌아가며 정한다.</li>
+    </ol>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">멤테이블 크기 4, L0 파일 3개에서 컴팩션, 크기 비 T = 3이다. 기본 작업 30개(put 27번, del 3번)를 넣으면 플러시는 몇 번 일어날까?</p><p class="wi-hint">아래 시뮬레이터를 끝까지 재생하고 ‘플러시 / 컴팩션’을 읽어 보자.</p><div class="opts">
+      <button class="opt">30번. 쓰기마다 디스크에 내려간다</button><button class="opt" data-correct>7번. 같은 키를 다시 쓰면 멤테이블 안에서 값만 바뀐다</button><button class="opt">10번. 쓰기 30개 ÷ 3</button><button class="opt">한 번도 없다. 작업이 끝날 때 한 번 내린다</button>
+    </div><div class="quiz-exp">멤테이블에 서로 다른 키가 4개 모일 때마다 플러시한다. 쓰기 30개 중 하나는 같은 멤테이블에 이미 있던 키를 다시 쓴 것이라 크기를 늘리지 않았고, 마지막 하나는 아직 멤테이블에 남아 있다. 그래서 4 × 7 = 28개가 플러시 7번으로 내려간다. 그사이 컴팩션은 3번 일어난다.</div></div>
+
+    <div class="sim" id="sim-flush">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>쓰기 경로를 한 단계씩: 멤테이블, 플러시, 컴팩션</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view" id="fl-view"></div>
+        <pre class="codebox trace" id="fl-code"><span class="ln">put(k, v): WAL 끝에 (k, v) 덧붙이기</span><span class="ln">           멤테이블[k] ← v</span><span class="ln">if 멤테이블 크기 ≥ M:</span><span class="ln">  정렬해 L0 SSTable로 플러시, WAL 비우기</span><span class="ln">while L0 파일 수 ≥ 3:</span><span class="ln">  L0 전부 + 겹치는 L1 → 병합해 L1에 쓰기</span><span class="ln">while 단계 i 크기 &gt; 3 · M · Tⁱ⁻¹:</span><span class="ln">  i의 파일 하나 + 겹치는 i+1 → 병합해 i+1에 쓰기</span></pre>
+      </div>
+      <div class="vars" id="fl-vars"></div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>방금 만든 파일</span><span><i style="background:var(--accent)"></i>방금 쓴 키</span><span><i style="background:var(--bad)"></i>✕ = 묘비(삭제)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>멤테이블 크기 M <output id="fl-m-out"></output></span><input type="range" id="fl-m" min="2" max="8" value="4"></label>
+        <label class="ctrl"><span>작업(put k, del k)</span><textarea class="sql-input" id="fl-ops" spellcheck="false" rows="3">put 12, put 7, put 30, put 7, put 3, del 12, put 18, put 25, put 9, put 30, put 14, put 2, put 21, put 7, put 16, put 28, del 3, put 11, put 5, put 26, put 19, put 9, put 23, put 1, put 30, put 8, put 15, del 21, put 27, put 4</textarea></label>
+        <div class="btn-row"><button class="btn primary" id="fl-run">다시 실행</button><button class="btn" id="fl-rand">무작위 작업 60개</button></div>
+        <div class="stepper" id="fl-step"></div>
+      </div>
+      <div class="practice-msg" id="fl-msg"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">사용자 쓰기</span><span class="v" id="fl-o1">—</span></div>
+        <div class="stat"><span class="k">플러시 / 컴팩션</span><span class="v" id="fl-o2">—</span></div>
+        <div class="stat"><span class="k">디스크에 쓴 항목(쓰기 증폭)</span><span class="v" id="fl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 플러시 직후 L0에 새 파일이 생기고 WAL이 비는 것을 보자. ② L0 파일이 3개가 되는 순간 L1로 병합되는데, 같은 키가 여러 파일에 있으면 가장 최근 값만 남는다(키 7, 30). ③ 멤테이블 크기 M을 키우면 플러시와 컴팩션이 줄어 쓰기 증폭이 작아진다. 대신 메모리가 더 들고, 장애 뒤 WAL을 다시 읽는 시간이 길어진다. 모형: L0 파일 3개에서 컴팩션, 크기 비 T = 3, SSTable 하나에 키 M개, 값은 쓴 순서 번호다. 파일 이름의 번호(F1, F2, …)는 만든 순서다.</div>
+    </div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 200" style="min-width:600px" role="img" aria-label="SSTable 파일 하나는 키 순서로 정렬된 데이터 블록들, 블록마다 첫 키를 적은 인덱스 블록, 블룸 필터, 꼬리말로 이루어진다">
+        <rect x="20" y="40" width="760" height="70" rx="6" class="f-surface s-line"/>
+        <rect x="30" y="50" width="110" height="50" rx="4" class="f-ok-soft s-line"/><text x="85" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">블록 0</text><text x="85" y="90" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">a … f</text>
+        <rect x="146" y="50" width="110" height="50" rx="4" class="f-ok-soft s-line"/><text x="201" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">블록 1</text><text x="201" y="90" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">g … m</text>
+        <rect x="262" y="50" width="110" height="50" rx="4" class="f-ok-soft s-line"/><text x="317" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">블록 2</text><text x="317" y="90" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">n … z</text>
+        <rect x="390" y="50" width="130" height="50" rx="4" class="f-acc-soft s-acc"/><text x="455" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">인덱스 블록</text><text x="455" y="90" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">a→0 g→1 n→2</text>
+        <rect x="530" y="50" width="140" height="50" rx="4" class="f-acc2-soft s-line"/><text x="600" y="72" text-anchor="middle" class="t-mono" style="font-size:12px">블룸 필터</text><text x="600" y="90" text-anchor="middle" class="t-mono t-dim" style="font-size:11px">01101001…</text>
+        <rect x="680" y="50" width="90" height="50" rx="4" class="f-surface s-line"/><text x="725" y="80" text-anchor="middle" class="t-mono" style="font-size:12px">꼬리말</text>
+        <text x="20" y="28" class="t" style="font-weight:700;font-size:13px">SSTable 파일 하나(불변)</text>
+        <text x="40" y="140" class="t-dim" style="font-size:12px">get(k): ① 꼬리말로 인덱스·필터 위치를 안다(대개 메모리에 올려 둔다)</text>
+        <text x="40" y="162" class="t-dim" style="font-size:12px">② 블룸 필터가 ‘없다’고 하면 이 파일은 끝 ③ 인덱스에서 k가 들어 있을 블록을 고른다</text>
+        <text x="40" y="184" class="t-dim" style="font-size:12px">④ 그 데이터 블록 하나만 디스크에서 읽는다(I/O 1번)</text>
+      </svg></div>
+      <figcaption><b>그림 12-2.</b> SSTable 파일의 구조. 데이터는 키 순서로 블록에 나뉘어 있고, 인덱스 블록이 블록마다 첫 키를 기억한다. 인덱스와 블룸 필터는 작아서 보통 메모리에 올려 두므로, 파일 하나에서 키를 찾는 데 디스크 읽기는 많아야 블록 하나다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="read">
+    <h2>읽기 경로: 여러 단계를 확인한다</h2>
+    <p>B+트리에서 키 하나를 찾으면 트리를 한 번 내려가면 끝이었다. LSM 트리에서는 같은 키의 여러 버전이 멤테이블과 여러 SSTable에 흩어져 있을 수 있고, 그중 <b>가장 최근 것</b>이 답이다. 그래서 점 조회 <code>get(k)</code>는 새 데이터부터 옛 데이터 순으로 확인하다가 처음 만나는 k에서 멈춘다.</p>
+    <ol>
+      <li>멤테이블을 본다. 있으면 끝이다(디스크 읽기 0번).</li>
+      <li>L0의 파일을 <b>최근 것부터</b> 차례로 본다. L0 파일끼리는 키 범위가 겹치므로 범위에 k가 들어 있는 파일은 모두 후보다.</li>
+      <li>L1, L2, …를 차례로 본다. 각 단계 안에서는 파일 범위가 겹치지 않으므로 k가 들어갈 수 있는 파일은 많아야 하나다.</li>
+      <li>파일마다 키 범위 [최소, 최대]에 k가 없으면 건너뛴다. 범위 안이면 블룸 필터를 보고, 필터가 ‘있을 수도 있다’고 하면 데이터 블록을 읽는다(I/O 1번).</li>
+      <li>찾은 값이 묘비(삭제 표시, 뒤에서 다룬다)이면 ‘없음’으로 답한다.</li>
+    </ol>
+    <p>점 조회 하나가 읽는 데이터 블록 수를 <span class="term">읽기 증폭</span><span class="en">(read amplification)</span>이라고 한다. 블룸 필터가 없다면 없는 키를 찾을 때 범위가 맞는 모든 파일을 읽어야 한다. 범위 질의(<code>k BETWEEN a AND b</code>)는 더 어렵다. 블룸 필터를 쓸 수 없고, 겹칠 수 있는 모든 정렬된 파일의 해당 구간을 동시에 읽으며 병합해야 한다.</p>
+
+    <div class="sim" id="sim-read">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>get(k)를 한 단계씩: 범위 확인, 블룸 필터, 블록 읽기</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view" id="rd-view"></div>
+        <pre class="codebox trace" id="rd-code"><span class="ln">if k ∈ 멤테이블: 그 값을 반환</span><span class="ln">for f in L0(새 것부터), L1, L2, …:</span><span class="ln">  if k ∉ [f.최소, f.최대]: 건너뜀</span><span class="ln">  if 블룸(f)가 ‘없다’: 건너뜀</span><span class="ln">  f의 데이터 블록 읽기 (I/O 1번)</span><span class="ln">  if k 있음: 값 반환(묘비면 ‘없음’)</span><span class="ln">‘없음’ 반환</span></pre>
+      </div>
+      <div class="vars" id="rd-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>지금 확인하는 파일</span><span><i style="background:var(--ok)"></i>k를 찾은 파일</span><span><i style="background:var(--warn)"></i>읽었지만 없음(거짓 양성 포함)</span><span><i style="background:var(--c2)"></i>블룸 필터가 거른 파일(점선)</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>찾을 키 k <output id="rd-k-out"></output></span><input type="range" id="rd-k" min="1" max="60" value="22"></label>
+        <div class="ctrl"><span>블룸 필터(키당 비트)</span><div class="seg" id="rd-bf"><button data-value="0">없음</button><button data-value="2">2비트</button><button data-value="10" class="on">10비트</button></div></div>
+        <div class="btn-row"><button class="btn" id="rd-new">LSM 다시 만들기</button></div>
+        <div class="stepper" id="rd-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">범위가 맞은 파일</span><span class="v" id="rd-o1">—</span></div>
+        <div class="stat"><span class="k">블룸 필터가 거른 파일</span><span class="v" id="rd-o2">—</span></div>
+        <div class="stat"><span class="k">데이터 블록 읽기(I/O)</span><span class="v" id="rd-o3">—</span></div>
+        <div class="stat"><span class="k">결과</span><span class="v" id="rd-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 블룸 필터를 ‘없음’으로 두고 결과가 ‘없음’인 키를 찾아보자. 범위가 맞는 파일을 모두 읽는다. ② 10비트로 바꾸면 거의 모든 파일을 필터가 거른다. ③ 2비트로는 필터가 자주 틀려(거짓 양성) 헛읽기가 생긴다. 모형: 무작위 작업 70개(키 1~60, 삭제 15%), 멤테이블 4, L0 파일 3개에서 컴팩션, T = 3. 블룸 필터는 파일마다 따로 있고 해시 함수 수는 비트 수 × ln 2에 가까운 정수다.</div>
+    </div>
+    <p>읽어야 하는 파일의 순서에는 이유가 있다. 최근 데이터가 위(멤테이블, L0, L1 …)에 있고, 컴팩션은 위의 데이터를 아래로 내려보낼 뿐 아래의 옛 데이터를 위로 올리지 않는다. 그래서 위에서 처음 찾은 버전이 가장 최근 버전이다. L0만은 예외적으로 파일끼리 겹치므로, 같은 단계 안에서도 만든 순서(최근 것부터)로 본다.</p>
+    <div class="sim" id="sim-guess">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>get(k)가 읽을 SSTable을 순서대로 눌러라</h3></div>
+      <div class="gs-q" id="gs-q"></div>
+      <div id="gs-view"></div>
+      <div class="practice-msg" id="gs-msg">블룸 필터는 없다고 하자. 멤테이블에는 k가 없다. 데이터 블록을 읽게 되는 파일을 읽는 순서대로 누르자.</div>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="gs-hint">힌트</button><button class="btn primary" id="gs-new">새 문제</button></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="gs-o1">—</span></div>
+        <div class="stat"><span class="k">읽은 파일</span><span class="v" id="gs-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 파일마다 [최소–최대]의 키 범위가 적혀 있다. 단계 L0는 왼쪽이 최근 파일이다. 범위에 k가 들어 있는 파일만 읽고, k를 찾으면 그 아래는 읽지 않는다. 파일 안의 키 목록은 일부러 감췄다(읽어 봐야 안다). 모형: 무작위 작업 34개(키 1~40), 멤테이블 3, L0 파일 3개에서 컴팩션, T = 3.</div>
+    </div>
+  </section>
+
+  <section id="bloom">
+    <h2>블룸 필터</h2>
+    <p>읽기 경로에서 가장 아까운 일은 키가 없는 파일의 블록을 읽는 것이다. 파일마다 “이 키가 이 파일에 <b>없다</b>”를 디스크에 가지 않고 알 수 있으면 대부분의 헛읽기를 없앨 수 있다. 블룸(Bloom)이 1970년에 제안한 <span class="term">블룸 필터</span><span class="en">(Bloom filter)</span>가 바로 그 일을 한다.</p>
+    <p>블룸 필터는 m비트 배열과 해시 함수 k개로 이루어진다. 키를 넣을 때는 해시 함수 k개로 위치 k개를 구해 그 비트를 모두 1로 만든다. 키가 있는지 물을 때는 같은 위치 k개를 보고, <b>하나라도 0이면 “확실히 없다”</b>, 모두 1이면 “있을 수도 있다”고 답한다. 넣은 키의 비트는 늘 1이므로 있는 키를 없다고 하는 일(거짓 음성)은 없다. 그러나 다른 키들이 우연히 그 k개 비트를 모두 켰을 수 있어, 없는 키를 있다고 하는 <span class="term">거짓 양성</span><span class="en">(false positive)</span>은 생긴다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:600px" role="img" aria-label="16비트 블룸 필터에 키 세 개를 해시 함수 두 개로 넣은 모습과, 넣지 않은 키 두 개를 물었을 때 하나는 0인 비트가 있어 없다고 답하고 다른 하나는 거짓 양성이 되는 모습">
+<rect x="80" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="98" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="98" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">0</text><rect x="120" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="138" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="138" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">1</text><rect x="160" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="178" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="178" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">2</text><rect x="200" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="218" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="218" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">3</text><rect x="240" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="258" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="258" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">4</text><rect x="280" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="298" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="298" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">5</text><rect x="320" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="338" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="338" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">6</text><rect x="360" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="378" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="378" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">7</text><rect x="400" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="418" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="418" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">8</text><rect x="440" y="100" width="36" height="34" rx="4" class="f-acc-soft s-acc"/><text x="458" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">1</text><text x="458" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">9</text><rect x="480" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="498" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="498" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">10</text><rect x="520" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="538" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="538" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">11</text><rect x="560" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="578" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="578" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">12</text><rect x="600" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="618" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="618" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">13</text><rect x="640" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="658" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="658" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">14</text><rect x="680" y="100" width="36" height="34" rx="4" class="f-surface s-line"/><text x="698" y="123" text-anchor="middle" class="t-mono" style="font-size:14px;font-weight:700">0</text><text x="698" y="150" text-anchor="middle" class="t-dim t-mono" style="font-size:10px">15</text><text x="150" y="30" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">키 12</text><line x1="150" y1="38" x2="458" y2="98" class="s-line"/><line x1="150" y1="38" x2="178" y2="98" class="s-line"/><text x="380" y="30" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">키 31</text><line x1="380" y1="38" x2="378" y2="98" class="s-line"/><line x1="380" y1="38" x2="98" y2="98" class="s-line"/><text x="610" y="30" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">키 47</text><line x1="610" y1="38" x2="138" y2="98" class="s-line"/><line x1="610" y1="38" x2="258" y2="98" class="s-line"/><line x1="220" y1="192" x2="98" y2="136" class="s-line" stroke-dasharray="4 3"/><line x1="220" y1="192" x2="698" y2="136" class="s-line" stroke-dasharray="4 3"/><text x="220" y="208" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">질의 15: 비트 0, 15</text><text x="220" y="224" text-anchor="middle" class="t-dim" style="font-size:12px">0이 있다 → 확실히 없다</text><line x1="560" y1="192" x2="98" y2="136" class="s-acc2" stroke-dasharray="4 3"/><line x1="560" y1="192" x2="458" y2="136" class="s-acc2" stroke-dasharray="4 3"/><text x="560" y="208" text-anchor="middle" class="t-mono" style="font-size:13px;font-weight:700">질의 20: 비트 0, 9</text><text x="560" y="224" text-anchor="middle" class="t-acc" style="font-size:12px">모두 1 → 거짓 양성</text>
+      </svg></div>
+      <figcaption><b>그림 12-3.</b> m = 16비트, 해시 함수 k = 2개의 블룸 필터에 키 12, 31, 47을 넣었다. 넣지 않은 키 15는 비트 하나가 0이라 “확실히 없다”가 되지만, 키 20은 두 비트가 모두 다른 키 때문에 켜져 있어 “있을 수도 있다”는 거짓 양성이 된다. 비트 위치는 이 장의 해시 함수로 계산했다.</figcaption>
+    </figure>
+    <h3>거짓 양성률 계산</h3>
+    <p>해시 함수가 위치를 고르게 무작위로 고른다고 하자. 키 하나를 넣을 때 어떤 비트가 한 해시 함수에 뽑히지 않을 확률은 1 − 1/m이고, 키 n개를 해시 함수 k개로 넣은 뒤에도 그 비트가 0일 확률은 (1 − 1/m)<sup>kn</sup> ≈ e<sup>−kn/m</sup>이다. 없는 키를 물으면 k개 위치가 모두 1이어야 거짓 양성이므로 다음과 같다.</p>
+    <div class="formula">\[ p \approx \left(1 - e^{-kn/m}\right)^{k}, \qquad k^{*} = \frac{m}{n}\ln 2, \qquad p^{*} \approx 0.6185^{\,m/n} \]<div class="where">m은 비트 수, n은 넣은 키 수, k는 해시 함수 수다. k를 늘리면 비트를 더 많이 보지만 배열이 더 빨리 1로 찬다. 그 균형점이 k* = (m/n) ln 2이고, 이때 비트의 절반이 1이다(비트들이 서로 독립이라고 본 근사다).</div></div>
+    <p>키 하나에 10비트(m/n = 10)를 쓰고 k = 7이면 p ≈ 0.82%다. 같은 10비트라도 k = 1이면 9.5%로 열 배 넘게 나쁘다. 거짓 양성률 1%에 필요한 비트는 키당 −ln 0.01 / (ln 2)² ≈ 9.6비트, 곧 1.2바이트다. 키가 10억 개면 필터만 약 1.25 GB(키당 10비트)이므로, 필터를 메모리에 다 올려 둘 수 있는지가 설계 조건이 된다. 정렬된 파일이 5개인 LSM에서 없는 키를 찾으면 필터 없이는 블록 5개를 읽지만, 10비트 필터가 있으면 기대 읽기가 5 × 0.0082 ≈ 0.041번이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">키당 비트를 10으로 고정하고 해시 함수 수 k를 1에서 12까지 늘린다. 거짓 양성률은 어떻게 변할까?</p><p class="wi-hint">아래 시뮬레이터의 곡선과 실험 점을 보자.</p><div class="opts">
+      <button class="opt">k를 늘릴수록 계속 줄어든다</button><button class="opt">k와 상관없이 같다</button><button class="opt" data-correct>k = 7 근처에서 가장 작고, 그보다 크면 다시 커진다</button><button class="opt">k를 늘릴수록 계속 커진다</button>
+    </div><div class="quiz-exp">k가 작으면 확인하는 비트가 적어 쉽게 통과하고, k가 크면 넣을 때 켜는 비트가 많아 배열이 1로 가득 찬다. 최적값 k* = 10 × ln 2 ≈ 6.9이고, 정수로는 k = 7에서 약 0.82%다. k = 12면 다시 1%를 넘는다.</div></div>
+
+    <div class="sim" id="sim-bloom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>블룸 필터의 거짓 양성률: 이론과 실험</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-bloom"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>키당 비트 m/n <output id="bf-b-out"></output></span><input type="range" id="bf-b" min="1" max="20" value="10"></label>
+          <label class="ctrl"><span>해시 함수 수 k <output id="bf-k-out"></output></span><input type="range" id="bf-k" min="1" max="12" value="3"></label>
+          <div class="btn-row"><button class="btn" id="bf-new">다시 뽑기</button></div>
+        </div>
+      </div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>이론 (1 − e<sup>−kn/m</sup>)<sup>k</sup></span><span><i style="background:var(--c2)"></i>실험(없는 키 20,000개를 물어 센 비율)</span><span><i style="background:var(--accent)"></i>지금 k</span></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이론 / 실험</span><span class="v" id="bf-o1">—</span></div>
+        <div class="stat"><span class="k">1인 비트의 비율(이론 1 − e<sup>−kn/m</sup>)</span><span class="v" id="bf-o2">—</span></div>
+        <div class="stat"><span class="k">최적 k*와 그때의 이론값</span><span class="v" id="bf-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 키당 비트를 바꿀 때마다 곡선의 바닥이 어디로 가는지 보자(k* = (m/n) ln 2). ② 키당 비트 1~2에서는 어떤 k를 골라도 거짓 양성률이 수십 %다. ③ ‘다시 뽑기’로 키를 바꿔도 실험 점은 이론 곡선 근처에 남는다. 모형: 키 1,000개를 넣고, 넣지 않은 키 20,000개를 물었다. 해시 위치는 두 해시값으로 만드는 이중 해싱 h₁ + i·h₂ (mod m)이다(세로축은 로그 축).</div>
+    </div>
+    <div class="callout tip"><strong>범위 질의와 블룸 필터</strong><p>블룸 필터는 특정 키 하나가 있는지만 답한다. <code>WHERE ts BETWEEN a AND b</code> 같은 범위 질의에는 쓸 수 없어서, LSM 트리의 범위 질의는 겹치는 모든 정렬된 파일을 동시에 훑어야 한다. 키의 앞부분(예: 사용자 ID)으로만 찾는 질의가 많다면 그 앞부분으로 필터를 만드는 방법(RocksDB의 접두사 블룸 필터)이 있다.</p></div>
+  </section>
+
+  <section id="compaction">
+    <h2>컴팩션 전략: 크기 계층과 단계 계층</h2>
+    <p>컴팩션은 LSM 트리의 성격을 정한다. 대표적인 전략은 둘이다.</p>
+    <ul>
+      <li><span class="term">크기 계층 컴팩션</span><span class="en">(size-tiered compaction)</span>: 크기가 비슷한 정렬된 파일(런)이 T개 모이면 하나로 병합해 다음 크기 계층으로 올린다. 데이터 하나가 병합되는 횟수는 계층 수 정도뿐이라 <b>쓰기 증폭이 작다</b>. 대신 같은 키의 여러 버전이 여러 런에 오래 남아 <b>공간</b>을 더 쓰고, 점 조회가 확인할 런도 많다.</li>
+      <li><span class="term">단계 계층 컴팩션</span><span class="en">(leveled compaction)</span>: 앞 절의 방식이다. 단계 안에서는 키 범위가 겹치지 않게 유지하므로 단계마다 확인할 파일이 많아야 하나다. 읽기와 공간이 좋다. 대신 위 단계의 파일 하나를 내릴 때마다 아래 단계의 겹치는 파일들(대략 T개)을 함께 다시 쓰므로 <b>쓰기 증폭이 크다</b>.</li>
+    </ul>
+    <p>세 가지 증폭을 정확히 정의하자. <b>쓰기 증폭</b>은 디스크에 쓴 데이터 양 ÷ 사용자가 쓴 데이터 양, <b>읽기 증폭</b>은 점 조회 하나가 확인하는 정렬된 런(파일 묶음)의 수, <span class="term">공간 증폭</span><span class="en">(space amplification)</span>은 디스크에 있는 항목 수 ÷ 살아 있는 키의 수다. 아래 시뮬레이터는 두 전략에 같은 쓰기 10,000번을 넣고 이 세 값을 실제로 잰다(항목 개수로 센다).</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:600px" role="img" aria-label="쓰기 10,000번 뒤 단계 계층은 L1부터 단계마다 크기가 네 배씩 커지는 모양이고, 크기 계층은 크기가 다른 런 몇 개가 쌓인 모양이다">
+<text x="20" y="24" class="t" style="font-weight:700">단계 계층(leveled)</text><text x="420" y="24" class="t" style="font-weight:700">크기 계층(size-tiered)</text><text x="20" y="58" class="t-mono" style="font-size:12px">L0</text><rect x="52" y="44" width="2" height="20" rx="3" class="f-acc-soft s-acc"/><text x="60" y="58" class="t-dim t-mono" style="font-size:11px">0 · 파일 0</text><text x="20" y="96" class="t-mono" style="font-size:12px">L1</text><rect x="52" y="82" width="19" height="20" rx="3" class="f-acc-soft s-acc"/><text x="77" y="96" class="t-dim t-mono" style="font-size:11px">400 · 파일 4</text><text x="20" y="134" class="t-mono" style="font-size:12px">L2</text><rect x="52" y="120" width="75" height="20" rx="3" class="f-acc-soft s-acc"/><text x="133" y="134" class="t-dim t-mono" style="font-size:11px">1,600 · 파일 16</text><text x="20" y="172" class="t-mono" style="font-size:12px">L3</text><rect x="52" y="158" width="300" height="20" rx="3" class="f-acc-soft s-acc"/><text x="60" y="172" class="t-dim t-mono" style="font-size:11px">6,400 · 파일 64</text><text x="20" y="210" class="t-mono" style="font-size:12px">L4</text><rect x="52" y="196" width="75" height="20" rx="3" class="f-acc-soft s-acc"/><text x="133" y="210" class="t-dim t-mono" style="font-size:11px">1,600 · 파일 16</text><text x="420" y="58" class="t-mono" style="font-size:12px">런 1</text><rect x="470" y="44" width="19" height="20" rx="3" class="f-acc2-soft s-line"/><text x="495" y="58" class="t-dim t-mono" style="font-size:11px">400 · 계층 1</text><text x="420" y="96" class="t-mono" style="font-size:12px">런 2</text><rect x="470" y="82" width="75" height="20" rx="3" class="f-acc2-soft s-line"/><text x="551" y="96" class="t-dim t-mono" style="font-size:11px">1,600 · 계층 2</text><text x="420" y="134" class="t-mono" style="font-size:12px">런 3</text><rect x="470" y="120" width="75" height="20" rx="3" class="f-acc2-soft s-line"/><text x="551" y="134" class="t-dim t-mono" style="font-size:11px">1,600 · 계층 2</text><text x="420" y="172" class="t-mono" style="font-size:12px">런 4</text><rect x="470" y="158" width="300" height="20" rx="3" class="f-acc2-soft s-line"/><text x="478" y="172" class="t-dim t-mono" style="font-size:11px">6,400 · 계층 3</text>
+      </svg></div>
+      <figcaption><b>그림 12-4.</b> 서로 다른 키 10,000개를 넣은 뒤의 모양(멤테이블 100, T = 4, 아래 시뮬레이터와 같은 설정). 막대 길이는 항목 수에 비례한다. 단계 계층은 L1부터 단계마다 한도가 4배씩 커지고 단계 안의 파일이 겹치지 않는다. 맨 아래 L4는 L3가 한도(6,400)를 넘을 때마다 파일을 내려받기 시작한 단계라 아직 작다. 크기 계층은 크기가 계층별로 다른 런 몇 개로 이루어지고, 런끼리는 키 범위가 겹친다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-compact">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>두 컴팩션 전략에 같은 쓰기를 넣으면</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-cp"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>크기 비 T <output id="cp-t-out"></output></span><input type="range" id="cp-t" min="2" max="10" value="4"></label>
+          <div class="ctrl"><span>작업</span><div class="seg" id="cp-w"><button data-value="0" class="on">삽입만(키 10,000개)</button><button data-value="2000">갱신 많음(키 2,000개)</button></div></div>
+        </div>
+      </div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>단계 계층</span><span><i style="background:var(--c2)"></i>크기 계층</span><span><i style="background:var(--text-faint)"></i>살아 있는 키 수(점선)</span></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="cmp-tab" id="cp-tab"></table></div></div>
+      <div class="sim-note"><b>해볼 것:</b> ① 삽입만 할 때 쓰기 증폭을 비교하자. 크기 계층이 훨씬 작다. ② ‘갱신 많음’으로 바꾸면 크기 계층의 디스크 항목이 살아 있는 키보다 훨씬 많아진다(공간 증폭). ③ T를 키우면 크기 계층은 쓰기가 더 줄고 런이 더 많아진다. 모형: 쓰기 10,000번, 멤테이블 100, 단계 계층은 L0 파일 4개에서 컴팩션·L1 한도 400·파일 하나에 항목 100개, 크기 계층은 같은 계층의 런이 T개면 병합한다. 위 그림은 쓰기 증폭(디스크에 쓴 항목 ÷ 사용자 쓰기), 아래 그림은 디스크의 항목 수다.</div>
+    </div>
+    <p>삽입만 하는 작업에서 T = 4면 단계 계층의 쓰기 증폭은 7.45, 크기 계층은 3.60이다. 갱신이 많은 작업(키 2,000개에 쓰기 10,000번)에서 T = 10이면 단계 계층의 공간 증폭은 1.25, 크기 계층은 3.97이고, 크기 계층은 점 조회 하나가 확인할 정렬된 런이 16개다. 단계 계층은 맨 아래 단계가 데이터의 대부분을 담고 위 단계들은 그 1/T, 1/T², …이므로, 옛 버전이 차지할 수 있는 공간이 전체의 1/T 정도에 그친다. 크기 계층은 같은 키의 버전들이 여러 런에 퍼져 있어도 그 런들이 T개 모일 때까지 병합되지 않는다.</p>
+    <div class="callout deep"><strong>더 알아보기: 실제 시스템의 설정</strong><p>LevelDB는 단계 계층 컴팩션을 쓰며, L0 파일이 4개가 되면 컴팩션을 시작하고 L1의 한도는 10 MB, 그 아래 단계는 10배씩 커진다. LevelDB에서 갈라져 나온 RocksDB도 기본은 단계 계층(크기 비 10)이고, 크기 계층 계열인 유니버설 컴팩션과 오래된 파일부터 지우는 FIFO 컴팩션도 고를 수 있다. Cassandra는 테이블마다 크기 계층(STCS), 단계 계층(LCS), 시간 창(TWCS) 전략 중에서 고른다. 실제 컴팩션은 여러 스레드로 나눠 돌고, 한 번에 쓰는 양을 조절해 읽기와 대역폭을 나눠 쓴다.</p></div>
+  </section>
+
+  <section id="tombstone">
+    <h2>삭제와 묘비</h2>
+    <p>SSTable은 고치지 않는다. 그러면 <code>delete(k)</code>는 어떻게 할까? 옛 값이 든 파일에서 k를 지울 수 없으므로, 대신 “k는 지워졌다”는 표시를 새로 쓴다. 이것을 <span class="term">묘비</span><span class="en">(tombstone)</span>라고 한다. 묘비는 보통의 쓰기처럼 멤테이블에 들어가 플러시되고, 읽기 경로에서 묘비를 먼저 만나면 그 아래의 옛 값은 무시하고 ‘없음’이라고 답한다.</p>
+    <p>묘비는 언제 버려도 될까? 묘비의 일은 아래쪽 어딘가의 옛 값을 가리는 것이다. 그러므로 <b>묘비보다 오래된 데이터가 더 이상 어디에도 없을 때</b>, 곧 컴팩션이 묘비를 가장 아래 단계(그 키의 옛 값이 있을 수 있는 마지막 곳)까지 데려가 옛 값과 함께 병합할 때에야 버릴 수 있다. 그 전에 버리면 가려 두었던 옛 값이 다시 보인다. 지운 데이터가 <b>되살아나는</b> 것이다.</p>
+    <div class="sim" id="sim-tomb">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>묘비가 사라지기까지: 지운 값이 되살아나는 경우</h3></div>
+      <div class="sim-view" id="tb-view"></div>
+      <div class="vars" id="tb-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>컴팩션의 묘비 처리</span><div class="seg" id="tb-mode"><button data-value="ok" class="on">맨 아래 단계에서만 버린다(올바름)</button><button data-value="early">병합할 때마다 버린다(잘못됨)</button></div></div>
+        <div class="stepper" id="tb-step"></div>
+      </div>
+      <div class="practice-msg" id="tb-msg"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">지금 get(5)</span><span class="v" id="tb-o1">—</span></div>
+        <div class="stat"><span class="k">키 5의 버전이 있는 곳</span><span class="v" id="tb-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 올바른 방식으로 끝까지 재생하면 del 5 뒤로 get(5)는 늘 ‘없음’이고, 마지막에는 묘비와 옛 값이 함께 사라진다. ② ‘병합할 때마다 버린다’로 바꾸면 묘비가 L1로 내려가며 버려지는 순간 L2의 옛 값 v1이 다시 보인다. 작업: put 5 뒤에 다른 키 7개, del 5, 다른 키 7개(멤테이블 2, L0 파일 2개에서 컴팩션, T = 2).</div>
+    </div>
+    <p>분산 시스템에서는 시간 조건이 하나 더 붙는다. Cassandra는 복제본 하나가 묘비를 받지 못한 채 잠시 꺼져 있을 수 있으므로, 묘비를 만들고 gc_grace_seconds(기본 864,000초, 10일)가 지나기 전에는 컴팩션이 묘비를 버리지 않는다. 그 사이에 복구 작업으로 모든 복제본이 묘비를 받아야 한다(복제는 <a href="replication.html">19장</a>). 또 묘비가 많이 쌓인 구간을 범위 질의로 읽으면, 결과에 나오지 않을 묘비를 수없이 건너뛰느라 느려진다. 큐처럼 앞에서 계속 지우는 작업이 LSM 트리에서 느려지기 쉬운 이유다.</p>
+  </section>
+
+  <section id="rum">
+    <h2>증폭의 맞바꿈과 LSM을 쓰는 시스템</h2>
+    <p>지금까지 센 세 값은 서로 당긴다. 쓰기 증폭을 줄이려고 병합을 미루면 런이 많아져 읽기 증폭과 공간 증폭이 커진다. 읽기를 줄이려고 자주 병합하면 쓰기 증폭이 커진다. 아타나술리스(Athanassoulis) 등은 2016년에 읽기(Read)·갱신(Update)·메모리 또는 공간(Memory) 비용 세 가지를 모두 최소로 만드는 접근 방법은 없다는 <span class="term">RUM 추측</span><span class="en">(RUM conjecture)</span>을 내놓았다. B+트리는 읽기를 우선한 쪽, 크기 계층 LSM은 쓰기를 우선한 쪽, 단계 계층 LSM은 그 사이다.</p>
+    <div class="formula">\[ L \approx \log_{T} \frac{N}{M}, \qquad W_{\text{단계}} \sim T \cdot L, \qquad W_{\text{크기}} \sim L, \qquad R_{\text{단계}} \sim L, \qquad R_{\text{크기}} \sim T \cdot L \]<div class="where">N은 데이터 크기, M은 멤테이블 크기, L은 단계(계층) 수, W는 쓰기 증폭, R은 블룸 필터 없이 점 조회가 확인하는 런 수의 어림이다. 단계 계층은 단계마다 아래 단계의 겹치는 파일 약 T개를 다시 쓰고, 크기 계층은 계층마다 한 번 병합되지만 계층마다 런이 최대 T개 쌓인다. 상수와 L0, 작은 데이터에서의 효과는 뺐다.</div></div>
+    <div class="sim" id="sim-rum">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>크기 비 T를 바꿔 가며 잰 쓰기 증폭과 읽기 증폭</h3></div>
+      <div class="sim-view"><canvas id="cv-rum"></canvas></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>단계 계층</span><span><i style="background:var(--c2)"></i>크기 계층</span><span>실선 = 쓰기 증폭, 점선 = 확인할 런 수(쓰기 중 최댓값)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>작업</span><div class="seg" id="rm-w"><button data-value="0" class="on">삽입만</button><button data-value="2000">갱신 많음</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">잰 설정</span><span class="v" id="rm-o1">—</span></div>
+        <div class="stat"><span class="k">T = 10에서 쓰기 증폭(단계 / 크기)</span><span class="v" id="rm-o2">—</span></div>
+        <div class="stat"><span class="k">T = 10에서 런 수(단계 / 크기)</span><span class="v" id="rm-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 화면에 보이면 T = 2부터 10까지 두 전략을 차례로 실제로 돌려(설정 하나에 쓰기 10,000번) 점을 찍는다. 크기 계층의 실선(쓰기)은 대체로 T가 커질수록 내려가고 점선(런 수)은 올라간다. 단계 계층은 런 수가 5~8개에 머무는 대신 쓰기 증폭이 크다. ‘갱신 많음’에서는 T = 2일 때 두 전략의 쓰기 증폭이 비슷하다. 모형은 위 시뮬레이터와 같다. 데이터가 작아 단계 수가 몇 개뿐이고, T를 키우면 단계 수가 줄어 단계 계층의 쓰기 증폭은 T에 따라 크게 변하지 않는다. 그래서 어림 식의 모양이 그대로 나오지는 않는다.</div>
+    </div>
+    <p>LSM 트리는 쓰기가 많은 시스템에서 널리 쓰인다. 구글의 Bigtable과 그 설계를 따른 HBase(멤테이블에 해당하는 MemStore와 SSTable에 해당하는 HFile), Cassandra, LevelDB와 RocksDB가 대표적이다. RocksDB는 다른 데이터베이스의 저장 엔진으로도 쓰여, MySQL용 저장 엔진 MyRocks가 그 예다. 반대로 PostgreSQL과 MySQL의 기본 저장 엔진 InnoDB는 B+트리를 쓴다.</p>
+    <ol class="steps-box">
+      <li><b>쓰기와 읽기의 비율을 잰다.</b> 쓰기가 읽기보다 훨씬 많고 키가 흩어져 들어온다면(로그, 이벤트, 시계열, 메시지) LSM 트리를 생각한다. 읽기가 대부분이고 범위 질의가 많으면 B+트리가 단순하다.</li>
+      <li><b>점 조회인지 범위 질의인지 본다.</b> 점 조회는 블룸 필터로 거의 한 번의 읽기에 끝난다. 범위 질의가 많으면 확인할 런이 적은 단계 계층이 낫다.</li>
+      <li><b>컴팩션 전략을 고른다.</b> 쓰기 대역폭이나 SSD 수명이 걱정이면 크기 계층, 읽기 지연과 디스크 공간이 중요하면 단계 계층, 시간 순으로 들어와 오래된 것부터 통째로 버리는 데이터면 시간 창(또는 FIFO) 방식이다.</li>
+      <li><b>블룸 필터의 비트를 정한다.</b> 키당 10비트면 거짓 양성률 약 1%다. 필터 전체가 메모리에 들어가는지 계산한다.</li>
+      <li><b>삭제 패턴을 확인한다.</b> 많이 지우고 그 구간을 다시 읽는 작업은 묘비 때문에 느려질 수 있다. 시간 단위로 통째로 버릴 수 있게 데이터를 나누는 편이 낫다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>B+트리는 제자리 갱신이라 흩어진 키의 삽입마다 임의 I/O가 들고, LSM 트리는 쓰기를 멤테이블에 모아 정렬된 불변 파일(SSTable)로 순차로 내려 쓴다. 이 책의 가정으로 HDD에서 초당 50건 대 100,000건의 차이다.</li>
+    <li>쓰기는 WAL에 덧붙이고 멤테이블에 넣는다. 멤테이블이 차면 L0 SSTable로 플러시하고, 컴팩션이 겹치는 파일들을 병합하며 같은 키는 가장 최근 값만 남긴다.</li>
+    <li>점 조회는 멤테이블 → L0(최근 파일부터) → L1 → L2 … 순서로 보다가 처음 찾은 버전에서 멈춘다. 파일마다 키 범위와 블룸 필터로 읽을지 정한다.</li>
+    <li>블룸 필터의 거짓 양성률은 (1 − e<sup>−kn/m</sup>)<sup>k</sup>이고, 최적 k는 (m/n) ln 2다. 키당 10비트·k = 7이면 약 0.82%이며 거짓 음성은 없다.</li>
+    <li>쓰기 증폭은 디스크에 쓴 양 ÷ 사용자가 쓴 양, 읽기 증폭은 점 조회가 확인하는 런 수, 공간 증폭은 디스크의 항목 ÷ 살아 있는 키다.</li>
+    <li>크기 계층 컴팩션은 쓰기 증폭이 작고 읽기·공간 증폭이 크며, 단계 계층은 그 반대다. 세 가지를 동시에 최소로 할 수 없다(RUM 추측).</li>
+    <li>삭제는 묘비로 기록하며, 묘비보다 오래된 버전이 남아 있을 수 있는 동안에는 버리면 안 된다. 일찍 버리면 지운 값이 되살아난다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>LSM 트리에서 키 k의 값이 L2의 SSTable에 v1, L0의 SSTable에 v2(더 최근)로 있고 멤테이블에는 없다. get(k)의 결과와 읽는 순서로 맞는 것은?</p><div class="opts">
+      <button class="opt">L2부터 읽어 v1을 반환한다</button><button class="opt" data-correct>L0에서 v2를 찾고 멈춘다. L2는 읽지 않는다</button><button class="opt">두 값을 모두 읽어 더 큰 값을 반환한다</button><button class="opt">L1을 먼저 읽어야 하므로 v1이다</button>
+    </div><div class="quiz-exp">최근 데이터는 위 단계에 있으므로 멤테이블 → L0 → L1 → L2 순서로 확인하고, 처음 찾은 버전이 가장 최근 버전이다. L0에서 v2를 찾으면 거기서 멈춘다. 값의 크기는 상관없고, L1은 범위가 맞는 파일이 있을 때만 L0 다음에 본다.</div></div>
+    <div class="quiz-q"><p>블룸 필터에 키 1,000개를 넣었고 비트 배열은 10,000비트다. 해시 함수 k를 몇 개로 하면 거짓 양성률이 가장 작은가?</p><div class="opts">
+      <button class="opt">1개. 비트를 적게 켜야 한다</button><button class="opt">20개. 많이 확인할수록 정확하다</button><button class="opt">10개. 키당 비트 수와 같게</button><button class="opt" data-correct>7개. (m/n) ln 2 ≈ 6.9</button>
+    </div><div class="quiz-exp">k* = (m/n) ln 2 = 10 × 0.693 ≈ 6.9이므로 7개다. 이때 비트의 약 절반이 1이고 거짓 양성률은 약 0.82%다. k = 1이면 약 9.5%, k가 너무 크면 배열이 1로 가득 차 다시 나빠진다.</div></div>
+    <div class="quiz-q"><p>블룸 필터가 “있을 수도 있다”고 답했다. 무엇을 알 수 있나?</p><div class="opts">
+      <button class="opt" data-correct>키가 파일에 있을 수도, 없을 수도 있다. 데이터 블록을 읽어 봐야 안다</button><button class="opt">키가 파일에 반드시 있다</button><button class="opt">키가 파일에 반드시 없다</button><button class="opt">키가 다른 파일에 있다</button>
+    </div><div class="quiz-exp">“있을 수도 있다”는 k개 비트가 모두 1이라는 뜻일 뿐이고, 다른 키들이 그 비트를 켰을 수 있다(거짓 양성). 확실한 쪽은 “없다”는 답이다. 비트 하나라도 0이면 그 키를 넣은 적이 없다.</div></div>
+    <div class="quiz-q"><p>쓰기가 매우 많고 같은 키를 거의 다시 쓰지 않는 로그 수집 시스템에서, SSD의 쓰기 양을 줄이는 것이 가장 중요하다. 어느 컴팩션이 알맞은가?</p><div class="opts">
+      <button class="opt">단계 계층. 공간 증폭이 작다</button><button class="opt">컴팩션을 아예 하지 않는다</button><button class="opt" data-correct>크기 계층. 데이터 하나가 병합되는 횟수가 계층 수 정도라 쓰기 증폭이 작다</button><button class="opt">어느 것이든 쓰기 양은 같다</button>
+    </div><div class="quiz-exp">크기 계층은 비슷한 크기의 런이 T개 모였을 때만 병합하므로 쓰기 증폭이 계층 수 정도다. 단계 계층은 파일 하나를 내릴 때마다 아래 단계의 겹치는 파일 여럿을 다시 써서 쓰기 증폭이 크다. 같은 키를 다시 쓰지 않으니 크기 계층의 약점인 공간 증폭도 작다. 컴팩션을 하지 않으면 런이 끝없이 늘어 읽기가 망가진다.</div></div>
+    <div class="quiz-q"><p>사용자가 1 GB를 썼고, WAL에 1 GB, 플러시로 1 GB, 컴팩션으로 모두 6 GB가 디스크에 쓰였다. WAL까지 넣은 쓰기 증폭은?</p><div class="opts">
+      <button class="opt">6</button><button class="opt">7</button><button class="opt" data-correct>8</button><button class="opt">1</button>
+    </div><div class="quiz-exp">디스크에 쓴 양은 1 + 1 + 6 = 8 GB이고 사용자가 쓴 양은 1 GB이므로 8이다. WAL을 빼고 세면 7이다. 쓰기 증폭을 비교할 때는 무엇을 넣었는지 밝혀야 한다.</div></div>
+    <div class="quiz-q"><p>컴팩션이 묘비를 L0에서 L1로 내리며 바로 버렸다. L2에는 같은 키의 옛 값이 남아 있다. 무엇이 문제인가?</p><div class="opts">
+      <button class="opt">문제없다. 묘비는 이미 할 일을 했다</button><button class="opt">디스크 공간이 낭비된다</button><button class="opt">읽기가 조금 느려진다</button><button class="opt" data-correct>get이 L2의 옛 값을 찾아 지운 데이터가 되살아난다</button>
+    </div><div class="quiz-exp">묘비는 아래의 옛 값을 가리는 역할이다. 옛 값이 L2에 남아 있는데 묘비가 사라지면, 읽기 경로가 L2에서 옛 값을 찾아 돌려준다. 묘비는 그 키의 더 오래된 버전이 있을 수 있는 마지막 단계까지 내려가 함께 병합될 때 버린다.</div></div>
+    <div class="quiz-q"><p>L0에 파일 4개, L1~L3에 파일이 있는 단계 계층 LSM에서 블룸 필터 없이 없는 키를 찾는다. 키 범위가 맞는 파일을 모두 읽는다면 최악의 경우 데이터 블록을 몇 번 읽나?</p><div class="opts">
+      <button class="opt">1번</button><button class="opt">3번</button><button class="opt" data-correct>7번</button><button class="opt">L1~L3의 파일 수를 모두 더한 만큼</button>
+    </div><div class="quiz-exp">L0의 파일끼리는 범위가 겹치므로 4개 모두 후보이고, L1~L3에서는 단계마다 범위가 맞는 파일이 많아야 하나라 3개다. 합쳐 7번이다. 키당 10비트 블룸 필터가 있으면 기대 읽기는 7 × 0.0082 ≈ 0.06번으로 줄어든다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function hash32(x, seed) {
+    let h = (Math.imul(x | 0, 0x9e3779b1) ^ seed) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  function bloomPositions(key, m, k) {
+    const h1 = hash32(key, 0x2545f491), h2 = hash32(key, 0x6c8e9cf5) | 1, out = [];
+    for (let i = 0; i < k; i++) out.push(((h1 + Math.imul(i, h2)) >>> 0) % m);
+    return out;
+  }
+  function bloomBuild(keys, m, k) {
+    const bits = new Uint8Array(Math.max(1, m));
+    keys.forEach((x) => bloomPositions(x, bits.length, k).forEach((p) => { bits[p] = 1; }));
+    return { bits, m: bits.length, k };
+  }
+  function bloomMaybe(f, key) {
+    return bloomPositions(key, f.m, f.k).every((p) => f.bits[p] === 1);
+  }
+  function bloomTheory(m, n, k) {
+    return m <= 0 ? 1 : Math.pow(1 - Math.exp((-k * n) / m), k);
+  }
+  function bloomExperiment(n, bitsPerKey, k, tests, seed) {
+    const r = DB.rng(seed), keys = new Set();
+    while (keys.size < n) keys.add(Math.floor(r() * 1e9) * 2);
+    const f = bloomBuild([...keys], Math.round(n * bitsPerKey), k);
+    let fp = 0;
+    for (let i = 0; i < tests; i++) if (bloomMaybe(f, Math.floor(r() * 1e9) * 2 + 1)) fp++;
+    let ones = 0;
+    for (let i = 0; i < f.m; i++) ones += f.bits[i];
+    return { fpr: fp / tests, fp, tests, fill: ones / f.m };
+  }
+  function lsmNew(o) {
+    return { o: Object.assign({ memCap: 4, l0Trigger: 4, T: 10, fileCap: 4, strategy: "leveled", dropEarly: false, bitsPerKey: 10, bloomK: 7 }, o || {}),
+      seq: 0, mem: new Map(), wal: [], levels: [[]], nextId: 1, ptr: [], written: 0, user: 0, flushes: 0, compactions: 0 };
+  }
+  function lsmTable(S, ents, level) {
+    const keys = ents.map((e) => e[0]), m = Math.max(8, Math.round(keys.length * S.o.bitsPerKey));
+    return { id: S.nextId++, level, ents, min: keys[0], max: keys[keys.length - 1], bloom: bloomBuild(keys, m, S.o.bloomK) };
+  }
+  function lsmMerge(tables, dropTomb) {
+    const best = new Map();
+    tables.forEach((t) => t.ents.forEach((e) => { const b = best.get(e[0]); if (!b || e[1] > b[1]) best.set(e[0], e); }));
+    return [...best.values()].filter((e) => !(dropTomb && e[2] === null)).sort((a, b) => a[0] - b[0]);
+  }
+  function lsmSize(list) {
+    return list.reduce((a, t) => a + t.ents.length, 0);
+  }
+  function lsmPush(S, i, ins) {
+    const o = S.o, L = S.levels;
+    if (!L[i + 1]) L.push([]);
+    const lo = Math.min(...ins.map((t) => t.min)), hi = Math.max(...ins.map((t) => t.max));
+    const over = L[i + 1].filter((t) => t.max >= lo && t.min <= hi), deeper = L.slice(i + 2).some((l) => l.length);
+    const drop = o.dropEarly || !deeper, ents = lsmMerge(ins.concat(over), drop), out = [];
+    for (let a = 0; a < ents.length; a += o.fileCap) out.push(lsmTable(S, ents.slice(a, a + o.fileCap), i + 1));
+    L[i] = L[i].filter((t) => !ins.includes(t));
+    L[i + 1] = L[i + 1].filter((t) => !over.includes(t)).concat(out).sort((a, b) => a.min - b.min);
+    S.written += ents.length; S.compactions++;
+    return { kind: "compact", from: ins.concat(over).map((t) => t.id), to: out.map((t) => t.id), level: i, outLevel: i + 1, written: ents.length, dropped: drop };
+  }
+  function lsmCompactOnce(S) {
+    const o = S.o, L = S.levels;
+    if (o.strategy === "tiered") {
+      const runs = L[0], byTier = new Map();
+      runs.forEach((t, i) => { if (!byTier.has(t.tier)) byTier.set(t.tier, []); byTier.get(t.tier).push(i); });
+      for (const [tier, idx] of [...byTier.entries()].sort((a, b) => a[0] - b[0])) {
+        if (idx.length < o.T) continue;
+        const ins = idx.map((i) => runs[i]), oldest = idx[idx.length - 1] === runs.length - 1;
+        const ents = lsmMerge(ins, o.dropEarly || oldest), out = [];
+        if (ents.length) { const t = lsmTable(S, ents, 0); t.tier = tier + 1; out.push(t); }
+        runs.splice(idx[0], idx.length, ...out);
+        S.written += ents.length; S.compactions++;
+        return { kind: "compact", from: ins.map((t) => t.id), to: out.map((t) => t.id), level: tier, outLevel: tier + 1, written: ents.length, dropped: o.dropEarly || oldest };
+      }
+      return null;
+    }
+    const cap = (i) => o.l0Trigger * o.memCap * Math.pow(o.T, i - 1);
+    if (L[0].length >= o.l0Trigger) return lsmPush(S, 0, L[0].slice());
+    for (let i = 1; i < L.length; i++) {
+      if (lsmSize(L[i]) > cap(i)) {
+        const p = S.ptr[i], f = L[i].find((t) => p == null || t.min > p) || L[i][0];
+        S.ptr[i] = f.max;
+        return lsmPush(S, i, [f]);
+      }
+    }
+    return null;
+  }
+  function lsmFlush(S) {
+    const ents = [...S.mem.entries()].map(([k, [seq, v]]) => [k, seq, v]).sort((a, b) => a[0] - b[0]);
+    if (!ents.length) return null;
+    const t = lsmTable(S, ents, 0);
+    t.tier = 0;
+    S.levels[0].unshift(t); S.mem = new Map(); S.wal = []; S.written += ents.length; S.flushes++;
+    return { kind: "flush", to: [t.id], written: ents.length };
+  }
+  function lsmWrite(S, k, v, cb) {
+    S.seq++; S.user++; S.wal.push([k, S.seq, v]); S.mem.set(k, [S.seq, v]);
+    const ev = [{ kind: v === null ? "del" : "put", k, v, seq: S.seq }];
+    if (cb) cb(ev[0]);
+    if (S.mem.size >= S.o.memCap) {
+      ev.push(lsmFlush(S)); if (cb) cb(ev[1]);
+      for (let g = 0; g < 1000; g++) { const e = lsmCompactOnce(S); if (!e) break; ev.push(e); if (cb) cb(e); }
+    }
+    return ev;
+  }
+  function lsmGet(S, k, useBloom) {
+    const path = [];
+    if (S.mem.has(k)) { const v = S.mem.get(k)[1]; path.push({ where: "mem", hit: true }); return { found: v !== null, value: v, path, reads: 0, tomb: v === null }; }
+    path.push({ where: "mem", hit: false });
+    const order = S.o.strategy === "tiered" ? S.levels[0].map((t) => [t, 0]) : S.levels.flatMap((l, i) => (i === 0 ? l : l.filter((t) => t.min <= k && k <= t.max)).map((t) => [t, i]));
+    let reads = 0;
+    for (const [t, lv] of order) {
+      if (!(t.min <= k && k <= t.max)) { path.push({ id: t.id, level: lv, skip: "range" }); continue; }
+      if (useBloom && !bloomMaybe(t.bloom, k)) { path.push({ id: t.id, level: lv, skip: "bloom" }); continue; }
+      reads++;
+      const e = t.ents.find((x) => x[0] === k);
+      path.push({ id: t.id, level: lv, read: true, hit: !!e });
+      if (e) return { found: e[2] !== null, value: e[2], path, reads, tomb: e[2] === null };
+    }
+    return { found: false, value: null, path, reads, tomb: false };
+  }
+  function lsmStats(S) {
+    const all = S.levels.flat(), disk = lsmSize(all), live = new Map();
+    all.forEach((t) => t.ents.forEach((e) => { const b = live.get(e[0]); if (!b || e[1] > b[1]) live.set(e[0], e); }));
+    S.mem.forEach(([seq, v], k) => { const b = live.get(k); if (!b || seq > b[1]) live.set(k, [k, seq, v]); });
+    const liveN = [...live.values()].filter((e) => e[2] !== null).length;
+    const runs = S.o.strategy === "tiered" ? S.levels[0].length : S.levels[0].length + S.levels.slice(1).filter((l) => l.length).length;
+    return { disk, live: liveN, wa: S.user ? S.written / S.user : 0, sa: liveN ? disk / liveN : 0, runs, levels: S.levels.map((l) => ({ files: l.length, size: lsmSize(l) })) };
+  }
+  function compactSim(o) {
+    const S = lsmNew(Object.assign({ bitsPerKey: 0, bloomK: 1 }, o)), r = DB.rng(o.seed || 1), U = o.U, N = o.N, every = Math.max(1, Math.floor(N / 100)), series = [];
+    let maxSa = 0, maxRuns = 0;
+    for (let i = 1; i <= N; i++) {
+      lsmWrite(S, 1 + Math.floor(r() * (U || 1e9)), 1);
+      if (i % every === 0 || i === N) {
+        const st = lsmStats(S);
+        series.push({ i, disk: st.disk, live: st.live, written: S.written, runs: st.runs });
+        if (i > N / 5) maxSa = Math.max(maxSa, st.sa);
+        maxRuns = Math.max(maxRuns, st.runs);
+      }
+    }
+    return Object.assign(lsmStats(S), { series, maxSa, maxRuns, compactions: S.compactions, flushes: S.flushes, S });
+  }
+  function lsmSnap(S) {
+    return { mem: [...S.mem.entries()].map(([k, [seq, v]]) => [k, seq, v]).sort((a, b) => a[0] - b[0]), wal: S.wal.map((e) => e.slice()),
+      levels: S.levels.map((l) => l.map((t) => ({ id: t.id, min: t.min, max: t.max, tier: t.tier, ents: t.ents.map((e) => e.slice()) }))), written: S.written, user: S.user, flushes: S.flushes, compactions: S.compactions };
+  }
+  function parseOps(text) {
+    const ops = [], parts = String(text).split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+    for (const p of parts) {
+      const m = /^(put|del|delete)\s+(\d{1,3})$/i.exec(p);
+      if (!m) return { ok: false, error: `‘${p}’를 읽지 못했다. put 12, del 7처럼 쓰고 키는 0~999의 정수다.` };
+      ops.push({ op: /^put$/i.test(m[1]) ? "put" : "del", k: Number(m[2]) });
+    }
+    if (ops.length > 200) return { ok: false, error: "작업은 200개까지만 받는다." };
+    return { ok: true, ops };
+  }
+  function lsmTrace(ops, o) {
+    const S = lsmNew(o), steps = [{ ev: null, snap: lsmSnap(S) }];
+    ops.forEach((op) => lsmWrite(S, op.k, op.op === "del" ? null : "v" + (S.seq + 1), (ev) => steps.push({ ev, snap: lsmSnap(S) })));
+    return { S, steps };
+  }
+  function randomOps(seed, n, K, delFrac) {
+    const r = DB.rng(seed), ops = [];
+    for (let i = 0; i < n; i++) ops.push({ op: i > 4 && r() < delFrac ? "del" : "put", k: 1 + Math.floor(r() * K) });
+    return ops;
+  }
+  function guessProblem(seed) {
+    const o = { memCap: 3, l0Trigger: 3, T: 3, fileCap: 3 };
+    for (let g = 0; g < 50; g++) {
+      const ops = randomOps(seed * 31 + g, 34, 40, 0.15), S = lsmNew(o);
+      ops.forEach((op) => lsmWrite(S, op.k, op.op === "del" ? null : "v" + (S.seq + 1)));
+      const r = DB.rng(seed * 7 + g), ks = [];
+      for (let k = 1; k <= 40; k++) if (!S.mem.has(k)) ks.push(k);
+      const want = r() < 0.75, cand = ks.filter((k) => { const x = lsmGet(S, k, false); return x.reads >= 2 && (x.found || x.tomb) === want; });
+      if (S.levels[0].length >= 1 && S.levels.length >= 3 && cand.length) {
+        const k = cand[Math.floor(r() * cand.length)], res = lsmGet(S, k, false);
+        return { S, k, expect: res.path.filter((p) => p.read).map((p) => p.id), res };
+      }
+    }
+    return null;
+  }
+  function judgeGuess(prob, done, id) {
+    const S = prob.S, k = prob.k, next = prob.expect[done.length], t = S.levels.flat().find((x) => x.id === id);
+    if (next === undefined) return { ok: false, last: true, why: "이미 답이 정해졌다. 더 읽을 SSTable이 없다." };
+    if (id === next) return { ok: true, last: done.length + 1 === prob.expect.length, why: "" };
+    if (!t) return { ok: false, why: "없는 SSTable이다." };
+    if (done.includes(id)) return { ok: false, why: `F${id}는 이미 읽었다.` };
+    if (!(t.min <= k && k <= t.max)) return { ok: false, why: `F${id}의 키 범위 [${t.min}, ${t.max}]에 ${k}가 없어 읽지 않는다.` };
+    const order = prob.res.path.filter((p) => p.id !== undefined).map((p) => p.id), lv = S.levels.findIndex((l) => l.includes(t));
+    if (order.indexOf(id) < 0) return { ok: false, why: `F${id}까지 내려가기 전에 위쪽 파일에서 ${k}를 찾아 멈춘다.` };
+    return { ok: false, why: `F${next}가 F${id}보다 최근 데이터라 먼저 읽는다.` + (lv === 0 ? " L0는 최근 파일(왼쪽)부터 본다." : " 위 단계부터 차례로 본다.") };
+  }
+
+  /* ---------- 화면 도우미 ---------- */
+  const keyHtml = (e, hl) => `<span class="${e[2] === null ? "tb" : ""}${hl && hl(e) ? " hl" : ""}">${e[0]}${e[2] === null ? "✕" : ""}</span>`;
+  function lsmHtml(snap, o) {
+    o = o || {};
+    const cls = o.cls || (() => ""), tiered = o.tiered, rows = [];
+    const ents = (t) => (o.hideKeys ? "" : t.ents.map((e) => keyHtml(e, o.hl)).join(" "));
+    const box = (t) => (o.button ? `<button class="sst ${cls(t)}" data-id="${t.id}">` : `<div class="sst ${cls(t)}">`) + `<b>F${t.id} [${t.min}–${t.max}]</b>${ents(t)}` + (o.button ? "</button>" : "</div>");
+    if (o.wal) rows.push(["WAL", "덧붙인 순서", snap.wal.length ? `<div class="sst">${snap.wal.map((e) => keyHtml(e, o.hl)).join(" ")}</div>` : '<span class="lsm-empty">비어 있음</span>']);
+    if (!o.noMem) rows.push(["멤테이블", "키 순서", snap.mem.length ? `<div class="sst ${o.memCls || ""}">${snap.mem.map((e) => keyHtml(e, o.hl)).join(" ")}</div>` : '<span class="lsm-empty">비어 있음</span>']);
+    if (tiered) {
+      const tiers = [...new Set(snap.levels[0].map((t) => t.tier))].sort((a, b) => a - b);
+      tiers.forEach((tr) => rows.push(["계층 " + tr, "", snap.levels[0].filter((t) => t.tier === tr).map(box).join("")]));
+    } else snap.levels.forEach((l, i) => rows.push(["L" + i, i === 0 ? "최근 것이 왼쪽" : "", l.length ? l.map(box).join("") : '<span class="lsm-empty">비어 있음</span>']));
+    return '<div class="lsm">' + rows.map(([k, sub, body]) => `<div class="lsm-row"><span class="lsm-k">${k}${sub ? `<small>${sub}</small>` : ""}</span><div class="lsm-files">${body}</div></div>`).join("") + "</div>";
+  }
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", Array.isArray(line) ? line.includes(i) : i === line)); };
+  const msgTo = (id, t, c) => { const el = $(id); el.textContent = t; el.className = "practice-msg" + (c ? " " + c : ""); };
+
+  /* ---------- 쓰기 경로 ---------- */
+  {
+    let M = 4, steps = [], seed = 1;
+    const run = () => {
+      const p = parseOps($("fl-ops").value);
+      if (!p.ok) { msgTo("fl-msg", p.error, "bad"); steps = [{ ev: null, snap: lsmSnap(lsmNew({ memCap: M })) }]; sp.reset(); return; }
+      steps = lsmTrace(p.ops, { memCap: M, l0Trigger: 3, T: 3, fileCap: M }).steps;
+      msgTo("fl-msg", `작업 ${p.ops.length}개를 실행해 ${steps.length - 1}단계를 기록했다. 한 단계씩 넘겨 보자.`);
+      sp.reset();
+    };
+    const show = (k) => {
+      const st = steps[Math.min(k, steps.length - 1)], ev = st.ev, s = st.snap, last = steps[steps.length - 1].snap;
+      const fresh = new Set(ev && ev.to ? ev.to : []), hl = ev && (ev.kind === "put" || ev.kind === "del") ? (e) => e[1] === ev.seq : null;
+      $("fl-view").innerHTML = lsmHtml(s, { wal: true, hl, cls: (t) => (fresh.has(t.id) ? "new" : "") });
+      setCode("fl-code", !ev ? -1 : ev.kind === "flush" ? [2, 3] : ev.kind === "compact" ? (ev.level === 0 ? [4, 5] : [6, 7]) : [0, 1]);
+      const what = !ev ? "시작" : ev.kind === "put" ? `put ${ev.k}` : ev.kind === "del" ? `del ${ev.k}(묘비)` : ev.kind === "flush" ? `플러시 → F${ev.to.join(", F")}(항목 ${ev.written}개)` : `컴팩션 L${ev.level}→L${ev.outLevel}: F${ev.from.join(", F")} → F${ev.to.join(", F") || "(빈 결과)"}(항목 ${ev.written}개)`;
+      $("fl-vars").innerHTML = `<span>단계 <b>${k}</b></span><span>사건 <b>${what}</b></span><span>멤테이블 <b>${s.mem.length} / ${M}</b></span>`;
+      ST.stat("fl-o1", `${s.user} / ${last.user}`);
+      ST.stat("fl-o2", `${s.flushes} / ${s.compactions}`);
+      ST.stat("fl-o3", s.user ? `${s.written}(${ST.num(s.written / s.user, 2)})` : "0");
+    };
+    const sp = ST.stepper("fl-step", { total: () => Math.max(0, steps.length - 1), onStep: (k) => { if (steps.length) show(k); }, speed: 3 });
+    ST.range("fl-m", (v) => String(v), (v) => { M = v; run(); });
+    M = Number($("fl-m").value);
+    $("fl-run").onclick = run;
+    $("fl-rand").onclick = () => { seed++; $("fl-ops").value = randomOps(seed, 60, 40, 0.15).map((o) => o.op + " " + o.k).join(", "); run(); };
+    run();
+  }
+
+  /* ---------- 읽기 경로 ---------- */
+  {
+    let seed = 3, bits = 10, key = 22, S = null, res = null;
+    const build = () => {
+      S = lsmNew({ memCap: 4, l0Trigger: 3, T: 3, fileCap: 4, bitsPerKey: bits, bloomK: Math.max(1, Math.round(bits * Math.LN2)) });
+      randomOps(seed, 70, 60, 0.15).forEach((op) => lsmWrite(S, op.k, op.op === "del" ? null : "v" + (S.seq + 1)));
+    };
+    const show = (k) => {
+      if (!res) return;
+      const path = res.path, cur = path[Math.min(k, path.length) - 1], seen = path.slice(0, k), st = new Map();
+      seen.forEach((p) => { if (p.id !== undefined) st.set(p.id, p.skip === "range" ? "skip" : p.skip === "bloom" ? "bl skip" : p.hit ? "ok" : "warn"); });
+      if (cur && cur.id !== undefined) st.set(cur.id, (st.get(cur.id) || "") + " cur");
+      const memHit = k >= 1 && path[0].hit;
+      $("rd-view").innerHTML = lsmHtml(lsmSnap(S), { cls: (t) => st.get(t.id) || "", memCls: k >= 1 ? (memHit ? "ok cur" : "skip") : "", hl: (e) => e[0] === key });
+      const done = k >= path.length;
+      let line = -1;
+      if (k === 0) line = -1; else if (cur.where === "mem") line = cur.hit ? 0 : 1; else if (cur.skip === "range") line = 2; else if (cur.skip === "bloom") line = 3; else line = cur.hit ? [4, 5] : 4;
+      if (done && !res.path[res.path.length - 1].hit) line = 6;
+      setCode("rd-code", line);
+      const inR = seen.filter((p) => p.id !== undefined && p.skip !== "range").length, bl = seen.filter((p) => p.skip === "bloom").length, rd = seen.filter((p) => p.read).length;
+      $("rd-vars").innerHTML = `<span>k = <b>${key}</b></span><span>단계 <b>${k} / ${path.length}</b></span><span>지금 <b>${!cur ? "시작" : cur.where === "mem" ? "멤테이블" : `F${cur.id}(L${cur.level})`}</b></span>`;
+      ST.stat("rd-o1", String(inR)); ST.stat("rd-o2", bits ? String(bl) : "필터 없음"); ST.stat("rd-o3", `${rd}번`);
+      ST.stat("rd-o4", done ? (res.found ? `찾음(${res.value})` : res.tomb ? "없음(묘비)" : "없음") : "…");
+    };
+    const recalc = () => { res = lsmGet(S, key, bits > 0); sp.reset(); };
+    const sp = ST.stepper("rd-step", { total: () => (res ? res.path.length : 0), onStep: show, speed: 2 });
+    ST.range("rd-k", (v) => String(v), (v) => { key = v; recalc(); });
+    ST.seg("rd-bf", (v) => { bits = Number(v); build(); recalc(); });
+    key = Number($("rd-k").value);
+    $("rd-new").onclick = () => { seed++; build(); recalc(); };
+    build(); recalc();
+  }
+
+  /* ---------- 직접 해보기: 읽을 SSTable 고르기 ---------- */
+  {
+    let seed = 1, prob = null, done = [], right = 0, tries = 0, finished = false, hint = null;
+    const draw = () => {
+      const rd = new Set(done);
+      $("gs-view").innerHTML = lsmHtml(lsmSnap(prob.S), { button: true, noMem: true, hideKeys: !finished, cls: (t) => (rd.has(t.id) ? (finished && t.id === done[done.length - 1] && (prob.res.found || prob.res.tomb) ? "ok" : "warn") : hint === t.id ? "cur" : ""), hl: (e) => e[0] === prob.k });
+      $("gs-view").querySelectorAll("button.sst").forEach((b) => b.addEventListener("click", () => pick(Number(b.dataset.id))));
+      $("gs-q").innerHTML = `찾을 키: <code>get(${prob.k})</code>`;
+      ST.stat("gs-o1", `${right} / ${tries}`);
+      ST.stat("gs-o2", done.length ? done.map((d) => "F" + d).join(" → ") : "—");
+    };
+    const fresh = () => { prob = guessProblem(seed); done = []; finished = false; hint = null; msgTo("gs-msg", "블룸 필터는 없다고 하자. 멤테이블에는 k가 없다. 데이터 블록을 읽게 되는 파일을 읽는 순서대로 누르자."); draw(); };
+    const pick = (id) => {
+      if (finished) { msgTo("gs-msg", "다 풀었다. ‘새 문제’를 누르자."); return; }
+      tries++;
+      const j = judgeGuess(prob, done, id);
+      if (j.ok) {
+        right++; done.push(id); hint = null;
+        if (j.last) { finished = true; msgTo("gs-msg", prob.res.found ? `완성! F${id}에서 ${prob.k}의 값 ${prob.res.value}를 찾았다. 파일 ${done.length}개를 읽었다(키 목록을 펼쳐 보였다).` : prob.res.tomb ? `완성! F${id}에서 ${prob.k}의 묘비를 찾아 ‘없음’으로 답한다. 아래 파일의 옛 값은 보지 않는다.` : `완성! 범위가 맞는 파일 ${done.length}개를 다 읽었지만 ${prob.k}는 없다.`, "ok"); }
+        else msgTo("gs-msg", `맞다. F${id}의 블록을 읽었지만 ${prob.k}가 없다. 다음 파일은?`, "ok");
+      } else msgTo("gs-msg", "아니다. " + j.why, "bad");
+      draw();
+    };
+    $("gs-hint").onclick = () => { if (!finished) { hint = prob.expect[done.length]; msgTo("gs-msg", `다음에 읽을 파일은 F${hint}다(테두리 표시).`); draw(); } };
+    $("gs-new").onclick = () => { seed++; fresh(); };
+    fresh();
+  }
+
+  /* ---------- 블룸 필터 ---------- */
+  {
+    let b = 10, k = 3, seed = 1, exp = [];
+    const view = ST.canvas("#cv-bloom", (ctx, w, h) => {
+      const P = ST.palette(), xs = [];
+      for (let x = 1; x <= 12.001; x += 0.1) xs.push(x);
+      const th = (x) => Math.max(1e-6, bloomTheory(b, 1, x)), lo = 1e-5;
+      ST.chart(ctx, { x: 66, y: 16, w: w - 66 - 18, h: h - 16 - 46 }, {
+        x: [1, 12], y: [lo, 1], logY: true, xLabel: "해시 함수 수 k", yLabel: "거짓 양성률(로그)", xTicks: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], xFmt: (v) => String(v), yFmt: (v) => (v >= 0.01 ? ST.fmt(v * 100, 2) + "%" : (v * 100).toPrecision(1) + "%"),
+        series: [{ data: xs.map((x) => [x, th(x)]), color: P.c1, width: 2.2 }],
+        points: exp.map((e, i) => ({ x: i + 1, y: Math.max(lo, e.fpr), color: i + 1 === k ? P.accent : P.c2, r: i + 1 === k ? 6 : 4 })),
+        vlines: [{ x: Math.min(12, b * Math.LN2), color: P.dim, dash: [4, 4], label: w < 480 ? "k*" : "최적 k*" }],
+      });
+    }, { aspect: 0.62, minHeight: 250, maxHeight: 360 });
+    const upd = () => {
+      const e = exp[k - 1], t = bloomTheory(b, 1, k), ks = Math.max(1, Math.round(b * Math.LN2)), best = [ks - 1, ks, ks + 1].filter((x) => x >= 1).reduce((a, x) => (bloomTheory(b, 1, x) < bloomTheory(b, 1, a) ? x : a));
+      ST.stat("bf-o1", `${ST.pct(t, 2)} / ${ST.pct(e.fpr, 2)}(${e.fp}/${e.tests})`);
+      ST.stat("bf-o2", `${ST.pct(e.fill, 1)}(이론 ${ST.pct(1 - Math.exp(-k / b), 1)})`);
+      ST.stat("bf-o3", `${ST.num(b * Math.LN2, 2)} → k = ${best}, ${ST.pct(bloomTheory(b, 1, best), 2)}`);
+      view.redraw();
+    };
+    const recompute = () => { exp = []; for (let x = 1; x <= 12; x++) exp.push(bloomExperiment(1000, b, x, 20000, seed * 100 + x)); upd(); };
+    ST.range("bf-b", (v) => v + "비트", (v) => { b = v; recompute(); });
+    ST.range("bf-k", (v) => v + "개", (v) => { k = v; upd(); });
+    b = Number($("bf-b").value); k = Number($("bf-k").value);
+    $("bf-new").onclick = () => { seed++; recompute(); };
+    recompute();
+  }
+
+  /* ---------- 컴팩션 전략 ---------- */
+  {
+    let T = 4, U = 0, R = null;
+    const run = () => {
+      R = ["leveled", "tiered"].map((strategy) => compactSim({ strategy, T, U, N: 10000, memCap: 100, l0Trigger: 4, fileCap: 100 }));
+      const [a, b] = R, f = (x) => ST.num(x, 2);
+      $("cp-tab").innerHTML = `<thead><tr><th></th><th>단계 계층</th><th>크기 계층</th></tr></thead><tbody>
+        <tr><td>쓰기 증폭(디스크에 쓴 항목 ÷ 쓰기 10,000)</td><td class="num">${f(a.wa)}</td><td class="num">${f(b.wa)}</td></tr>
+        <tr><td>공간 증폭(끝 / 진행 중 최댓값)</td><td class="num">${f(a.sa)} / ${f(a.maxSa)}</td><td class="num">${f(b.sa)} / ${f(b.maxSa)}</td></tr>
+        <tr><td>점 조회가 확인할 런(끝 / 최댓값)</td><td class="num">${a.runs} / ${a.maxRuns}</td><td class="num">${b.runs} / ${b.maxRuns}</td></tr>
+        <tr><td>컴팩션 횟수</td><td class="num">${a.compactions}</td><td class="num">${b.compactions}</td></tr>
+        <tr><td>끝 모양(파일 수:항목 수)</td><td>${a.levels.map((l, i) => `L${i} ${l.files}:${l.size}`).join(" · ")}</td><td>${b.S.levels[0].map((t) => "런 " + t.ents.length).join(" · ")}</td></tr></tbody>`;
+      view.redraw();
+    };
+    const view = ST.canvas("#cv-cp", (ctx, w, h) => {
+      if (!R) return;
+      const P = ST.palette(), [a, b] = R, half = (h - 20) / 2;
+      const ymaxW = Math.max(...R.map((r) => Math.max(...r.series.map((s) => s.written / s.i)))) * 1.1;
+      ST.chart(ctx, { x: 62, y: 14, w: w - 62 - 34, h: half - 44 }, {
+        x: [0, 10000], y: [0, Math.max(1, ymaxW)], xLabel: "", yLabel: "쓰기 증폭", xFmt: (v) => ST.num(v),
+        series: R.map((r, i) => ({ data: r.series.map((s) => [s.i, s.written / s.i]), color: i ? P.c2 : P.c1, width: 2.2 })),
+      });
+      const ymaxD = Math.max(...R.map((r) => Math.max(...r.series.map((s) => s.disk)))) * 1.1;
+      ST.chart(ctx, { x: 62, y: half + 14, w: w - 62 - 34, h: half - 52 }, {
+        x: [0, 10000], y: [0, Math.max(10, ymaxD)], xLabel: "사용자 쓰기 수", yLabel: "디스크 항목", xFmt: (v) => ST.num(v), yFmt: (v) => ST.num(v),
+        series: R.map((r, i) => ({ data: r.series.map((s) => [s.i, s.disk]), color: i ? P.c2 : P.c1, width: 2.2 })).concat([{ data: a.series.map((s) => [s.i, s.live]), color: P.faint, width: 1.8, dash: [5, 4] }]),
+      });
+    }, { aspect: 0.8, minHeight: 360, maxHeight: 480 });
+    ST.range("cp-t", (v) => String(v), (v) => { T = v; run(); });
+    ST.seg("cp-w", (v) => { U = Number(v); run(); });
+    T = Number($("cp-t").value);
+    run();
+  }
+
+  /* ---------- 묘비 ---------- */
+  {
+    const OPS = "put 5, put 1, put 9, put 7, put 2, put 6, put 4, put 10, del 5, put 4, put 1, put 12, put 2, put 9, put 8, put 11";
+    const O = { memCap: 2, l0Trigger: 2, T: 2, fileCap: 2 };
+    let early = false, steps = [], gets = [];
+    const build = () => {
+      const ops = parseOps(OPS).ops, S = lsmNew(Object.assign({ dropEarly: early }, O));
+      steps = [{ ev: null, snap: lsmSnap(S) }]; gets = [lsmGet(S, 5, false)];
+      ops.forEach((op) => lsmWrite(S, op.k, op.op === "del" ? null : "v" + (S.seq + 1), (ev) => { steps.push({ ev, snap: lsmSnap(S) }); gets.push(lsmGet(S, 5, false)); }));
+    };
+    const show = (k) => {
+      const s = steps[k].snap, ev = steps[k].ev, g = gets[k], delAt = steps.findIndex((x) => x.ev && x.ev.kind === "del"), after = delAt >= 0 && k >= delAt;
+      const fresh = new Set(ev && ev.to ? ev.to : []);
+      $("tb-view").innerHTML = lsmHtml(s, { hl: (e) => e[0] === 5, cls: (t) => (fresh.has(t.id) ? "new" : "") + (t.ents.some((e) => e[0] === 5) ? (t.ents.find((e) => e[0] === 5)[2] === null ? " cur" : after && g.found ? " bad" : "") : "") });
+      const where = [];
+      s.mem.forEach((e) => { if (e[0] === 5) where.push(`멤테이블(${e[2] === null ? "묘비" : e[2]})`); });
+      s.levels.forEach((l, i) => l.forEach((t) => t.ents.forEach((e) => { if (e[0] === 5) where.push(`L${i} F${t.id}(${e[2] === null ? "묘비" : e[2]})`); })));
+      const what = !ev ? "시작" : ev.kind === "put" || ev.kind === "del" ? `${ev.kind} ${ev.k}` : ev.kind === "flush" ? `플러시 → F${ev.to.join(", F")}` : `컴팩션 L${ev.level}→L${ev.outLevel}${ev.dropped ? "(묘비 버림)" : "(묘비 유지)"}`;
+      $("tb-vars").innerHTML = `<span>단계 <b>${k} / ${steps.length - 1}</b></span><span>사건 <b>${what}</b></span>`;
+      ST.stat("tb-o1", g.found ? `${g.value}` + (after ? " ← 되살아남!" : "") : "없음");
+      ST.stat("tb-o2", where.length ? where.join(", ") : "어디에도 없음");
+      if (after && g.found) msgTo("tb-msg", `del 5를 했는데 get(5)가 ${g.value}를 돌려준다. 묘비가 먼저 버려져 아래 단계의 옛 값을 더 이상 가리지 못한다.`, "bad");
+      else if (after) msgTo("tb-msg", where.length ? "묘비가 아래의 옛 값을 가리고 있어 get(5)는 ‘없음’이다." : "묘비가 맨 아래 단계에서 옛 값과 함께 병합되어 둘 다 사라졌다.", "ok");
+      else msgTo("tb-msg", "아직 del 5 전이다. 키 5의 값 v1이 컴팩션을 따라 아래로 내려간다.");
+    };
+    const sp = ST.stepper("tb-step", { total: () => Math.max(0, steps.length - 1), onStep: (k) => { if (steps.length) show(k); }, speed: 2.5 });
+    ST.seg("tb-mode", (v) => { early = v === "early"; build(); sp.reset(); });
+    build(); sp.reset();
+  }
+
+  /* ---------- RUM: T를 바꿔 가며 재기 ---------- */
+  {
+    let U = 0, results = {}, queue = [];
+    const reset = () => { results = {}; queue = []; for (let T = 2; T <= 10; T++) ["leveled", "tiered"].forEach((s) => queue.push([s, T])); view.redraw(); upd(); };
+    const view = ST.canvas("#cv-rum", (ctx, w, h) => {
+      const P = ST.palette(), pts = (s, f) => { const d = []; for (let T = 2; T <= 10; T++) { const r = results[s + T]; if (r) d.push([T, f(r)]); } return d; };
+      const all = Object.values(results), ymax = Math.max(8, ...all.map((r) => Math.max(r.wa, r.maxRuns))) * 1.1;
+      ST.chart(ctx, { x: 58, y: 16, w: w - 58 - 18, h: h - 16 - 46 }, {
+        x: [2, 10], y: [0, ymax], xLabel: "크기 비 T", yLabel: "증폭 · 런 수", xTicks: [2, 3, 4, 5, 6, 7, 8, 9, 10], xFmt: (v) => String(v),
+        series: [
+          { data: pts("leveled", (r) => r.wa), color: P.c1, width: 2.4 }, { data: pts("tiered", (r) => r.wa), color: P.c2, width: 2.4 },
+          { data: pts("leveled", (r) => r.maxRuns), color: P.c1, width: 2, dash: [6, 4] }, { data: pts("tiered", (r) => r.maxRuns), color: P.c2, width: 2, dash: [6, 4] },
+        ],
+        points: [].concat(pts("leveled", (r) => r.wa).map(([x, y]) => ({ x, y, color: P.c1, r: 3.5 })), pts("tiered", (r) => r.wa).map(([x, y]) => ({ x, y, color: P.c2, r: 3.5 }))),
+      });
+      if (queue.length) ST.text(ctx, `재는 중… ${18 - queue.length} / 18`, w - 24, 28, { align: "right", size: 12, color: P.dim });
+    }, { aspect: 0.55, minHeight: 240, maxHeight: 340 });
+    const upd = () => {
+      const a = results.leveled10, b = results.tiered10, f = (x) => ST.num(x, 2);
+      ST.stat("rm-o1", `${U ? "갱신 많음(키 2,000개)" : "삽입만"} · 쓰기 10,000번`);
+      ST.stat("rm-o2", a && b ? `${f(a.wa)} / ${f(b.wa)}` : "재는 중");
+      ST.stat("rm-o3", a && b ? `${a.maxRuns} / ${b.maxRuns}` : "재는 중");
+    };
+    ST.loop($("sim-rum"), () => {
+      if (!queue.length) return;
+      const [s, T] = queue.shift(), r = compactSim({ strategy: s, T, U, N: 10000, memCap: 100, l0Trigger: 4, fileCap: 100 });
+      results[s + T] = { wa: r.wa, maxRuns: r.maxRuns, sa: r.sa };
+      view.redraw(); upd();
+    });
+    ST.seg("rm-w", (v) => { U = Number(v); reset(); });
+    reset();
+  }
+})();
+</script>
+</body>
+</html>

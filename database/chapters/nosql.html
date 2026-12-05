@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>다양한 데이터 모델 · DatabaseBook</title>
+<meta name="description" content="키-값, 문서, 와이드 컬럼, 그래프, 시계열, 역색인, 벡터 검색을 책다락의 질문에 맞춰 직접 모델링하고, 읽기·쓰기 횟수와 탐색 비용을 세어 모델을 고르는 법을 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .ctab td, .ctab th { text-align: center; font-family: var(--mono); font-size: 13px; }
+  .ctab td:first-child, .ctab th:first-child { text-align: left; font-family: var(--font); }
+  .ctab td.best { background: color-mix(in srgb, var(--ok) 22%, transparent); font-weight: 700; }
+  .jsonbox { margin: 0; max-height: 260px; overflow: auto; }
+  .wq { display: grid; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13.5px; }
+  .wq .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
+  .wq .row code { font-size: 12px; }
+  .wq .lv { font-family: var(--mono); font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .wq .lv.direct { color: var(--ok); } .wq .lv.partition { color: var(--warn); } .wq .lv.scan { color: var(--bad); }
+  .wpat { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 14px; }
+  .wpat code { font-size: 12.5px; }
+  .hits { padding: 8px 14px; border-top: 1px solid var(--border); font-size: 13.5px; display: grid; gap: 4px; }
+  .hits .mono { color: var(--text-dim); font-size: 12px; }
+  .qin { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .qin input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="nosql">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 22</div>
+    <h1>다양한 데이터 모델</h1>
+    <p class="lead">책다락 개발팀의 회의록에는 이런 요청이 쌓여 있다. 장바구니는 회원 번호만 알면 통째로 꺼내면 된다. 주문 상세 화면은 테이블 네 개를 조인하는데 매번 같은 모양이다. “이 책을 산 사람이 함께 산 책”을 세 단계까지 따라가면 질의가 멈춘다. 창고 온도 센서는 초마다 값을 보낸다. 검색창에 “파이썬”을 치면 “파이썬으로 배우는…”도 나와야 하고, “쉽게 읽히는 데이터 입문서”라고 치면 뜻이 비슷한 책이 나와야 한다. 관계형 모델은 이 모두를 표현할 수 있지만, 모든 질문에 가장 싼 답을 주지는 않는다. 이 장에서는 질문의 모양에 맞춘 데이터 모델들을 같은 책다락 데이터로 만들어 보고, 읽기와 쓰기 횟수를 직접 세어 비교한다.</p>
+    <ul class="objectives">
+      <li>키-값·문서·와이드 컬럼·그래프·시계열·검색·벡터 모델이 각각 어떤 접근 패턴을 싸게 만드는지 설명한다.</li>
+      <li>한 주문을 관계형·내장 문서·참조 문서로 모델링하고, 질의마다 읽고 쓰는 문서 수를 센다.</li>
+      <li>접근 패턴에서 출발해 와이드 컬럼의 파티션 키와 정렬 키를 고르고, 쏠림을 피한다.</li>
+      <li>여러 단계의 관계 탐색에서 조인 반복과 그래프 순회가 건드리는 행 수를 비교한다.</li>
+      <li>시계열 다운샘플링, 역색인, 근사 최근접 이웃 검색의 비용과 정확도를 계산한다.</li>
+      <li>스키마 쓰기와 스키마 읽기의 차이를 알고, 판단 순서에 따라 모델을 고른다.</li>
+    </ul>
+  </header>
+
+  <section id="why">
+    <h2>관계형 밖으로: 키-값 저장소</h2>
+    <p>관계형 데이터베이스는 정규화된 표와 조인, 트랜잭션, 선언적 질의를 한데 묶어 준다. 2000년대 후반 웹 서비스가 커지면서 일부 회사들은 이 묶음의 일부를 버리는 대신 다른 것을 얻는 저장소를 만들었다. 수십~수백 대로 수평 확장하기(<a href="sharding.html">20장</a>), 미리 정하지 않은 모양의 데이터 담기, 한 가지 접근 패턴을 아주 빠르게 하기가 그 목표였다. 이런 저장소를 묶어 NoSQL이라고 부르지만, 공통점은 “관계형이 아니다”뿐이고 모델은 서로 매우 다르다. 지금은 관계형 데이터베이스도 JSON 열과 전문 검색, 벡터 확장을 갖추고, NoSQL 쪽도 트랜잭션과 SQL 비슷한 질의를 갖춰 경계가 흐려졌다. 그래서 이 장은 제품보다 <b>모델</b>, 즉 데이터를 어떤 모양으로 두고 어떤 질문을 싸게 만드느냐에 집중한다.</p>
+    <p>가장 단순한 모델은 <span class="term">키-값 저장소</span><span class="en">(key-value store)</span>다. 연산은 키로 값 넣기(PUT), 꺼내기(GET), 지우기(DELETE)뿐이고, 값의 내용은 저장소가 들여다보지 않는 바이트 덩어리다. 책다락의 장바구니와 로그인 세션이 꼭 이 모양이다. 회원 1,200,000명의 장바구니를 회원 번호로 꺼내기만 하고, “장바구니에 책 3번이 든 회원”을 묻는 일은 없다.</p>
+<pre class="codebox"><span class="c"># 키-값 저장소에 대한 연산(개념 표기)</span>
+PUT    cart:1001   <span class="s">'{"items": [[3, 1], [11, 2]], "updated": "2025-06-30T10:02"}'</span>
+GET    cart:1001                <span class="c"># → 값 전체를 그대로 돌려준다</span>
+DELETE session:7f3a9c           <span class="c"># 로그아웃</span>
+<span class="c"># 할 수 없는 일: "items에 책 3이 든 장바구니를 모두" — 값 안을 보지 않으므로 모든 키를 훑어야 한다</span></pre>
+    <p>키 하나로만 찾으니 키를 해시해 여러 서버로 나누기 쉽고(일관 해싱, <a href="sharding.html">20장</a>), 서버를 늘리면 처리량이 거의 비례해 늘어난다. 값 안의 필드로 찾고 싶어지는 순간이 키-값 모델의 한계다. 그때 선택지는 값 안을 이해하는 모델(문서)로 가거나, 찾고 싶은 필드를 키로 하는 두 번째 키-값 쌍을 애플리케이션이 직접 함께 관리하는 것이다. 두 번째 방법은 사실상 손으로 만드는 보조 인덱스이고, 둘을 함께 바꾸는 원자성은 애플리케이션 책임이 된다.</p>
+  </section>
+
+  <section id="document">
+    <h2>문서 모델: 내장할까 참조할까</h2>
+    <p><span class="term">문서 데이터베이스</span><span class="en">(document database)</span>는 키-값의 값 자리에 JSON 같은 구조화된 문서를 두고, 저장소가 그 안의 필드를 이해한다. 필드로 찾고, 필드에 인덱스를 만들고, 문서의 일부만 고칠 수 있다. 문서는 중첩된 객체와 배열을 담을 수 있어서, 관계형에서는 여러 테이블에 흩어지는 정보를 한 덩어리로 둘 수 있다. 문제는 <b>무엇을 한 문서에 넣을지</b>다. 관련 데이터를 문서 안에 넣는 것을 <span class="term">내장</span><span class="en">(embedding)</span>, 다른 문서의 키만 적어 두는 것을 <span class="term">참조</span><span class="en">(referencing)</span>라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 900 185" style="min-width:700px" role="img" aria-label="주문 112를 관계형 테이블 네 개, 내장 문서 하나, 참조 문서와 책 문서 세 개로 나타낸 모습"><text x="135" y="20" text-anchor="middle" class="t" style="font-weight:700">관계형: 테이블 4개, 행 8개</text><rect x="8" y="34" width="152" height="37" rx="4" class="f-surface s-line"/><text x="16" y="48" text-anchor="start" class="t-dim" style="font-size:11px;font-weight:700">orders</text><text x="16" y="66" text-anchor="start" class="t-mono" style="font-size:10.5px">112 · 회원 4 · 03-08</text><rect x="8" y="82" width="152" height="71" rx="4" class="f-surface s-line"/><text x="16" y="96" text-anchor="start" class="t-dim" style="font-size:11px;font-weight:700">order_items</text><text x="16" y="114" text-anchor="start" class="t-mono" style="font-size:10.5px">112 · 책 1 · 1 · 22000</text><text x="16" y="131" text-anchor="start" class="t-mono" style="font-size:10.5px">112 · 책 2 · 1 · 28000</text><text x="16" y="148" text-anchor="start" class="t-mono" style="font-size:10.5px">112 · 책 11 · 1 · 35000</text><rect x="166" y="34" width="112" height="37" rx="4" class="f-surface s-line"/><text x="174" y="48" text-anchor="start" class="t-dim" style="font-size:11px;font-weight:700">members</text><text x="174" y="66" text-anchor="start" class="t-mono" style="font-size:10.5px">4 · 최민준</text><rect x="166" y="82" width="112" height="71" rx="4" class="f-surface s-line"/><text x="174" y="96" text-anchor="start" class="t-dim" style="font-size:11px;font-weight:700">books</text><text x="174" y="114" text-anchor="start" class="t-mono" style="font-size:10.5px">1 · 처음 만나는…</text><text x="174" y="131" text-anchor="start" class="t-mono" style="font-size:10.5px">2 · 관계형 모델…</text><text x="174" y="148" text-anchor="start" class="t-mono" style="font-size:10.5px">11 · 트랜잭션의 …</text><text x="140" y="172" text-anchor="middle" class="t-dim" style="font-size:11px">읽을 때 조인한다 · 고칠 곳은 한 군데</text><text x="450" y="20" text-anchor="middle" class="t" style="font-weight:700">내장: 문서 1개</text><rect x="290" y="34" width="322" height="125" rx="6" class="f-acc-soft s-acc"/><text x="298" y="52" text-anchor="start" class="t-mono" style="font-size:9.5px">{ &quot;_id&quot;: 112, &quot;ordered_at&quot;: &quot;2025-03-08&quot;,</text><text x="298" y="67" text-anchor="start" class="t-mono" style="font-size:9.5px">  &quot;member&quot;: { &quot;id&quot;: 4, &quot;name&quot;: &quot;최민준&quot; },</text><text x="298" y="82" text-anchor="start" class="t-mono" style="font-size:9.5px">  &quot;items&quot;: [</text><text x="298" y="97" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 1, &quot;title&quot;: &quot;처음 만나…&quot;, &quot;price&quot;: 22000 },</text><text x="298" y="112" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 2, &quot;title&quot;: &quot;관계형 모…&quot;, &quot;price&quot;: 28000 },</text><text x="298" y="127" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 11, &quot;title&quot;: &quot;트랜잭션의…&quot;, &quot;price&quot;: 35000 }</text><text x="298" y="142" text-anchor="start" class="t-mono" style="font-size:9.5px">  ] }</text><text x="450" y="172" text-anchor="middle" class="t-dim" style="font-size:11px">한 번에 읽는다 · 책 제목이 복사되어 있다</text><text x="760" y="20" text-anchor="middle" class="t" style="font-weight:700">참조: 주문 문서 + 책 문서 3개</text><rect x="630" y="34" width="178" height="110" rx="6" class="f-acc2-soft s-acc2"/><text x="637" y="52" text-anchor="start" class="t-mono" style="font-size:9.5px">{ &quot;_id&quot;: 112, &quot;member_id&quot;: 4,</text><text x="637" y="67" text-anchor="start" class="t-mono" style="font-size:9.5px">  &quot;items&quot;: [</text><text x="637" y="82" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 1, &quot;qty&quot;: 1 },</text><text x="637" y="97" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 2, &quot;qty&quot;: 1 },</text><text x="637" y="112" text-anchor="start" class="t-mono" style="font-size:9.5px">    { &quot;book_id&quot;: 11, &quot;qty&quot;: 1 }</text><text x="637" y="127" text-anchor="start" class="t-mono" style="font-size:9.5px">  ] }</text><rect x="826" y="40" width="68" height="30" rx="4" class="f-surface s-line"/><text x="860" y="53" text-anchor="middle" class="t-mono" style="font-size:10px">책 1</text><text x="860" y="65" text-anchor="middle" class="t-dim" style="font-size:9px">{title, price}</text><line x1="808" y1="90" x2="824" y2="55" class="s-acc2" stroke-width="1.5"/><polygon points="826,55 825.9,63.9 818.8,60.3" class="f-acc2"/><rect x="826" y="80" width="68" height="30" rx="4" class="f-surface s-line"/><text x="860" y="93" text-anchor="middle" class="t-mono" style="font-size:10px">책 2</text><text x="860" y="105" text-anchor="middle" class="t-dim" style="font-size:9px">{title, price}</text><line x1="808" y1="105" x2="824" y2="95" class="s-acc2" stroke-width="1.5"/><polygon points="826,95 820.9,102.4 817.1,95.4" class="f-acc2"/><rect x="826" y="120" width="68" height="30" rx="4" class="f-surface s-line"/><text x="860" y="133" text-anchor="middle" class="t-mono" style="font-size:10px">책 11</text><text x="860" y="145" text-anchor="middle" class="t-dim" style="font-size:9px">{title, price}</text><line x1="808" y1="120" x2="824" y2="135" class="s-acc2" stroke-width="1.5"/><polygon points="826,135 817.3,133.0 822.4,126.8" class="f-acc2"/><text x="760" y="172" text-anchor="middle" class="t-dim" style="font-size:11px">책 정보는 한 곳에 · 읽을 때 두 번 묻는다</text></svg></div>
+      <figcaption><b>그림 22-1.</b> 책다락 미니의 주문 112(회원 4 최민준, 책 1·2·11 한 권씩)를 세 가지로 나타낸 모습. 관계형은 정규화된 네 테이블의 행 8개, 내장 모델은 문서 하나, 참조 모델은 주문 문서 하나와 책 문서 세 개다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="c">// 내장 모델의 주문 문서(책다락 미니의 주문 112에서 만든 것)</span>
+{ <span class="s">"_id"</span>: <span class="n">112</span>, <span class="s">"ordered_at"</span>: <span class="s">"2025-03-08"</span>, <span class="s">"status"</span>: <span class="s">"shipped"</span>,
+  <span class="s">"member"</span>: { <span class="s">"id"</span>: <span class="n">4</span>, <span class="s">"name"</span>: <span class="s">"최민준"</span> },
+  <span class="s">"items"</span>: [
+    { <span class="s">"book_id"</span>: <span class="n">1</span>,  <span class="s">"title"</span>: <span class="s">"처음 만나는 SQL"</span>,    <span class="s">"qty"</span>: <span class="n">1</span>, <span class="s">"unit_price"</span>: <span class="n">22000</span> },
+    { <span class="s">"book_id"</span>: <span class="n">2</span>,  <span class="s">"title"</span>: <span class="s">"관계형 모델의 이해"</span>, <span class="s">"qty"</span>: <span class="n">1</span>, <span class="s">"unit_price"</span>: <span class="n">28000</span> },
+    { <span class="s">"book_id"</span>: <span class="n">11</span>, <span class="s">"title"</span>: <span class="s">"트랜잭션의 모든 것"</span>, <span class="s">"qty"</span>: <span class="n">1</span>, <span class="s">"unit_price"</span>: <span class="n">35000</span> } ] }</pre>
+    <p>어느 쪽이 나은지는 질문이 정한다. 주문 상세 화면은 내장 문서 하나를 읽으면 끝나지만, 관계형은 주문·회원·주문 상품·책의 행 2 + 2k개(k는 주문 상품 수)를 조인으로 모은다. 반대로 책 제목의 오타를 고치면 관계형과 참조 모델은 책 한 행만 고치지만, 내장 모델은 그 책이 들어간 <b>모든</b> 주문 문서를 찾아 고쳐야 한다. 책다락 미니에서 책 1은 주문 6건에 들어 있다. 주문이 2,400만 건인 실제 규모라면 인기 책 하나가 수만 개 문서에 복사되어 있을 수 있다. 이것은 8장의 비정규화와 같은 맞바꿈이다. 읽기를 싸게 하는 대가로 중복을 맞추는 책임이 생긴다.</p>
+    <p>그런데 주문 문서의 <code>unit_price</code>는 정말 중복일까? 주문 당시의 가격은 책의 지금 가격과 다른 사실이다(책다락 미니에서 책 1은 주문 101·105 때 20000원이었고 지금은 22000원이다). 이런 값은 복사해 두는 것이 맞고, 나중에 바뀌어도 고치면 안 된다. 내장할 값이 <b>그 시점의 기록</b>인지 <b>살아 있는 참조</b>인지 먼저 구별하면 판단이 쉬워진다.</p>
+    <p>참조 모델은 관계형과 비슷하지만 조인이 없거나 약한 저장소에서는 애플리케이션이 두 번 묻는다. 주문 문서를 읽고, 그 안의 책 번호들로 책 문서를 다시 읽는다. 책 번호를 하나씩 물으면 <a href="apps.html">23장</a>의 N+1 문제가 되므로 한 번에 모아 묻는다. 문서 하나 안의 쓰기는 보통 원자적이지만, 여러 문서에 걸친 쓰기를 원자적으로 하려면 시스템이 제공하는 다중 문서 트랜잭션을 따로 써야 한다. 그래서 문서 모델에서는 <b>함께 바뀌어야 하는 것을 한 문서에</b> 두는 것이 기본 원칙이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">내장 모델에서 책 1의 제목을 고치려면 문서를 몇 개 써야 할까? (책 1은 책다락 미니의 주문 6건에 들어 있다.)</p><p class="wi-hint">아래 시뮬레이터에서 책 1을 고르고 ‘책 제목 고치기’ 줄을 보자.</p><div class="opts">
+      <button class="opt">1개. 책 문서만 고친다</button><button class="opt" data-correct>7개. 책 문서와 주문 문서 6개</button><button class="opt">32개. 모든 주문 문서를 다시 쓴다</button>
+    </div><div class="quiz-exp">제목을 주문 문서에 복사해 두었으므로 책 문서 1개와 책 1이 들어간 주문 문서 6개를 모두 고쳐야 한다. 그 주문들을 찾으려면 items.book_id에 인덱스가 있어야 하고, 없으면 주문 32건을 모두 훑는다. 다만 읽는 쪽은 주문 상세를 문서 하나로 끝낸다.</div></div>
+
+    <div class="sim" id="sim-doc">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>같은 주문, 세 가지 모델의 읽기·쓰기 수</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="ctab" id="doc-tab"></table></div></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>주문(상세 보기)</span><div class="seg" id="doc-o"><button data-value="112" class="on">112</button><button data-value="101">101</button><button data-value="123">123</button></div></div>
+        <div class="ctrl"><span>책(제목 고치기)</span><div class="seg" id="doc-b"><button data-value="1" class="on">책 1</button><button data-value="7">책 7</button><button data-value="16">책 16</button></div></div>
+        <div class="ctrl"><span>회원(주문 목록·이름 바꾸기)</span><div class="seg" id="doc-m"><button data-value="1" class="on">회원 1</button><button data-value="4">회원 4</button><button data-value="11">회원 11</button></div></div>
+        <label class="ctrl"><span>하루 주문 상세 조회 <output id="doc-v-out"></output></span><input type="range" id="doc-v" min="0" max="5" value="4"></label>
+        <label class="ctrl"><span>하루 책 제목 수정 <output id="doc-t-out"></output></span><input type="range" id="doc-t" min="0" max="5" value="1"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">하루 접근 수: 관계형</span><span class="v" id="doc-o1">—</span></div>
+        <div class="stat"><span class="k">내장</span><span class="v" id="doc-o2">—</span></div>
+        <div class="stat"><span class="k">참조</span><span class="v" id="doc-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 표의 숫자는 책다락 미니에서 <code>DB.sql</code>로 센 값이다(관계형은 행, 문서 모델은 문서 수, 초록 칸이 가장 적은 쪽). ① 회원 11은 주문이 없어 목록 줄이 0이 된다. ② 아래 두 슬라이더로 하루 작업량을 바꾸면 하루 접근 수(읽기 + 쓰기)가 바뀐다. 조회가 수정보다 훨씬 많으면 내장이 이긴다. ③ 책 16은 주문된 적이 없어 내장 모델에서도 쓰기가 1개다. <b>모형:</b> 주문 목록은 회원 한 명의 모든 주문을 책 제목과 함께 보이는 것, 판매량은 모든 주문을 훑어 책별로 더하는 것이다. 목록·판매량·이름 바꾸기는 하루 각각 20,000번·24번·50번으로 고정했다.</div>
+    </div>
+  </section>
+
+  <section id="widecol">
+    <h2>와이드 컬럼: 파티션 키와 정렬 키</h2>
+    <p><span class="term">와이드 컬럼 저장소</span><span class="en">(wide-column store)</span>는 문서 모델과 다른 방향으로 키-값을 넓힌다. 행을 <b>파티션 키</b>로 해시해 서버에 나누고, 한 파티션 안에서는 <b>정렬 키</b>(클러스터링 키) 순서로 정렬해 저장한다. 기본 키는 (파티션 키, 정렬 키…)다. 질의는 보통 “파티션 키는 등호로, 정렬 키는 앞에서부터 등호나 범위로”만 싸게 할 수 있다. 파티션 키를 모르면 모든 서버를 훑어야 하고, 정렬 키가 아닌 열로 거르면 파티션 하나를 통째로 읽어야 한다.</p>
+<pre class="codebox"><span class="c">-- Cassandra의 CQL. 접근 패턴 “회원의 최근 주문 20건”에 맞춘 테이블</span>
+<span class="k">CREATE TABLE</span> orders_by_member (
+  member_id <span class="k">bigint</span>, ordered_at <span class="k">date</span>, order_id <span class="k">bigint</span>, status <span class="k">text</span>, total <span class="k">int</span>,
+  <span class="k">PRIMARY KEY</span> ((member_id), ordered_at, order_id)
+) <span class="k">WITH CLUSTERING ORDER BY</span> (ordered_at <span class="k">DESC</span>, order_id <span class="k">DESC</span>);
+
+<span class="k">SELECT</span> * <span class="k">FROM</span> orders_by_member <span class="k">WHERE</span> member_id = <span class="n">1</span> <span class="k">LIMIT</span> <span class="n">20</span>;   <span class="c">-- 파티션 하나, 앞에서 20행</span></pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 265" style="min-width:640px" role="img" aria-label="회원 번호로 나눈 파티션 세 개 안에서 주문이 주문일 내림차순으로 정렬된 모습"><text x="14" y="20" text-anchor="start" class="t-mono" style="font-size:12px;font-weight:700">PRIMARY KEY ((member_id), ordered_at DESC, order_id)</text><rect x="14" y="40" width="110" height="52" rx="6" class="f-acc"/><text x="69" y="62" text-anchor="middle" class="t" style="font-size:11px;fill:var(--on-accent)">파티션</text><text x="69" y="80" text-anchor="middle" class="t-mono" style="font-size:11px;fill:var(--on-accent);font-weight:700">member_id = 1</text><rect x="134" y="40" width="102" height="52" rx="4" class="f-ok-soft s-acc"/><text x="185" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">06-20</text><text x="185" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 130</text><text x="185" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">paid</text><rect x="242" y="40" width="102" height="52" rx="4" class="f-ok-soft s-acc"/><text x="293" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">05-09</text><text x="293" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 123</text><text x="293" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="350" y="40" width="102" height="52" rx="4" class="f-ok-soft s-acc"/><text x="401" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">03-30</text><text x="401" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 116</text><text x="401" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="458" y="40" width="102" height="52" rx="4" class="f-surface s-line"/><text x="509" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">02-14</text><text x="509" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 108</text><text x="509" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="566" y="40" width="102" height="52" rx="4" class="f-surface s-line"/><text x="617" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">01-22</text><text x="617" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 104</text><text x="617" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">cancelled</text><rect x="674" y="40" width="102" height="52" rx="4" class="f-surface s-line"/><text x="725" y="58" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">01-05</text><text x="725" y="74" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 101</text><text x="725" y="87" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="14" y="106" width="110" height="52" rx="6" class="f-acc"/><text x="69" y="128" text-anchor="middle" class="t" style="font-size:11px;fill:var(--on-accent)">파티션</text><text x="69" y="146" text-anchor="middle" class="t-mono" style="font-size:11px;fill:var(--on-accent);font-weight:700">member_id = 4</text><rect x="134" y="106" width="102" height="52" rx="4" class="f-surface s-line"/><text x="185" y="124" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">06-02</text><text x="185" y="140" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 127</text><text x="185" y="153" text-anchor="middle" class="t-dim" style="font-size:10px">paid</text><rect x="242" y="106" width="102" height="52" rx="4" class="f-surface s-line"/><text x="293" y="124" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">04-22</text><text x="293" y="140" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 120</text><text x="293" y="153" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="350" y="106" width="102" height="52" rx="4" class="f-surface s-line"/><text x="401" y="124" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">03-08</text><text x="401" y="140" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 112</text><text x="401" y="153" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="458" y="106" width="102" height="52" rx="4" class="f-surface s-line"/><text x="509" y="124" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">01-28</text><text x="509" y="140" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 105</text><text x="509" y="153" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="14" y="172" width="110" height="52" rx="6" class="f-acc"/><text x="69" y="194" text-anchor="middle" class="t" style="font-size:11px;fill:var(--on-accent)">파티션</text><text x="69" y="212" text-anchor="middle" class="t-mono" style="font-size:11px;fill:var(--on-accent);font-weight:700">member_id = 12</text><rect x="134" y="172" width="102" height="52" rx="4" class="f-surface s-line"/><text x="185" y="190" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">06-26</text><text x="185" y="206" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 131</text><text x="185" y="219" text-anchor="middle" class="t-dim" style="font-size:10px">paid</text><rect x="242" y="172" width="102" height="52" rx="4" class="f-surface s-line"/><text x="293" y="190" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">05-03</text><text x="293" y="206" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 122</text><text x="293" y="219" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><rect x="350" y="172" width="102" height="52" rx="4" class="f-surface s-line"/><text x="401" y="190" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700">03-15</text><text x="401" y="206" text-anchor="middle" class="t-mono" style="font-size:10.5px">주문 114</text><text x="401" y="219" text-anchor="middle" class="t-dim" style="font-size:10px">shipped</text><text x="134" y="252" text-anchor="start" class="t-acc" style="font-size:12px">member_id = 1 ORDER BY ordered_at DESC LIMIT 3 → 해시로 파티션 하나를 찾고, 이미 정렬된 앞쪽 3칸만 읽는다</text></svg></div>
+      <figcaption><b>그림 22-2.</b> 책다락 미니의 회원 1·4·12 주문을 위 테이블에 담은 모습. 파티션 키 member_id가 같은 행은 한 서버의 한 곳에 모여 있고, 정렬 키 ordered_at의 내림차순으로 놓여 있다. 회원 1의 최근 주문 3건은 앞쪽 세 칸을 이어서 읽으면 된다.</figcaption>
+    </figure>
+    <p>관계형 설계는 데이터의 구조(개체와 관계)에서 출발하고 질의는 나중에 쓴다. 와이드 컬럼 설계는 거꾸로 <b>접근 패턴에서 출발한다</b>. 질의마다 그 질의를 파티션 하나에서 정렬된 순서로 읽게 해 주는 테이블을 따로 만들고, 같은 주문을 회원별 테이블과 책별 테이블에 두 번 쓴다. 조인이 없으니 미리 펼쳐 두는 것이다. 이때 파티션 키는 두 조건을 함께 만족해야 한다. 질의가 그 값을 <b>등호로 알고 있어야</b> 하고, 값의 종류가 많아 데이터와 쓰기가 <b>고르게 퍼져야</b> 한다. status처럼 값이 세 가지뿐인 열이나, 날짜처럼 오늘 값 하나에 쓰기가 몰리는 열을 파티션 키로 쓰면 서버 한 대만 바쁜 핫스팟이 생긴다(<a href="sharding.html">20장</a>). 날짜로 묶어야 한다면 (날짜, 버킷 번호 0~15)처럼 쓰기를 여러 파티션으로 흩고, 읽을 때 버킷 16개를 모두 묻는다.</p>
+
+    <div class="sim" id="sim-wide">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>파티션 키·정렬 키를 바꾸며 질의 네 개 돌리기</h3></div>
+      <div class="wq" id="wide-q"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>파티션 키</span><div class="seg" id="wide-pk"><button data-value="member_id" class="on">member_id</button><button data-value="order_id">order_id</button><button data-value="book_id">book_id</button><button data-value="ordered_at">ordered_at</button><button data-value="status">status</button></div></div>
+        <div class="ctrl"><span>정렬 키</span><div class="seg" id="wide-ck"><button data-value="">없음</button><button data-value="ordered_at" class="on">ordered_at</button><button data-value="order_id">order_id</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">파티션 수</span><span class="v" id="wide-o1">—</span></div>
+        <div class="stat"><span class="k">가장 큰 파티션(행)</span><span class="v" id="wide-o2">—</span></div>
+        <div class="stat"><span class="k">네 질의가 읽은 행</span><span class="v" id="wide-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 데이터는 <code>DB.sample("big")</code>으로 만든 주문 상품 행(회원 2,000명, 주문 5,000건)을 (member_id, order_id, ordered_at, status, book_id)로 펼친 것이다. 줄마다 초록은 파티션 하나에서 필요한 만큼만, 주황은 파티션 하나를 통째로, 빨강은 모든 파티션을 훑는다는 뜻이다. ① 기본 설계는 첫 질의만 초록이다. 한 테이블로 네 질의를 모두 싸게 할 수는 없다. ② status를 고르면 파티션이 3개뿐이고 가장 큰 파티션이 전체의 대부분을 차지한다. ③ 정렬 키를 ‘없음’으로 바꾸면 최근 20건을 고르려고 회원의 파티션을 통째로 읽는다.</div>
+    </div>
+
+    <p>설계를 직접 해 보자. 아래 문제는 접근 패턴 하나를 준다. 그 질의를 파티션 하나에서 정렬된 순서대로 읽게 해 주고, 쓰기가 한 파티션에 몰리지 않는 키를 고르면 된다.</p>
+    <div class="sim" id="sim-wprac">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>접근 패턴에 맞는 키 고르기</h3></div>
+      <div class="wpat" id="wp-pat"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>파티션 키</span><div class="seg" id="wp-pk"><button data-value="member_id" class="on">member_id</button><button data-value="order_id">order_id</button><button data-value="book_id">book_id</button><button data-value="ordered_at">ordered_at</button><button data-value="ordered_at,bucket">(ordered_at, bucket)</button><button data-value="status">status</button></div></div>
+        <div class="ctrl"><span>정렬 키</span><div class="seg" id="wp-ck"><button data-value="" class="on">없음</button><button data-value="ordered_at">ordered_at</button><button data-value="order_id">order_id</button><button data-value="status,ordered_at">(status, ordered_at)</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="wp-check">채점</button><button class="btn" id="wp-hint">힌트</button><button class="btn" id="wp-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="wp-msg">키를 고르고 ‘채점’을 누르자.</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="wp-o1">—</span></div>
+        <div class="stat"><span class="k">고른 기본 키</span><span class="v" id="wp-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 정답은 ① 파티션 키의 모든 열이 질의에 등호로 주어지고(bucket은 애플리케이션이 0~15를 모두 물으므로 주어진 것으로 본다), ② 파티션 키 밖의 등호 열이 정렬 키의 앞부분이고 범위·정렬 열이 그다음 정렬 키이며, ③ 파티션 키가 status 하나나 ordered_at 하나가 아닌(쏠리지 않는) 설계다. 답이 여럿인 문제도 있다. 틀리면 어느 규칙을 어겼는지 알려 주고, 힌트는 정답 하나를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="graph">
+    <h2>그래프: 조인 반복과 순회</h2>
+    <p>책다락이 회원끼리 서로 팔로우하는 기능을 만들었다. “내가 팔로우하는 사람이 팔로우하는 사람”, “세 단계 안에 닿는 모든 회원” 같은 질문은 관계형으로도 쓸 수 있다. follows(src, dst) 테이블을 자기 자신과 조인하면 한 단계씩 나아간다. 단계 수가 정해지지 않았다면 재귀 CTE(<a href="window.html">6장</a>)를 쓴다. 책다락 미니의 조직도에서 개발팀장(직원 2)의 모든 부하를 찾아 보자.</p>
+<pre class="codebox"><span class="k">WITH RECURSIVE</span> sub(employee_id, name, depth) <span class="k">AS</span> (
+  <span class="k">SELECT</span> employee_id, name, <span class="n">0</span> <span class="k">FROM</span> employees <span class="k">WHERE</span> employee_id = <span class="n">2</span>
+  <span class="k">UNION ALL</span>
+  <span class="k">SELECT</span> e.employee_id, e.name, s.depth + <span class="n">1</span>
+  <span class="k">FROM</span> employees e <span class="k">JOIN</span> sub s <span class="k">ON</span> e.manager_id = s.employee_id
+)
+<span class="k">SELECT</span> * <span class="k">FROM</span> sub <span class="k">ORDER BY</span> depth, employee_id;
+<span class="c">-- 2 송지아 0 · 5 허준서 1 · 6 남궁미나 1 · 7 표성민 1 · 8 안다인 2  (5행)</span></pre>
+    <p>단계별 새 행은 1, 3, 1개다. 그런데 이 엔진의 통계를 보면 기본 테이블에서 읽은 행이 48개다. 인덱스가 없어서 단계마다 employees 12행을 처음부터 다시 훑기 때문이다(비재귀 항 1번과 재귀 단계 3번). 간선이 수천만 개인 팔로우 테이블이라면 단계마다 전체를 훑는 것은 감당할 수 없다. src에 B+트리 인덱스를 두면 단계마다 지금 도착한 행 수만큼 인덱스를 탐색하게 되어 훨씬 낫다.</p>
+    <p>남는 문제는 <b>경로 수</b>다. 조인을 k번 이어 붙인 질의는 “A에서 k단계로 가는 경로” 하나마다 행을 하나 만든다. 같은 회원에 이르는 경로가 여럿이면 그 회원은 여러 번 나오고, 다음 단계에서 또 여러 번 펼쳐진다. 서로 다른 회원은 몇백 명인데 경로는 수십만 개가 될 수 있다. <span class="term">그래프 데이터베이스</span><span class="en">(graph database)</span>는 정점과 간선을 일급 객체로 저장하고, 정점마다 이웃 목록을 바로 가리키게 해 두어 순회 한 걸음이 인덱스 탐색 없이 포인터 하나로 끝나게 한다. 질의 언어는 경로 모양을 그대로 쓴다. 순회는 방문한 정점을 기억해(BFS, <a href="../../algo/chapters/graph.html">AlgoBook 12장</a>) 같은 정점을 두 번 펼치지 않는다.</p>
+<pre class="codebox"><span class="c">// Neo4j의 Cypher: 회원 1에서 팔로우를 1~3단계 따라가 닿는 회원(중복 제거)</span>
+<span class="k">MATCH</span> (m:Member {id: <span class="n">1</span>})-[:FOLLOWS*<span class="n">1</span>..<span class="n">3</span>]-&gt;(f:Member)
+<span class="k">RETURN DISTINCT</span> f.id</pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 240" style="min-width:600px" role="img" aria-label="정점 여섯 개 그래프에서 A로부터 단계별 조인 결과 행 수와 순회가 새로 찾은 정점을 비교한 표"><line x1="75.8" y1="101.4" x2="152.4" y2="59.6" class="s-line" stroke-width="1.5"/><polygon points="153.3,59.1 148.2,66.4 144.4,59.4" style="fill:var(--text-dim)"/><line x1="75.8" y1="118.6" x2="152.4" y2="160.4" class="s-line" stroke-width="1.5"/><polygon points="153.3,160.9 144.4,160.6 148.2,153.6" style="fill:var(--text-dim)"/><line x1="185.8" y1="58.6" x2="262.4" y2="100.4" class="s-line" stroke-width="1.5"/><polygon points="263.3,100.9 254.4,100.6 258.2,93.6" style="fill:var(--text-dim)"/><line x1="185.8" y1="161.4" x2="262.4" y2="119.6" class="s-line" stroke-width="1.5"/><polygon points="263.3,119.1 258.2,126.4 254.4,119.4" style="fill:var(--text-dim)"/><line x1="295.8" y1="101.4" x2="372.4" y2="59.6" class="s-line" stroke-width="1.5"/><polygon points="373.3,59.1 368.2,66.4 364.4,59.4" style="fill:var(--text-dim)"/><line x1="295.8" y1="118.6" x2="372.4" y2="160.4" class="s-line" stroke-width="1.5"/><polygon points="373.3,160.9 364.4,160.6 368.2,153.6" style="fill:var(--text-dim)"/><circle cx="60" cy="110" r="17" class="f-acc"/><text x="60" y="115" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent)">A</text><circle cx="170" cy="50" r="17" class="f-surface s-line"/><text x="170" y="55" text-anchor="middle" class="t" style="font-weight:700">B</text><circle cx="170" cy="170" r="17" class="f-surface s-line"/><text x="170" y="175" text-anchor="middle" class="t" style="font-weight:700">C</text><circle cx="280" cy="110" r="17" class="f-surface s-line"/><text x="280" y="115" text-anchor="middle" class="t" style="font-weight:700">D</text><circle cx="390" cy="50" r="17" class="f-surface s-line"/><text x="390" y="55" text-anchor="middle" class="t" style="font-weight:700">E</text><circle cx="390" cy="170" r="17" class="f-surface s-line"/><text x="390" y="175" text-anchor="middle" class="t" style="font-weight:700">F</text><text x="450" y="30" text-anchor="start" class="t" style="font-weight:700">A에서 출발</text><text x="450" y="60" text-anchor="start" class="t-dim" style="font-size:11.5px;font-weight:700">단계</text><text x="500" y="60" text-anchor="start" class="t-dim" style="font-size:11.5px;font-weight:700">조인 결과 행(경로)</text><text x="670" y="60" text-anchor="start" class="t-dim" style="font-size:11.5px;font-weight:700">순회가 새로 찾은 정점</text><text x="460" y="88" text-anchor="start" class="t-mono" style="font-size:12px">1</text><text x="500" y="88" text-anchor="start" class="t-mono" style="font-size:12px">2행: B, C</text><text x="670" y="88" text-anchor="start" class="t-mono" style="font-size:12px">B, C</text><text x="460" y="122" text-anchor="start" class="t-mono" style="font-size:12px">2</text><text x="500" y="122" text-anchor="start" class="t-mono" style="font-size:12px">2행: D×2</text><text x="670" y="122" text-anchor="start" class="t-mono" style="font-size:12px">D</text><text x="460" y="156" text-anchor="start" class="t-mono" style="font-size:12px">3</text><text x="500" y="156" text-anchor="start" class="t-mono" style="font-size:12px">4행: E×2, F×2</text><text x="670" y="156" text-anchor="start" class="t-mono" style="font-size:12px">E, F</text><text x="450" y="210" text-anchor="start" class="t-dim" style="font-size:11.5px">조인은 같은 정점에 이르는 경로마다 행을 만들고,</text><text x="450" y="228" text-anchor="start" class="t-dim" style="font-size:11.5px">순회는 방문한 정점을 기억해 한 번만 펼친다.</text></svg></div>
+      <figcaption><b>그림 22-3.</b> A에서 출발해 세 단계까지. 2단계에서 D에 이르는 경로가 둘(A→B→D, A→C→D)이라 조인은 D를 두 번 만들고, 3단계에서는 그 둘이 각각 E와 F로 펼쳐져 4행이 된다. 순회는 D를 한 번만 펼쳐 E, F를 찾는다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">회원 2,000명이 각자 평균 10명을 팔로우한다. 한 회원에서 조인을 4번 이어 붙이면(4단계) 결과 행은 대략 몇 개일까?</p><p class="wi-hint">아래 시뮬레이터의 기본값이 이 상황이다. ‘조인이 만든 행’을 보자.</p><div class="opts">
+      <button class="opt">2,000개쯤. 회원이 2,000명뿐이다</button><button class="opt" data-correct>10,000개쯤. 단계마다 약 10배</button><button class="opt">40개쯤. 10명씩 4단계</button>
+    </div><div class="quiz-exp">조인은 경로마다 행을 만들므로 4단계 경로 수는 대략 10⁴ = 10,000개다(정확한 값은 무작위 그래프에 따라 다르다). 회원이 2,000명뿐이라 같은 회원이 평균 다섯 번쯤 겹쳐 나온다. 순회는 방문 집합 덕분에 많아야 2,000명을 한 번씩만 펼친다. 단계가 늘수록 둘의 차이는 기하급수로 벌어진다.</div></div>
+
+    <div class="sim" id="sim-graph">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>여러 단계 관계 탐색: 조인 반복 vs 그래프 순회</h3></div>
+      <div class="sim-view"><canvas id="cv-graph"></canvas></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="ctab" id="graph-tab"></table></div></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>회원 수 n <output id="graph-n-out"></output></span><input type="range" id="graph-n" min="0" max="2" value="0"></label>
+        <label class="ctrl"><span>평균 팔로우 수 <output id="graph-d-out"></output></span><input type="range" id="graph-d" min="2" max="30" value="10"></label>
+        <label class="ctrl"><span>단계 k <output id="graph-k-out"></output></span><input type="range" id="graph-k" min="1" max="6" value="4"></label>
+        <div class="btn-row"><button class="btn" id="graph-new">그래프 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">닿은 서로 다른 회원</span><span class="v" id="graph-o1">—</span></div>
+        <div class="stat"><span class="k">조인이 만든 행(경로)</span><span class="v" id="graph-o2">—</span></div>
+        <div class="stat"><span class="k">순회가 따라간 간선</span><span class="v" id="graph-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 단계를 1에서 6까지 올리며 세 막대를 보자(로그 축). 인덱스 없는 조인은 단계마다 간선 테이블 전체를 훑고, 인덱스 있는 조인은 경로마다 인덱스를 한 번 탐색한다. ② 회원이 다 닿은 뒤(닿은 회원이 n − 1에 가까워진 뒤)에도 경로 수는 계속 불어난다. ③ 팔로우 수를 2로 줄이면 경로와 간선의 차이가 작아진다. <b>모형:</b> 팔로우 대상은 무작위로 고르고, 인덱스 있는 조인의 막대는 (탐색 횟수 × B+트리 높이 3페이지) + 만든 행 수다. 실제 관계형 엔진은 단계마다 DISTINCT를 넣거나 UNION으로 중복을 지울 수 있고, 그러면 순회에 가까워진다.</div>
+    </div>
+  </section>
+
+  <section id="timeseries">
+    <h2>시계열: 시간으로 나누고 줄이기</h2>
+    <p>책다락 서버는 초마다 페이지 조회 수를 기록한다. 피크 때는 초당 2,500건이다. 이런 데이터는 모양이 뚜렷하다. 행은 거의 언제나 시간 순서로 <b>덧붙기만</b> 하고 고쳐지지 않는다. 질의는 “지난 1시간”, “지난주와 비교”처럼 최근 시간 구간을 묻는다. 오래된 데이터는 자세할 필요가 없다. 이 모양에 맞춘 저장소를 <span class="term">시계열 데이터베이스</span><span class="en">(time-series database)</span>라고 한다.</p>
+    <p>첫 번째 기법은 <b>시간으로 파티셔닝</b>하는 것이다. 하루나 한 시간마다 파티션을 따로 두면, 최근 구간 질의는 파티션 몇 개만 읽고(앞 장의 존 맵과 같은 효과), 보존 기간이 지난 데이터는 파티션을 통째로 버리면 된다. 수억 행에 <code>DELETE … WHERE ts &lt; …</code>를 돌리면 행마다 지우고 로그를 남기고 나중에 청소해야 하지만(<a href="mvcc.html">17장</a>), 파티션을 지우는 것은 파일 하나를 지우는 일이다. 같은 열의 값이 비슷하므로 21장의 델타 인코딩과 열 압축도 잘 듣는다.</p>
+<pre class="codebox"><span class="c">-- PostgreSQL의 선언적 파티셔닝으로 날마다 파티션</span>
+<span class="k">CREATE TABLE</span> page_views (ts <span class="k">timestamptz NOT NULL</span>, path <span class="k">text</span>, views <span class="k">int</span>) <span class="k">PARTITION BY RANGE</span> (ts);
+<span class="k">CREATE TABLE</span> page_views_20250630 <span class="k">PARTITION OF</span> page_views
+  <span class="k">FOR VALUES FROM</span> (<span class="s">'2025-06-30'</span>) <span class="k">TO</span> (<span class="s">'2025-07-01'</span>);
+<span class="k">DROP TABLE</span> page_views_20250601;        <span class="c">-- 보존 기간이 지난 하루를 통째로 버린다</span>
+
+<span class="c">-- 다운샘플링: 초 단위 → 1분 단위 평균과 최댓값</span>
+<span class="k">SELECT</span> date_trunc(<span class="s">'minute'</span>, ts) <span class="k">AS</span> minute, <span class="k">AVG</span>(views) <span class="k">AS</span> avg_views, <span class="k">MAX</span>(views) <span class="k">AS</span> max_views
+<span class="k">FROM</span> page_views <span class="k">WHERE</span> ts &gt;= <span class="s">'2025-06-30'</span> <span class="k">GROUP BY</span> <span class="n">1</span> <span class="k">ORDER BY</span> <span class="n">1</span>;</pre>
+    <p>두 번째 기법은 <span class="term">다운샘플링</span><span class="en">(downsampling)</span>이다. 초 단위 값 하나의 시각(8바이트)과 값(8바이트)을 16바이트로 잡으면, 계열 하나가 하루 86,400점, 1년 31,536,000점으로 약 505 MB다. 1분 평균으로 줄이면 1년 525,600점으로 약 8.4 MB, 1시간이면 8,760점으로 약 140 kB다. 그래서 흔히 “원본은 7일, 1분 단위는 90일, 1시간 단위는 영구” 같은 보존 정책을 쓴다. 주의할 점은 어떤 집계로 줄이느냐다. 평균은 짧은 급증을 깎아 버린다. 20초 동안 조회가 평소보다 1,800건 많았다면 1분 평균에는 그 3분의 1인 600건만 남는다. 장애 탐지처럼 급증이 중요하면 최댓값(과 최솟값, 개수)을 함께 남긴다.</p>
+
+    <div class="sim" id="sim-ts">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>다운샘플링이 남기는 것과 지우는 것</h3></div>
+      <div class="sim-view"><canvas id="cv-ts"></canvas></div>
+      <div class="legend"><span><i style="background:var(--text-faint)"></i>원본(초 단위)</span><span><i style="background:var(--c1)"></i>다운샘플링한 값</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>묶는 단위</span><div class="seg" id="ts-b"><button data-value="1">1초(원본)</button><button data-value="10">10초</button><button data-value="60" class="on">1분</button><button data-value="600">10분</button><button data-value="3600">1시간</button></div></div>
+        <div class="ctrl"><span>집계</span><div class="seg" id="ts-a"><button data-value="avg" class="on">평균</button><button data-value="max">최댓값</button><button data-value="min">최솟값</button></div></div>
+        <div class="btn-row"><button class="btn" id="ts-new">데이터 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">저장하는 점</span><span class="v" id="ts-o1">—</span></div>
+        <div class="stat"><span class="k">크기(점당 16바이트)</span><span class="v" id="ts-o2">—</span></div>
+        <div class="stat"><span class="k">보이는 최고치 / 실제 최고치</span><span class="v" id="ts-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 6시간(21,600초) 동안의 초당 페이지 조회를 만든 것이다. 큰 흐름 위에 20~50초짜리 급증 세 번이 숨어 있다. ① 1분·10분 평균에서 급증이 얼마나 낮아지는지 보자. ② 집계를 최댓값으로 바꾸면 1시간 단위에서도 급증의 높이가 남는다. 대신 평소 수준은 부풀려 보인다. ③ 저장하는 점의 수는 묶는 단위에 반비례한다. <b>모형:</b> 사인 곡선 + 정규 잡음 + 급증 세 번으로 만든 가상 데이터다.</div>
+    </div>
+  </section>
+
+  <section id="search">
+    <h2>검색: 역색인과 벡터</h2>
+    <p>검색창에 “데이터 분석”을 치면 제목에 두 낱말이 든 책을 찾아야 한다. <code>WHERE title LIKE '%데이터%'</code>는 앞이 %라 B+트리 인덱스를 쓸 수 없어(<a href="indexdesign.html">11장</a>) 책 300,000종의 제목을 모두 훑는다. 검색 엔진은 반대 방향의 표를 만든다. 문서마다 낱말을 적는 대신, 낱말마다 그 낱말이 나온 문서 번호의 정렬된 목록(포스팅 목록)을 적는다. 이것이 <span class="term">역색인</span><span class="en">(inverted index)</span>이다. “데이터 AND 분석”은 두 포스팅 목록의 교집합이고, 정렬되어 있으니 두 목록을 한 번씩 훑으며 병합하면 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:640px" role="img" aria-label="책다락 미니의 책 제목으로 만든 어절 역색인과 두 글자 역색인의 포스팅 목록"><text x="14" y="20" text-anchor="start" class="t" style="font-weight:700">제목 16개(책다락 미니)</text><rect x="14" y="32" width="230" height="26" rx="4" class="f-surface s-line"/><text x="22" y="50" text-anchor="start" class="t" style="font-size:12px">5 · 파이썬으로 배우는 데이터 분석</text><rect x="14" y="66" width="230" height="26" rx="4" class="f-surface s-line"/><text x="22" y="84" text-anchor="start" class="t" style="font-size:12px">13 · 파이썬 첫걸음</text><rect x="14" y="100" width="230" height="26" rx="4" class="f-surface s-line"/><text x="22" y="118" text-anchor="start" class="t" style="font-size:12px">16 · 데이터 모델링 워크북</text><rect x="14" y="134" width="230" height="26" rx="4" class="f-surface s-line"/><text x="22" y="152" text-anchor="start" class="t" style="font-size:12px">4 · NoSQL 첫걸음</text><text x="14" y="180" text-anchor="start" class="t-dim">…</text><text x="290" y="20" text-anchor="start" class="t" style="font-weight:700">어절 색인: 낱말 → 문서 번호</text><rect x="290" y="32" width="92" height="24" rx="4" class="f-acc-soft s-acc"/><text x="336" y="48" text-anchor="middle" class="t" style="font-size:12px">데이터</text><rect x="390" y="32" width="32" height="24" rx="4" class="f-surface s-line"/><text x="406" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="426" y="32" width="32" height="24" rx="4" class="f-surface s-line"/><text x="442" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">16</text><rect x="290" y="62" width="92" height="24" rx="4" class="f-acc-soft s-acc"/><text x="336" y="78" text-anchor="middle" class="t" style="font-size:12px">분석</text><rect x="390" y="62" width="32" height="24" rx="4" class="f-surface s-line"/><text x="406" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="290" y="92" width="92" height="24" rx="4" class="f-acc-soft s-acc"/><text x="336" y="108" text-anchor="middle" class="t" style="font-size:12px">파이썬</text><rect x="390" y="92" width="32" height="24" rx="4" class="f-surface s-line"/><text x="406" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><rect x="290" y="122" width="92" height="24" rx="4" class="f-acc-soft s-acc"/><text x="336" y="138" text-anchor="middle" class="t" style="font-size:12px">파이썬으로</text><rect x="390" y="122" width="32" height="24" rx="4" class="f-surface s-line"/><text x="406" y="138" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="290" y="152" width="92" height="24" rx="4" class="f-acc-soft s-acc"/><text x="336" y="168" text-anchor="middle" class="t" style="font-size:12px">첫걸음</text><rect x="390" y="152" width="32" height="24" rx="4" class="f-surface s-line"/><text x="406" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="426" y="152" width="32" height="24" rx="4" class="f-surface s-line"/><text x="442" y="168" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><text x="560" y="20" text-anchor="start" class="t" style="font-weight:700">2-gram 색인: 두 글자 → 문서 번호</text><rect x="560" y="32" width="60" height="24" rx="4" class="f-acc2-soft s-acc2"/><text x="590" y="48" text-anchor="middle" class="t" style="font-size:12px">파이</text><rect x="628" y="32" width="32" height="24" rx="4" class="f-surface s-line"/><text x="644" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="664" y="32" width="32" height="24" rx="4" class="f-surface s-line"/><text x="680" y="48" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><rect x="560" y="62" width="60" height="24" rx="4" class="f-acc2-soft s-acc2"/><text x="590" y="78" text-anchor="middle" class="t" style="font-size:12px">이썬</text><rect x="628" y="62" width="32" height="24" rx="4" class="f-surface s-line"/><text x="644" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="664" y="62" width="32" height="24" rx="4" class="f-surface s-line"/><text x="680" y="78" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><rect x="560" y="92" width="60" height="24" rx="4" class="f-acc2-soft s-acc2"/><text x="590" y="108" text-anchor="middle" class="t" style="font-size:12px">데이</text><rect x="628" y="92" width="32" height="24" rx="4" class="f-surface s-line"/><text x="644" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">5</text><rect x="664" y="92" width="32" height="24" rx="4" class="f-surface s-line"/><text x="680" y="108" text-anchor="middle" class="t-mono" style="font-size:12px">16</text><rect x="560" y="122" width="60" height="24" rx="4" class="f-acc2-soft s-acc2"/><text x="590" y="138" text-anchor="middle" class="t" style="font-size:12px">첫걸</text><rect x="628" y="122" width="32" height="24" rx="4" class="f-surface s-line"/><text x="644" y="138" text-anchor="middle" class="t-mono" style="font-size:12px">4</text><rect x="664" y="122" width="32" height="24" rx="4" class="f-surface s-line"/><text x="680" y="138" text-anchor="middle" class="t-mono" style="font-size:12px">13</text><text x="290" y="200" text-anchor="start" class="t-dim" style="font-size:11.5px">‘파이썬’을 어절로 찾으면 13번만 나온다(5번 제목에는 ‘파이썬으로’가 있다).</text><text x="290" y="218" text-anchor="start" class="t-dim" style="font-size:11.5px">2-gram ‘파이’ ∩ ‘이썬’으로 찾으면 5번과 13번이 모두 나온다.</text></svg></div>
+      <figcaption><b>그림 22-4.</b> 책다락 미니의 제목 16개로 만든 역색인의 일부. 어절(띄어쓰기 단위) 색인에서 ‘데이터’는 5번과 16번, ‘분석’은 5번에 나오므로 “데이터 분석”의 교집합은 5번이다. 한국어는 조사가 붙어 ‘파이썬’과 ‘파이썬으로’가 다른 낱말이 되므로, 두 글자씩 자른 2-gram 색인이나 형태소 분석을 쓴다.</figcaption>
+    </figure>
+    <p>무엇을 낱말로 볼지가 검색 품질을 크게 좌우한다. 띄어쓰기로 자르면 ‘파이썬’으로는 ‘파이썬으로 배우는 데이터 분석’을 찾지 못한다. 형태소 분석기로 조사를 떼거나, 두 글자씩 겹쳐 자른 <b>n-gram</b>(여기서는 2-gram)으로 색인하면 찾는다. n-gram은 언어 지식 없이 부분 문자열 검색을 흉내 내지만 색인이 커지고, ‘이썬’ 같은 의미 없는 조각도 맞아 엉뚱한 결과가 섞일 수 있다. 결과의 순서는 드문 낱말에 무게를 더 주는 점수(예: idf = log(N / df), N은 문서 수, df는 그 낱말이 나온 문서 수)를 더해 정한다. PostgreSQL에는 tsvector와 GIN 인덱스로 된 전문 검색과 pg_trgm(3-gram) 확장이 있고, Elasticsearch 같은 검색 엔진은 역색인을 중심으로 만든 시스템이다.</p>
+
+    <div class="sim" id="sim-inv">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>역색인으로 제목 검색하기</h3></div>
+      <div class="qin"><input type="text" id="inv-q" value="데이터 분석" aria-label="검색어"><button class="btn primary" id="inv-run">검색</button></div>
+      <div class="hits" id="inv-hits"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>낱말 자르기</span><div class="seg" id="inv-mode"><button data-value="word" class="on">어절</button><button data-value="bigram">2-gram</button></div></div>
+        <div class="ctrl"><span>결합</span><div class="seg" id="inv-op"><button data-value="and" class="on">AND</button><button data-value="or">OR</button></div></div>
+        <div class="ctrl"><span>제목 모음</span><div class="seg" id="inv-db"><button data-value="mini" class="on">책다락 미니(16권)</button><button data-value="big">생성한 1,000권</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">읽은 포스팅</span><span class="v" id="inv-o1">—</span></div>
+        <div class="stat"><span class="k">LIKE로 훑을 제목</span><span class="v" id="inv-o2">—</span></div>
+        <div class="stat"><span class="k">찾은 책</span><span class="v" id="inv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘파이썬’을 어절과 2-gram으로 각각 찾아보자. ② ‘데이터 분석’을 OR로 바꾸면 두 낱말 중 하나만 있어도 나오고, 두 낱말이 다 든 책이 점수가 높아 앞에 온다. ③ 1,000권 모음에서는 포스팅을 읽는 수가 제목 수보다 훨씬 적다. 낱말이 흔할수록(포스팅이 길수록) 그 차이가 줄어든다. <b>모형:</b> 점수는 맞은 낱말마다 log(N / df)를 더한 값이다. 실제 검색 엔진은 낱말 빈도와 문서 길이까지 넣은 BM25 같은 점수를 쓴다.</div>
+    </div>
+
+    <h3>뜻으로 찾기: 벡터 검색</h3>
+    <p>“쉽게 읽히는 데이터 입문서”라는 검색어에는 ‘처음 만나는 SQL’이 어울리지만, 겹치는 낱말이 하나도 없다. 뜻이 비슷한 것을 찾으려면 문장을 <b>임베딩</b>이라는 수백 차원의 숫자 벡터로 바꾸고, 벡터 사이의 거리로 비슷함을 잰다. 벡터와 내적은 AIBook의 <a href="../../ai/chapters/vector.html">벡터와 행렬</a>, 임베딩을 만드는 법은 <a href="../../ai/chapters/embedding.html">토큰과 임베딩</a>, 검색 결과를 언어 모델에 넘기는 쓰임은 <a href="../../ai/chapters/rag.html">RAG</a> 장에서 다룬다. 길이를 1로 맞춘 두 벡터의 <b>코사인 유사도</b>는 내적이고, 클수록 가깝다. 검색은 질의 벡터와 가장 가까운 k개를 찾는 일이다.</p>
+    <p>가장 단순한 방법은 모든 벡터와 비교하는 것이다. 책 300,000종의 임베딩이 768차원이면 질의 하나에 300,000 × 768 = 230,400,000번의 곱셈·덧셈이 든다. 1초에 10⁹번을 가정하면 약 0.23초로, 초당 2,500번 조회가 오는 서비스에는 너무 느리다. 그래서 정확도를 조금 내주고 일을 크게 줄이는 <span class="term">근사 최근접 이웃</span><span class="en">(ANN, approximate nearest neighbor)</span> 검색을 쓴다. 가장 이해하기 쉬운 것은 IVF(inverted file) 방식이다. 미리 k-평균으로 벡터를 nlist개 무리로 나누고 무리마다 중심을 둔다. 질의가 오면 중심 nlist개와 먼저 비교해 가장 가까운 nprobe개 무리만 열어 그 안의 벡터와 비교한다. 이름처럼 “무리 → 벡터 목록”은 역색인과 같은 모양이다. nlist = 1,000, nprobe = 10이고 무리 크기가 고르다면 중심 1,000개와 벡터 10 × 300 = 3,000개, 모두 4,000개만 비교하므로 일이 75분의 1로 준다. 대가는 <span class="term">재현율</span><span class="en">(recall)</span>이다. 진짜 가까운 이웃이 열지 않은 무리의 경계 너머에 있으면 놓친다. 그래프로 이웃을 잇는 HNSW 같은 방법도 널리 쓰이며, PostgreSQL의 pgvector 확장은 ivfflat과 hnsw 인덱스를 제공한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">벡터 2,000개를 무리 32개로 나누었다. 가장 가까운 무리 하나만 열면(nprobe = 1) 진짜 최근접 10개 중 몇 개쯤 찾을까?</p><p class="wi-hint">아래 시뮬레이터의 nprobe를 1로 두고 재현율을 보자.</p><div class="opts">
+      <button class="opt">10개 모두. 가장 가까운 무리에 다 있다</button><button class="opt" data-correct>절반쯤. 이웃 상당수가 옆 무리에 걸쳐 있다</button><button class="opt">거의 0개. 무리 하나는 전체의 32분의 1뿐이다</button>
+    </div><div class="quiz-exp">질의가 무리의 경계 근처에 있으면 가까운 이웃의 일부는 옆 무리에 속한다. 기본 데이터에서 nprobe = 1의 재현율은 절반 남짓이고, nprobe를 4로 올리면 약 90%가 된다. 비교한 벡터 수는 여전히 전체의 일부다. nprobe는 정확도와 일의 양을 맞바꾸는 손잡이다.</div></div>
+
+    <div class="sim" id="sim-ann">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>전수 비교 vs IVF: 재현율과 일의 양</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-ann"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>열어 볼 무리 nprobe <output id="ann-p-out"></output></span><input type="range" id="ann-p" min="1" max="32" value="4"></label>
+          <label class="ctrl"><span>찾을 이웃 k <output id="ann-k-out"></output></span><input type="range" id="ann-k" min="1" max="20" value="10"></label>
+          <div class="btn-row"><button class="btn" id="ann-new">벡터 다시 뽑기</button></div>
+        </div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균 재현율@k</span><span class="v" id="ann-o1">—</span></div>
+        <div class="stat"><span class="k">질의당 비교한 벡터</span><span class="v" id="ann-o2">—</span></div>
+        <div class="stat"><span class="k">전수 비교 대비 일</span><span class="v" id="ann-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 곡선은 nprobe를 1부터 32까지 바꿀 때의 (비교한 벡터 수, 재현율)이고, 점이 지금 값이다. ① nprobe를 1, 2, 4, 8로 올리면 재현율은 빠르게 오르다가 평평해지고, 일은 거의 비례해 는다. ② nprobe = 32는 모든 무리를 여는 것이라 전수 비교와 같다(중심 비교 32번이 더 붙는다). ③ k를 키우면 같은 nprobe에서 재현율이 내려간다. 멀리 있는 이웃일수록 다른 무리에 있을 가능성이 크다. <b>모형:</b> 16차원 단위 벡터 2,000개(무리 20개 주변에 흩뿌림)와 질의 40개, 코사인 유사도, 무리 32개의 k-평균(8번 반복)이다.</div>
+    </div>
+  </section>
+
+  <section id="choose">
+    <h2>스키마는 사라지지 않는다: 모델 고르기</h2>
+    <p>“NoSQL은 스키마가 없다”는 말은 틀렸다. 관계형 데이터베이스는 쓸 때 스키마를 검사한다(<span class="term">스키마 쓰기</span><span class="en">(schema-on-write)</span>). 문서 데이터베이스는 대개 아무 모양이나 받아 두고, 읽는 코드가 “이 필드가 있을 것”이라고 가정한다(<span class="term">스키마 읽기</span><span class="en">(schema-on-read)</span>). 스키마는 코드 속으로 옮겨 갔을 뿐이다. 필드 이름을 <code>phone</code>에서 <code>phones</code>(배열)로 바꾸면 관계형에서는 마이그레이션(<a href="apps.html">23장</a>)을 하지만, 문서 모델에서는 옛 모양과 새 모양의 문서가 섞여 있고 읽는 코드가 둘을 모두 처리해야 한다. 모양이 정말 제각각인 데이터(제품마다 속성이 다른 상품 정보, 외부에서 받은 이벤트)에는 이것이 장점이고, 모양이 일정한 데이터에는 검사가 빠진 만큼 위험이다. 요즘은 문서 데이터베이스도 JSON Schema 같은 검증을 선택적으로 걸 수 있고, 관계형도 JSON 열로 일부만 자유롭게 둘 수 있다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>모델</th><th>싸게 만드는 질문</th><th>비싸지는 것</th><th>책다락의 예</th></tr></thead>
+      <tbody>
+        <tr><td>관계형</td><td>미리 정하지 않은 질문, 조인, 여러 행에 걸친 트랜잭션</td><td>아주 큰 규모의 수평 확장(설계가 필요)</td><td>주문·재고·결제</td></tr>
+        <tr><td>키-값</td><td>키 하나로 넣고 꺼내기</td><td>값 안의 필드로 찾기</td><td>장바구니, 세션, 캐시</td></tr>
+        <tr><td>문서</td><td>한 덩어리로 읽고 쓰는 객체</td><td>문서 사이의 관계, 복사한 값 맞추기</td><td>상품 상세(속성이 제각각), 주문 기록</td></tr>
+        <tr><td>와이드 컬럼</td><td>파티션 키 + 정렬 범위, 많은 쓰기</td><td>설계 때 정하지 않은 질의</td><td>회원별 최근 주문, 활동 기록</td></tr>
+        <tr><td>그래프</td><td>여러 단계 관계 탐색, 경로</td><td>전체 집계, 대량 스캔</td><td>팔로우, “함께 산 책” 추천</td></tr>
+        <tr><td>시계열</td><td>최근 시간 구간 집계, 보존 기간 관리</td><td>임의 갱신</td><td>서버 지표, 창고 센서</td></tr>
+        <tr><td>검색·벡터</td><td>낱말·뜻으로 찾기, 순위</td><td>정확한 일관성, 트랜잭션</td><td>책 검색, 비슷한 책</td></tr>
+      </tbody>
+    </table></div>
+    <p>실제 서비스는 하나만 고르지 않는다. 책다락이라면 주문과 재고는 관계형에 두고, 그 변경을 흘려보내 검색 색인과 추천 그래프, 분석 웨어하우스(<a href="olap.html">21장</a>)를 따로 만드는 구성이 흔하다. 이를 여러 저장소를 쓴다는 뜻에서 폴리글랏 퍼시스턴스라고 부른다. 대가는 저장소마다 운영 지식이 필요하고, 사본 사이의 지연과 불일치를 다뤄야 한다는 것이다(<a href="replication.html">19장</a>). 새 저장소를 들이기 전에 다음 순서로 따져 본다.</p>
+    <ol class="steps-box">
+      <li><b>접근 패턴을 적는다.</b> 질의마다 무엇으로 찾고(키, 범위, 낱말, 뜻, 관계), 얼마나 자주, 얼마나 빨리 답해야 하는지 쓴다. 미리 다 적을 수 없다면 관계형이 안전한 출발점이다.</li>
+      <li><b>먼저 지금의 관계형으로 되는지 본다.</b> 인덱스(<a href="indexdesign.html">11장</a>), JSON 열, 전문 검색, 파티셔닝, 재귀 CTE, 확장(pgvector 등)으로 충분한 경우가 많다. 저장소를 하나 더 두는 운영 비용은 생각보다 크다.</li>
+      <li><b>함께 바뀌어야 하는 데이터의 범위를 정한다.</b> 그 범위가 한 문서·한 파티션 안이면 문서·와이드 컬럼도 원자성을 지킬 수 있다. 여러 개체에 걸친 불변식(재고와 주문)은 트랜잭션이 있는 곳에 둔다.</li>
+      <li><b>규모와 쏠림을 계산한다.</b> 파티션 키의 값 종류, 가장 큰 파티션, 초당 쓰기를 숫자로 확인한다.</li>
+      <li><b>원본과 파생을 나눈다.</b> 검색 색인·그래프·캐시처럼 다시 만들 수 있는 사본은 원본에서 흘려보내고, 어느 쪽이 진실의 원천인지 문서로 남긴다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>NoSQL은 한 모델이 아니라 여러 모델의 묶음이다. 모델마다 싸게 만드는 접근 패턴이 다르고, 그 밖의 질문은 비싸진다.</li>
+    <li>키-값 저장소는 키로 넣고 꺼내기만 한다. 수평 확장이 쉽지만 값 안의 필드로는 찾지 못한다.</li>
+    <li>문서 모델에서 내장은 읽기를 문서 하나로 줄이는 대신 복사한 값을 맞추는 쓰기를 늘린다. 그 시점의 기록(주문 당시 가격)은 복사가 맞고, 살아 있는 값은 참조가 낫다.</li>
+    <li>와이드 컬럼은 접근 패턴마다 테이블을 만든다. 파티션 키는 질의가 등호로 알고 있고 값이 고르게 퍼져야 하며, 정렬 키가 범위와 순서를 맡는다.</li>
+    <li>조인을 k번 이어 붙이면 경로마다 행이 생겨 단계마다 불어난다. 그래프 순회는 방문한 정점을 기억해 한 번씩만 펼친다.</li>
+    <li>시계열은 시간으로 파티셔닝해 오래된 데이터를 통째로 버리고, 다운샘플링으로 줄인다. 평균은 급증을 지우므로 최댓값을 함께 남긴다.</li>
+    <li>역색인은 낱말마다 문서 목록을 두어 AND를 정렬된 목록의 교집합으로 만든다. 벡터 검색의 IVF는 무리 몇 개만 열어 일을 줄이고 재현율을 내준다.</li>
+    <li>스키마는 사라지지 않고 쓰기 쪽 검사에서 읽기 쪽 코드로 옮겨 간다. 모델은 접근 패턴, 원자성의 범위, 규모를 따져 고른다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>키-값 저장소에 장바구니를 <code>cart:회원번호</code> 키로 저장했다. “책 3이 든 장바구니를 가진 회원 수”를 세려면?</p><div class="opts">
+      <button class="opt">GET cart:3을 한 번 하면 된다</button><button class="opt" data-correct>모든 키를 훑거나, 책 번호를 키로 하는 두 번째 쌍을 애플리케이션이 따로 관리해야 한다</button><button class="opt">키-값 저장소가 값 안을 색인해 두므로 바로 센다</button><button class="opt">파티션 키를 책 번호로 바꾸면 된다</button>
+    </div><div class="quiz-exp">키-값 저장소는 값을 들여다보지 않으므로 값 안의 필드로 찾으려면 전부 훑어야 한다. 자주 묻는다면 책 번호 → 회원 목록 같은 두 번째 쌍을 함께 써야 하고, 둘을 함께 바꾸는 책임이 애플리케이션에 생긴다. cart:3은 회원 3의 장바구니다.</div></div>
+    <div class="quiz-q"><p>주문 문서에 책의 제목과 <b>주문 당시 가격</b>을 내장했다. 책의 정가가 오르면 기존 주문 문서의 가격은?</p><div class="opts">
+      <button class="opt">모든 주문 문서를 찾아 새 가격으로 고쳐야 한다</button><button class="opt">참조 모델로 바꿔 책 문서의 가격을 보게 해야 한다</button><button class="opt">지난 주문 문서를 지우고 다시 만든다</button><button class="opt" data-correct>고치지 않는다. 주문 당시의 기록이라 지금 가격과 다른 사실이다</button>
+    </div><div class="quiz-exp">주문 당시 가격은 지금 정가의 복사본이 아니라 그 시점의 사실이다. 고치면 과거 매출이 바뀌어 버린다. 관계형 모델에서도 같은 이유로 order_items에 unit_price를 따로 저장한다. 복사본인지 기록인지 구별하는 것이 내장 판단의 핵심이다.</div></div>
+    <div class="quiz-q"><p>와이드 컬럼 테이블의 기본 키가 ((book_id), ordered_at)이다. 싸게 처리할 수 있는 질의는?</p><div class="opts">
+      <button class="opt" data-correct>book_id = 7 AND ordered_at &gt;= '2025-04-01'</button><button class="opt">ordered_at = '2025-04-01'</button><button class="opt">member_id = 1</button><button class="opt">book_id &gt; 7</button>
+    </div><div class="quiz-exp">파티션 키 book_id를 등호로 알고, 정렬 키 ordered_at으로 범위를 거니 파티션 하나에서 정렬된 구간만 읽는다. 날짜만 주면 파티션 키를 몰라 모든 파티션을 훑는다. member_id는 키에 없다. 파티션 키는 해시되므로 범위 조건(book_id &gt; 7)으로는 파티션을 고를 수 없다.</div></div>
+    <div class="quiz-q"><p>그림 22-3의 그래프에서 A로부터 조인을 3번 이어 붙인 질의(3단계 경로)는 몇 행을 내는가? 같은 단계에서 순회가 새로 찾는 정점은 몇 개인가?</p><div class="opts">
+      <button class="opt">2행, 2개</button><button class="opt">6행, 2개</button><button class="opt" data-correct>4행, 2개</button><button class="opt">4행, 4개</button>
+    </div><div class="quiz-exp">3단계 경로는 A→B→D→E, A→B→D→F, A→C→D→E, A→C→D→F로 4개라 조인은 4행을 낸다. 순회는 2단계에서 D를 한 번만 찾았으므로 3단계에서 D를 한 번 펼쳐 새 정점 E, F 두 개를 찾는다.</div></div>
+    <div class="quiz-q"><p>초 단위 CPU 사용률을 1시간 단위로 다운샘플링해 1년 보관하려 한다. 10초 동안 100%로 튀는 현상을 나중에도 찾아야 한다면?</p><div class="opts">
+      <button class="opt">1시간 평균만 저장한다</button><button class="opt" data-correct>1시간마다 평균과 함께 최댓값도 저장한다</button><button class="opt">1시간 최솟값을 저장한다</button><button class="opt">다운샘플링하지 않고 원본을 영구 보관하는 것만이 방법이다</button>
+    </div><div class="quiz-exp">10초짜리 급증은 1시간(3,600초) 평균에서 거의 사라진다. 최댓값을 함께 남기면 “그 시간에 100%에 닿은 적이 있다”는 사실이 남는다. 정확한 시각까지는 잃지만 원본을 영구 보관하는 것보다 훨씬 작다. 최솟값으로는 급증을 볼 수 없다.</div></div>
+    <div class="quiz-q"><p>임베딩 100,000개를 IVF로 nlist = 500 무리에 나누었다(무리 크기는 고르다고 하자). nprobe = 5일 때 질의 하나가 비교하는 벡터(중심 포함)는?</p><div class="opts">
+      <button class="opt">500개</button><button class="opt">1,000개</button><button class="opt">100,000개</button><button class="opt" data-correct>1,500개</button>
+    </div><div class="quiz-exp">중심 500개와 먼저 비교하고, 가장 가까운 무리 5개의 벡터를 비교한다. 무리 하나가 100,000 / 500 = 200개이므로 5 × 200 = 1,000개를 더해 모두 1,500개다. 전수 비교 100,000개의 약 67분의 1이지만 재현율은 100%가 아닐 수 있다.</div></div>
+    <div class="quiz-q"><p>“NoSQL 문서 데이터베이스는 스키마가 없다”는 말에 대한 가장 정확한 설명은?</p><div class="opts">
+      <button class="opt">맞다. 그래서 마이그레이션이 필요 없다</button><button class="opt">틀리다. 문서 데이터베이스도 CREATE TABLE이 필요하다</button><button class="opt" data-correct>쓸 때 검사하지 않을 뿐, 읽는 코드가 모양을 가정하므로 스키마는 코드 쪽에 있다</button><button class="opt">맞다. 필드마다 자료형이 정해지지 않으므로 스키마가 의미 없다</button>
+    </div><div class="quiz-exp">문서 모델은 대개 스키마 읽기 방식이다. 저장소가 쓰기 때 모양을 검사하지 않을 뿐, 읽는 코드는 필드 이름과 자료형을 가정한다. 모양이 바뀌면 옛 문서와 새 문서가 섞이고 코드가 둘 다 처리해야 하므로 마이그레이션 고민은 사라지지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function docStats(db, orderId, bookId, memberId) {
+    const one = (q) => { const r = DB.sql(q, db); return r.ok && r.rows.length ? Number(r.rows[0][0]) || 0 : 0; };
+    return {
+      k: one(`SELECT COUNT(*) FROM order_items WHERE order_id = ${orderId}`),
+      ob: one(`SELECT COUNT(DISTINCT order_id) FROM order_items WHERE book_id = ${bookId}`),
+      om: one(`SELECT COUNT(*) FROM orders WHERE member_id = ${memberId}`),
+      im: one(`SELECT COUNT(*) FROM order_items oi JOIN orders o ON o.order_id = oi.order_id WHERE o.member_id = ${memberId}`),
+      bm: one(`SELECT COUNT(DISTINCT oi.book_id) FROM order_items oi JOIN orders o ON o.order_id = oi.order_id WHERE o.member_id = ${memberId}`),
+      nOrders: one("SELECT COUNT(*) FROM orders"), nItems: one("SELECT COUNT(*) FROM order_items"),
+    };
+  }
+  function docCosts(s) {
+    const P = (read, write) => ({ read, write });
+    return {
+      rel: { view: P(2 + 2 * s.k, 0), list: P(s.om + 2 * s.im, 0), sales: P(s.nItems, 0), title: P(0, 1), rename: P(0, 1) },
+      emb: { view: P(1, 0), list: P(s.om, 0), sales: P(s.nOrders, 0), title: P(0, 1 + s.ob), rename: P(0, 1 + s.om) },
+      ref: { view: P(2 + s.k, 0), list: P(s.om + s.bm, 0), sales: P(s.nOrders, 0), title: P(0, 1), rename: P(0, 1) },
+    };
+  }
+  function wideServe(d, q) {
+    const miss = d.pk.filter((c) => c !== "bucket" && !q.eq.includes(c));
+    if (miss.length) return { level: "scan", why: `파티션 키 ${miss.join(", ")}의 값이 질의에 등호로 없어 모든 파티션을 훑어야 한다` };
+    const rest = q.eq.filter((c) => !d.pk.includes(c));
+    let i = 0;
+    while (i < d.ck.length && rest.includes(d.ck[i])) i++;
+    const bad = rest.filter((c) => !d.ck.slice(0, i).includes(c));
+    if (bad.length) return { level: "partition", why: `${bad.join(", ")} 조건은 정렬 키의 앞부분이 아니라 파티션을 통째로 읽고 걸러야 한다` };
+    const r = q.range || q.order;
+    if (r && d.ck[i] !== r) return { level: "partition", why: `${r}로 범위·정렬을 하려면 그 자리의 정렬 키가 ${r}이어야 한다(지금은 ${d.ck.slice(i).join(", ") || "없음"})` };
+    return { level: "direct", why: "파티션 하나를 찾아 정렬된 순서대로 필요한 만큼만 읽는다" };
+  }
+  function wideHot(d) {
+    if (d.pk.length === 1 && d.pk[0] === "status") return "status는 값이 3가지라 파티션이 3개뿐이고 한 파티션에 쓰기와 읽기가 몰린다";
+    if (d.pk.length === 1 && d.pk[0] === "ordered_at") return "날짜 하나를 파티션 키로 쓰면 오늘 파티션 하나에 하루의 쓰기가 모두 몰린다";
+    return null;
+  }
+  function widePlan(rows, d, q, par) {
+    const key = (r) => d.pk.map((c) => r[c]).join("|"), parts = new Map();
+    rows.forEach((r) => { const k = key(r); parts.set(k, (parts.get(k) || 0) + 1); });
+    const match = rows.filter((r) => q.eq.every((c) => r[c] === par[c]) && (!q.range || (r[q.range] >= par.lo && r[q.range] <= par.hi))).length;
+    const s = wideServe(d, q);
+    let read;
+    if (s.level === "scan") read = rows.length;
+    else if (s.level === "partition") read = parts.get(d.pk.map((c) => par[c]).join("|")) || 0;
+    else read = q.limit ? Math.min(q.limit, match) : match;
+    return { level: s.level, why: s.why, read, match, partitions: parts.size, maxPart: Math.max(0, ...parts.values()) };
+  }
+  function genGraph(n, deg, seed) {
+    const r = DB.rng(seed), adj = [];
+    for (let v = 0; v < n; v++) {
+      const k = Math.min(n - 1, Math.max(1, Math.round(deg * (0.5 + r()))));
+      const set = new Set();
+      while (set.size < k) { const u = r.int(n); if (u !== v) set.add(u); }
+      adj.push([...set]);
+    }
+    return adj;
+  }
+  function hopStats(adj, src, k) {
+    let walks = new Map([[src, 1]]), front = [src];
+    const seen = new Set([src]), out = [];
+    for (let h = 1; h <= k; h++) {
+      const nw = new Map();
+      let paths = 0, probes = 0, edges = 0;
+      walks.forEach((c, v) => { probes += c; adj[v].forEach((u) => { nw.set(u, (nw.get(u) || 0) + c); paths += c; }); });
+      walks = nw;
+      const nf = [];
+      front.forEach((v) => adj[v].forEach((u) => { edges++; if (!seen.has(u)) { seen.add(u); nf.push(u); } }));
+      front = nf;
+      out.push({ hop: h, paths, probes, edges, found: nf.length, reach: seen.size - 1 });
+    }
+    return out;
+  }
+  function genSeries(n, seed) {
+    const r = DB.rng(seed), out = [], spikes = [[Math.floor(n * 0.23), 20], [Math.floor(n * 0.61), 35], [Math.floor(n * 0.82), 50]];
+    for (let i = 0; i < n; i++) {
+      let v = 1500 + 700 * Math.sin((2 * Math.PI * i) / n) + r.n(0, 120);
+      spikes.forEach(([s, len]) => { if (i >= s && i < s + len) v += 1800; });
+      out.push(Math.max(0, Math.round(v)));
+    }
+    return out;
+  }
+  function downsample(vals, b, agg) {
+    const out = [];
+    for (let s = 0; s < vals.length; s += b) {
+      const e = Math.min(vals.length, s + b);
+      let sum = 0, mn = Infinity, mx = -Infinity;
+      for (let i = s; i < e; i++) { const v = vals[i]; sum += v; if (v < mn) mn = v; if (v > mx) mx = v; }
+      out.push(agg === "max" ? mx : agg === "min" ? mn : sum / (e - s));
+    }
+    return out;
+  }
+  function tokenize(text, mode) {
+    const words = String(text).toLowerCase().split(/\s+/).filter(Boolean);
+    if (mode !== "bigram") return [...new Set(words)];
+    const out = new Set();
+    words.forEach((w) => { if (w.length < 2) out.add(w); for (let i = 0; i + 2 <= w.length; i++) out.add(w.slice(i, i + 2)); });
+    return [...out];
+  }
+  function buildIndex(docs, mode) {
+    const idx = new Map();
+    docs.forEach(([id, text]) => tokenize(text, mode).forEach((t) => { if (!idx.has(t)) idx.set(t, []); idx.get(t).push(id); }));
+    return idx;
+  }
+  function searchIndex(idx, q, mode, op, N) {
+    const terms = tokenize(q, mode), lists = terms.map((t) => [t, idx.get(t) || []]), score = new Map(), cnt = new Map();
+    let read = 0;
+    lists.forEach(([, l]) => { read += l.length; const idf = l.length ? Math.log(N / l.length) : 0; l.forEach((id) => { score.set(id, (score.get(id) || 0) + idf); cnt.set(id, (cnt.get(id) || 0) + 1); }); });
+    let ids = terms.length ? [...score.keys()] : [];
+    if (op === "and") ids = ids.filter((id) => cnt.get(id) === terms.length);
+    ids.sort((a, b) => score.get(b) - score.get(a) || a - b);
+    return { terms, lists, read, hits: ids.map((id) => ({ id, score: score.get(id) })) };
+  }
+  function genVectors(n, nq, d, nc, seed) {
+    const r = DB.rng(seed), unit = (v) => { const s = Math.hypot(...v) || 1; return v.map((x) => x / s); };
+    const C = [];
+    for (let c = 0; c < nc; c++) C.push(unit(Array.from({ length: d }, () => r.n())));
+    const pt = () => { const c = C[r.int(nc)]; return unit(c.map((x) => x + r.n(0, 0.3))); };
+    const vs = [], qs = [];
+    for (let i = 0; i < n; i++) vs.push(pt());
+    for (let i = 0; i < nq; i++) qs.push(pt());
+    return { vs, qs };
+  }
+  function dot(a, b) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+  function bruteTopK(vs, q, k) {
+    return vs.map((v, i) => [dot(v, q), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, k).map((x) => x[1]);
+  }
+  function kmeans(vs, k, iters, seed) {
+    const r = DB.rng(seed), d = vs[0].length, assign = new Array(vs.length).fill(0);
+    let cent = r.sample(vs, k).map((v) => v.slice());
+    const near = () => vs.forEach((v, i) => { let best = -Infinity, bi = 0; cent.forEach((c, j) => { const s = dot(v, c); if (s > best) { best = s; bi = j; } }); assign[i] = bi; });
+    for (let it = 0; it < iters; it++) {
+      near();
+      const sum = cent.map(() => new Array(d).fill(0)), cnt = new Array(k).fill(0);
+      vs.forEach((v, i) => { cnt[assign[i]]++; for (let t = 0; t < d; t++) sum[assign[i]][t] += v[t]; });
+      cent = sum.map((s, j) => { if (!cnt[j]) return cent[j]; const nrm = Math.hypot(...s) || 1; return s.map((x) => x / nrm); });
+    }
+    near();
+    const lists = cent.map(() => []);
+    assign.forEach((c, i) => lists[c].push(i));
+    return { cent, lists };
+  }
+  function ivfSearch(ivf, vs, q, k, nprobe) {
+    const order = ivf.cent.map((c, j) => [dot(c, q), j]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, nprobe), cand = [];
+    order.forEach(([, j]) => ivf.lists[j].forEach((i) => cand.push([dot(vs[i], q), i])));
+    cand.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    return { ids: cand.slice(0, k).map((x) => x[1]), work: ivf.cent.length + cand.length };
+  }
+  function recallAt(found, truth) {
+    const t = new Set(truth);
+    return truth.length ? found.filter((x) => t.has(x)).length / truth.length : 1;
+  }
+
+  // 가로 막대(로그 축)
+  function hbars(ctx, w, h, items, axis) {
+    const P = ST.palette(), left = w < 480 ? 104 : 150, right = w < 480 ? 64 : 100, top = 8, rowH = (h - top - 26) / items.length;
+    const vals = items.map((it) => it.v).filter((v) => v > 0), vmax = vals.length ? Math.max(...vals) : 1, vmin = Math.max(0.5, Math.min(...vals, vmax) / 4);
+    const X = (v) => left + ((Math.log10(Math.max(v, vmin)) - Math.log10(vmin)) / (Math.log10(vmax * 1.1) - Math.log10(vmin) || 1)) * (w - left - right);
+    items.forEach((it, i) => {
+      const y = top + i * rowH, bh = Math.min(24, rowH * 0.6);
+      ST.text(ctx, it.label, left - 8, y + rowH / 2, { align: "right", size: w < 480 ? 10.5 : 12, color: P.text });
+      const x1 = it.v > 0 ? Math.max(left + 1.5, X(it.v)) : left;
+      ctx.fillStyle = it.color; ctx.fillRect(left, y + (rowH - bh) / 2, x1 - left, bh);
+      ST.text(ctx, it.note, x1 + 6, y + rowH / 2, { size: w < 480 ? 10.5 : 12, mono: true, color: P.text });
+    });
+    ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(left, top); ctx.lineTo(left, h - 24); ctx.stroke();
+    ST.text(ctx, axis, left, h - 10, { size: 11, color: P.dim });
+  }
+
+  /* ---------- 문서 모델 ---------- */
+  {
+    const db = DB.sample(), FREQ = [0, 10, 100, 1000, 10000, 100000];
+    const so = ST.seg("doc-o", () => upd()), sb = ST.seg("doc-b", () => upd()), sm = ST.seg("doc-m", () => upd());
+    const vv = ST.range("doc-v", (v) => ST.num(FREQ[v]) + "번", () => upd()), tt = ST.range("doc-t", (v) => ST.num(FREQ[v]) + "번", () => upd());
+    const ROWS = [["view", "주문 상세 보기(회원 이름·책 제목 포함)", "읽기"], ["list", "회원의 주문 목록(책 제목 포함)", "읽기"], ["sales", "책별 판매량 집계", "읽기"], ["title", "책 제목 고치기", "쓰기"], ["rename", "회원 이름 바꾸기", "쓰기"]];
+    const upd = () => {
+      const s = docStats(db, +so(), +sb(), +sm()), c = docCosts(s), M = ["rel", "emb", "ref"];
+      let h = `<thead><tr><th>질의(주문 ${so()}, 책 ${sb()}, 회원 ${sm()})</th><th>관계형(행)</th><th>내장(문서)</th><th>참조(문서)</th></tr></thead><tbody>`;
+      ROWS.forEach(([id, label, kind]) => {
+        const v = M.map((m) => c[m][id].read + c[m][id].write), best = Math.min(...v);
+        h += `<tr><td>${label}</td>` + M.map((m, i) => `<td class="${v[i] === best ? "best" : ""}">${kind === "읽기" ? "읽기 " + c[m][id].read : "쓰기 " + c[m][id].write}</td>`).join("") + "</tr>";
+      });
+      $("doc-tab").innerHTML = h + "</tbody>";
+      const day = { view: FREQ[vv()], list: 20000, sales: 24, title: FREQ[tt()], rename: 50 };
+      const tot = M.map((m) => Object.keys(day).reduce((a, id) => a + day[id] * (c[m][id].read + c[m][id].write), 0));
+      ["doc-o1", "doc-o2", "doc-o3"].forEach((id, i) => ST.stat(id, ST.num(tot[i]) + (tot[i] === Math.min(...tot) ? " ✓" : "")));
+    };
+    upd();
+  }
+
+  /* ---------- 와이드 컬럼 ---------- */
+  {
+    const big = DB.sample("big", { seed: 1 }), O = new Map(big.tables.orders.rows.map((r) => [r[0], r]));
+    const rows = big.tables.order_items.rows.map((it) => { const o = O.get(it[0]); return { member_id: o[1], order_id: it[0], ordered_at: o[2], status: o[3], book_id: it[1] }; });
+    const most = (col) => { const m = new Map(); rows.forEach((r) => m.set(r[col], (m.get(r[col]) || 0) + 1)); return [...m.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0]; };
+    const par = { member_id: most("member_id"), order_id: rows[0].order_id, book_id: most("book_id"), ordered_at: most("ordered_at"), lo: "2025-01-01", hi: "2025-03-31" };
+    const QS = [
+      { q: { eq: ["member_id"], order: "ordered_at", limit: 20 }, text: `회원 ${par.member_id}의 최근 주문 20건`, sql: `member_id = ${par.member_id} ORDER BY ordered_at DESC LIMIT 20` },
+      { q: { eq: ["order_id"] }, text: `주문 ${par.order_id}의 상품`, sql: `order_id = ${par.order_id}` },
+      { q: { eq: ["book_id"], range: "ordered_at" }, text: `책 ${par.book_id}의 1분기 주문`, sql: `book_id = ${par.book_id} AND ordered_at BETWEEN '2025-01-01' AND '2025-03-31'` },
+      { q: { eq: ["ordered_at"] }, text: `${par.ordered_at}에 들어온 주문`, sql: `ordered_at = '${par.ordered_at}'` },
+    ];
+    const LV = { direct: "파티션 하나, 필요한 만큼", partition: "파티션 통째로", scan: "모든 파티션" };
+    const pk = ST.seg("wide-pk", () => upd()), ck = ST.seg("wide-ck", () => upd());
+    const upd = () => {
+      const d = { pk: [pk()], ck: ck() ? [ck()] : [] };
+      let total = 0, last = null;
+      $("wide-q").innerHTML = QS.map((x) => { const p = widePlan(rows, d, x.q, par); total += p.read; last = p; return `<div class="row"><div>${esc(x.text)}<br><code>WHERE ${esc(x.sql)}</code></div><div class="lv ${p.level}">${LV[p.level]} · ${ST.num(p.read)}행 읽음<br><span class="mono" style="font-weight:400;color:var(--text-dim)">맞는 행 ${ST.num(p.match)}</span></div></div>`; }).join("");
+      ST.stat("wide-o1", ST.num(last.partitions)); ST.stat("wide-o2", `${ST.num(last.maxPart)} / ${ST.num(rows.length)}`); ST.stat("wide-o3", ST.num(total) + "행");
+    };
+    upd();
+  }
+
+  /* ---------- 직접 해보기: 와이드 컬럼 키 ---------- */
+  {
+    const PATS = [
+      { q: { eq: ["member_id"], order: "ordered_at" }, text: "회원의 최근 주문을 최신순으로 20건", sql: "WHERE member_id = ? ORDER BY ordered_at DESC LIMIT 20" },
+      { q: { eq: ["order_id"] }, text: "주문 번호로 주문 하나 보기", sql: "WHERE order_id = ?" },
+      { q: { eq: ["book_id"], range: "ordered_at" }, text: "책 하나의 기간별 주문", sql: "WHERE book_id = ? AND ordered_at BETWEEN ? AND ?" },
+      { q: { eq: ["member_id", "status"], order: "ordered_at" }, text: "회원의 결제 대기 주문을 최신순으로", sql: "WHERE member_id = ? AND status = 'paid' ORDER BY ordered_at DESC" },
+      { q: { eq: ["ordered_at"] }, text: "하루 동안 들어온 주문 모두(정산용). 쓰기는 하루 30,000건이다", sql: "WHERE ordered_at = ?" },
+      { q: { eq: ["member_id", "order_id"] }, text: "회원 화면에서 주문 하나 열기(회원 번호와 주문 번호를 안다)", sql: "WHERE member_id = ? AND order_id = ?" },
+      { q: { eq: ["book_id"], order: "ordered_at" }, text: "책의 최근 주문 50건", sql: "WHERE book_id = ? ORDER BY ordered_at DESC LIMIT 50" },
+    ];
+    const PKS = ["member_id", "order_id", "book_id", "ordered_at", "ordered_at,bucket", "status"], CKS = ["", "ordered_at", "order_id", "status,ordered_at"];
+    let cur = 0, right = 0, tries = 0, seed = 1;
+    const pk = ST.seg("wp-pk", () => show()), ck = ST.seg("wp-ck", () => show());
+    const msg = (t, cls) => { const el = $("wp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const design = (p, c) => ({ pk: p.split(","), ck: c ? c.split(",") : [] });
+    const fmt = (d) => `((${d.pk.join(", ")})${d.ck.length ? ", " + d.ck.join(", ") : ""})`;
+    const show = () => { $("wp-pat").innerHTML = `<b>접근 패턴 ${cur + 1}.</b> ${esc(PATS[cur].text)}<br><code>SELECT … ${esc(PATS[cur].sql)}</code>`; ST.stat("wp-o1", `${right} / ${tries}`); ST.stat("wp-o2", fmt(design(pk(), ck()))); };
+    $("wp-check").onclick = () => {
+      tries++;
+      const d = design(pk(), ck()), s = wideServe(d, PATS[cur].q), hot = wideHot(d);
+      if (s.level === "direct" && !hot) { right++; msg(`정답. ${fmt(d)}이면 ${s.why}.`, "ok"); }
+      else msg("아니다. " + (s.level !== "direct" ? s.why : hot) + ".", "bad");
+      show();
+    };
+    $("wp-hint").onclick = () => {
+      for (const p of PKS) for (const c of CKS) { const d = design(p, c); if (wideServe(d, PATS[cur].q).level === "direct" && !wideHot(d)) { msg(`정답의 예: PRIMARY KEY ${fmt(d)}`); return; } }
+    };
+    $("wp-new").onclick = () => { const r = DB.rng(++seed); let n = cur; while (n === cur) n = r.int(PATS.length); cur = n; msg("키를 고르고 ‘채점’을 누르자."); show(); };
+    show();
+  }
+
+  /* ---------- 그래프 ---------- */
+  {
+    const NS = [2000, 5000, 20000];
+    let seed = 1, adj = null, view = null, st = null, E = 0;
+    const nn = ST.range("graph-n", (v) => ST.num(NS[v]) + "명", () => regen()), dd = ST.range("graph-d", (v) => v + "명", () => regen()), kk = ST.range("graph-k", (v) => v + "단계", () => upd());
+    const regen = () => { adj = genGraph(NS[nn()], dd(), seed); E = adj.reduce((a, l) => a + l.length, 0); upd(); };
+    const upd = () => {
+      st = hopStats(adj, 0, kk());
+      const paths = st.reduce((a, x) => a + x.paths, 0), edges = st.reduce((a, x) => a + x.edges, 0), last = st[st.length - 1];
+      $("graph-tab").innerHTML = `<thead><tr><th>단계</th><th>조인이 만든 행</th><th>순회가 새로 찾은 회원</th><th>누적 회원</th></tr></thead><tbody>` + st.map((x) => `<tr><td>${x.hop}</td><td>${ST.num(x.paths)}</td><td>${ST.num(x.found)}</td><td>${ST.num(x.reach)}</td></tr>`).join("") + "</tbody>";
+      ST.stat("graph-o1", ST.num(last.reach)); ST.stat("graph-o2", ST.num(paths)); ST.stat("graph-o3", ST.num(edges));
+      if (view) view.redraw();
+    };
+    regen();
+    view = ST.canvas("#cv-graph", (ctx, w, h) => {
+      if (!st) return;
+      const P = ST.palette(), paths = st.reduce((a, x) => a + x.paths, 0), probes = st.reduce((a, x) => a + x.probes, 0), edges = st.reduce((a, x) => a + x.edges, 0), k = st.length;
+      hbars(ctx, w, h, [
+        { label: "조인(인덱스 없음)", v: k * E, color: P.c1, note: `${ST.kn(k * E)}행` },
+        { label: "조인(인덱스)", v: probes * 3 + paths, color: P.c2, note: `${ST.kn(probes * 3 + paths)}` },
+        { label: "그래프 순회", v: edges, color: P.c3, note: `간선 ${ST.kn(edges)}개` },
+      ], "건드린 행·페이지·간선 수(로그 축)");
+    }, { aspect: 0.32, minHeight: 160, maxHeight: 200 });
+    $("graph-new").onclick = () => { seed++; regen(); };
+  }
+
+  /* ---------- 시계열 ---------- */
+  {
+    const N = 21600;
+    let seed = 1, vals = genSeries(N, seed), view = null;
+    const bb = ST.seg("ts-b", () => upd()), aa = ST.seg("ts-a", () => upd());
+    const upd = () => {
+      const b = +bb(), ds = downsample(vals, b, aa()), mx = Math.max(...vals), dmx = Math.max(...ds);
+      ST.stat("ts-o1", ST.num(ds.length)); ST.stat("ts-o2", ST.num(ds.length * 16) + " B");
+      ST.stat("ts-o3", `${ST.num(dmx)} / ${ST.num(mx)}`);
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-ts", (ctx, w, h) => {
+      const P = ST.palette(), b = +bb(), ds = downsample(vals, b, aa()), raw = downsample(vals, Math.max(1, Math.floor(N / Math.max(200, w * 2))), "max");
+      const rawMin = downsample(vals, Math.max(1, Math.floor(N / Math.max(200, w * 2))), "min"), step = N / raw.length;
+      const ch = ST.chart(ctx, null, { x: [0, 6], y: [0, 4500], xLabel: "시간(시)", yLabel: "초당 페이지 조회", xTicks: [0, 1, 2, 3, 4, 5, 6] });
+      ctx.save(); ctx.strokeStyle = P.faint; ctx.lineWidth = 1;
+      raw.forEach((v, i) => { const x = ch.X((i * step) / 3600); ctx.beginPath(); ctx.moveTo(x, ch.Y(rawMin[i])); ctx.lineTo(x, ch.Y(v)); ctx.stroke(); });
+      ctx.restore();
+      const data = ds.length > 1 ? ds.map((v, i) => [((i + 0.5) * b) / 3600, v]) : [[0, ds[0]], [6, ds[0]]];
+      ST.chart(ctx, ch.box, { x: [0, 6], y: [0, 4500], xTicks: [], yTicks: [], series: [{ data, color: P.c1, width: b >= 600 ? 2.5 : 1.6 }] });
+    }, { aspect: 0.45, minHeight: 230, maxHeight: 320 });
+    $("ts-new").onclick = () => { seed++; vals = genSeries(N, seed); upd(); };
+    upd();
+  }
+
+  /* ---------- 역색인 ---------- */
+  {
+    const mini = DB.sample(), big = DB.sample("big", { seed: 1 });
+    const CORP = { mini: mini.tables.books.rows.map((r) => [r[0], r[1]]), big: big.tables.books.rows.map((r) => [r[0], r[1]]) };
+    const cache = {};
+    const index = (c, m) => cache[c + m] || (cache[c + m] = buildIndex(CORP[c], m));
+    const mode = ST.seg("inv-mode", () => run()), op = ST.seg("inv-op", () => run()), cp = ST.seg("inv-db", () => run());
+    const run = () => {
+      const docs = CORP[cp()], r = searchIndex(index(cp(), mode()), $("inv-q").value, mode(), op(), docs.length), title = new Map(docs);
+      const lists = r.lists.map(([t, l]) => `${esc(t)}(${l.length})`).join(" · ");
+      $("inv-hits").innerHTML = `<div class="mono">낱말: ${lists || "(없음)"}</div>` + (r.hits.length ? r.hits.slice(0, 8).map((x) => `<div>${x.id} · ${esc(title.get(x.id))} <span class="mono">점수 ${x.score.toFixed(2)}</span></div>`).join("") + (r.hits.length > 8 ? `<div class="mono">… 외 ${r.hits.length - 8}권</div>` : "") : "<div>찾은 책이 없다.</div>");
+      ST.stat("inv-o1", ST.num(r.read)); ST.stat("inv-o2", ST.num(docs.length)); ST.stat("inv-o3", ST.num(r.hits.length) + "권");
+    };
+    $("inv-run").onclick = run;
+    $("inv-q").addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+    run();
+  }
+
+  /* ---------- 벡터 검색 ---------- */
+  {
+    const PS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+    let seed = 1, data = null, ivf = null, truth = null, view = null, curve = [];
+    const pp = ST.range("ann-p", (v) => String(v), () => upd()), kk = ST.range("ann-k", (v) => String(v), () => { build(); upd(); });
+    const evalP = (np) => { let rc = 0, w = 0; data.qs.forEach((q, i) => { const r = ivfSearch(ivf, data.vs, q, kk(), np); rc += recallAt(r.ids, truth[i]); w += r.work; }); return { recall: rc / data.qs.length, work: w / data.qs.length }; };
+    const build = () => { truth = data.qs.map((q) => bruteTopK(data.vs, q, kk())); curve = PS.map((np) => [np, evalP(np)]); };
+    const regen = () => { data = genVectors(2000, 40, 16, 20, seed); ivf = kmeans(data.vs, 32, 8, seed); build(); upd(); };
+    const upd = () => {
+      const r = evalP(pp());
+      ST.stat("ann-o1", ST.pct(r.recall, 0)); ST.stat("ann-o2", ST.num(r.work, 0)); ST.stat("ann-o3", ST.pct(r.work / data.vs.length, 0));
+      if (view) view.redraw();
+    };
+    regen();
+    view = ST.canvas("#cv-ann", (ctx, w, h) => {
+      const P = ST.palette(), r = evalP(pp());
+      ST.chart(ctx, null, { x: [0, 2400], y: [0, 1], xLabel: "질의당 비교한 벡터 수", yLabel: "재현율", yFmt: (v) => Math.round(v * 100) + "%",
+        series: [{ data: curve.map(([, c]) => [c.work, c.recall]), color: P.c2, width: 2.2 }],
+        vlines: [{ x: 2000, color: P.c1, label: "전수 비교" }],
+        points: curve.map(([np, c]) => ({ x: c.work, y: c.recall, color: P.c2, r: 3 })).concat([{ x: r.work, y: r.recall, color: P.accent, r: 6, label: "nprobe " + pp() }]) });
+    }, { aspect: 0.62, minHeight: 240, maxHeight: 320 });
+    $("ann-new").onclick = () => { seed++; regen(); };
+  }
+})();
+</script>
+</body>
+</html>

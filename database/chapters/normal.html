@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>함수 종속과 정규화 · DatabaseBook</title>
+<meta name="description" content="한 표에 다 넣으면 생기는 이상 현상을 실제 SQL로 만들고, 함수 종속·속성 폐포·후보 키로 2NF·3NF·BCNF를 판정한다. BCNF 분해와 체이스, 3NF 합성과 잃는 종속까지.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .nf-pick { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); align-items: center; }
+  .nf-pick .k { font-size: 13px; color: var(--text-dim); margin-right: 4px; }
+  .nf-pick button.cell { cursor: pointer; font: inherit; font-family: var(--mono); font-size: 12.5px; padding: 5px 9px; }
+  .nf-pick button.cell.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+  .nf-pick button.cell.rhs { border-color: var(--accent-2); background: var(--accent-2-soft); font-weight: 700; }
+  .nf-pick button.cell.got { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .nf-in { display: block; box-sizing: border-box; width: 100%; font-family: var(--mono); font-size: 13px; padding: 6px 9px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .nf-two { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .nf-two h4 { margin: 4px 0 6px; font-size: 14px; color: var(--text-dim); }
+  .nf-fds { font-family: var(--mono); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 6px; }
+  .nf-fds span { padding: 2px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+  .nf-fds span.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+  .nf-fds span.used { border-color: var(--ok); }
+  .nf-tree { font-family: var(--mono); font-size: 13px; line-height: 1.8; }
+  .nf-tree div.cur { color: var(--accent); font-weight: 700; }
+  .nf-tree .bc { color: var(--ok); }
+  .nf-tree .sp { color: var(--text-dim); }
+  table.chase td, table.chase th { font-family: var(--mono); font-size: 12.5px; text-align: center; padding: 3px 7px; }
+  table.chase td.a { color: var(--accent); font-weight: 700; }
+  table.chase td.chg { background: color-mix(in srgb, var(--ok) 22%, transparent); font-weight: 700; }
+  table.chase tr.win td { background: var(--accent-soft); }
+  .nf-tab td, .nf-tab th { font-size: 13px; padding: 4px 8px; vertical-align: top; }
+  .nf-tab .v-ok { color: var(--ok); font-weight: 700; }
+  .nf-tab .v-bad { color: var(--bad); font-weight: 700; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="normal">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 08</div>
+    <h1>함수 종속과 정규화</h1>
+    <p class="lead">책다락의 데이터 분석가가 주문 보고서를 쉽게 뽑으려고 주문·회원·도서·출판사를 미리 조인해 표 하나에 모아 두었다. 질의는 편해졌다. 그런데 김하늘 회원이 이사하자 그의 도시를 고쳐야 할 행이 12개였고, 하나를 빠뜨린 순간 “김하늘은 서울에 사는가 부산에 사는가”에 데이터베이스가 두 가지로 답하기 시작했다. 이 장은 이런 일이 왜 생기는지를 함수 종속이라는 말로 정확히 적고, 표를 어디서 어떻게 나누면 중복이 사라지면서도 정보를 잃지 않는지를 계산으로 정한다. 마지막에는 정규화가 늘 공짜는 아니라는 것, 그리고 일부러 중복을 두는 비정규화의 대가도 본다.</p>
+    <ul class="objectives">
+      <li>한 표에 모든 것을 넣었을 때의 삽입·삭제·갱신 이상을 실제 UPDATE·DELETE·INSERT로 만들어 보인다.</li>
+      <li>함수 종속을 정의대로 판정하고, 암스트롱 공리와 속성 폐포로 새 종속과 후보 키를 찾는다.</li>
+      <li>최소 커버를 구하고, 1NF·2NF·3NF·BCNF를 위반하는 종속을 골라낸다.</li>
+      <li>BCNF 분해를 한 단계씩 따라가고, 체이스 표로 무손실 조인 분해를 확인한다.</li>
+      <li>3NF 합성과 BCNF 분해를 비교해 종속성 보존과 중복 제거의 맞바꿈을 설명하고, 비정규화를 언제 어떤 책임과 함께 하는지 판단한다.</li>
+    </ul>
+  </header>
+
+  <section id="anomaly">
+    <h2>한 표에 모두 넣으면: 이상 현상</h2>
+    <p>분석가가 만든 표 order_flat은 책다락 미니의 주문 상품 55행에 주문·회원·도서·출판사 정보를 붙인 것이다. 열은 order_id, ordered_at, member_id, member_name, city, book_id, title, publisher, qty 아홉 개이고, 한 행은 “어느 주문에서 어느 도서를 몇 권 샀다”이므로 기본 키는 (order_id, book_id)다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> order_flat (
+  order_id <span class="k">INTEGER</span>, ordered_at <span class="k">DATE</span>, member_id <span class="k">INTEGER</span>, member_name <span class="k">TEXT</span>, city <span class="k">TEXT</span>,
+  book_id <span class="k">INTEGER</span>, title <span class="k">TEXT</span>, publisher <span class="k">TEXT</span>, qty <span class="k">INTEGER</span>,
+  <span class="k">PRIMARY KEY</span> (order_id, book_id)
+);
+<span class="k">INSERT INTO</span> order_flat
+<span class="k">SELECT</span> o.order_id, o.ordered_at, m.member_id, m.name, m.city, b.book_id, b.title, p.name, oi.qty
+<span class="k">FROM</span> orders o <span class="k">JOIN</span> members m <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">JOIN</span> order_items oi <span class="k">ON</span> oi.order_id = o.order_id
+<span class="k">JOIN</span> books b <span class="k">ON</span> b.book_id = oi.book_id
+<span class="k">JOIN</span> publishers p <span class="k">ON</span> p.publisher_id = b.publisher_id;</pre>
+    <p>아래 그림은 그중 김하늘의 주문 네 건을 보여 준다. 회원의 이름과 도시가 행마다 반복되고, 같은 도서가 다른 주문에 또 나오면 제목과 출판사도 반복된다. 이 표 전체에서 주문한 회원 10명의 정보가 55행에, 주문된 도서 15종의 정보도 55행에 흩어져 있다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 730 288" style="min-width:600px" role="img" aria-label="order_flat에서 김하늘의 주문 네 건, 반복되는 회원 정보와 도서 정보를 색칠한 표">
+<rect x="20" y="20" width="690" height="26" class="f-elev s-line"/><text x="26" y="37" class="t-mono" style="font-size:12px;font-weight:700">order_id</text><text x="96" y="37" class="t-mono" style="font-size:12px;font-weight:700">member_id</text><text x="178" y="37" class="t-mono" style="font-size:12px;font-weight:700">member_name</text><text x="278" y="37" class="t-mono" style="font-size:12px;font-weight:700">city</text><text x="330" y="37" class="t-mono" style="font-size:12px;font-weight:700">book_id</text><text x="396" y="37" class="t-mono" style="font-size:12px;font-weight:700">title</text><text x="566" y="37" class="t-mono" style="font-size:12px;font-weight:700">publisher</text><text x="672" y="37" class="t-mono" style="font-size:12px;font-weight:700">qty</text><rect x="20" y="46" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="63" class="t t-mono" style="font-size:12px">101</text><rect x="90" y="46" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="63" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="46" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="63" class="t" style="font-size:12px">김하늘</text><rect x="272" y="46" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="63" class="t" style="font-size:12px">서울</text><rect x="324" y="46" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="63" class="t t-mono" style="font-size:12px">1</text><rect x="390" y="46" width="170" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="396" y="63" class="t" style="font-size:12px">처음 만나는 SQL</text><rect x="560" y="46" width="106" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="566" y="63" class="t" style="font-size:12px">다락출판</text><rect x="666" y="46" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="63" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="72" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="89" class="t t-mono" style="font-size:12px">101</text><rect x="90" y="72" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="89" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="72" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="89" class="t" style="font-size:12px">김하늘</text><rect x="272" y="72" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="89" class="t" style="font-size:12px">서울</text><rect x="324" y="72" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="89" class="t t-mono" style="font-size:12px">7</text><rect x="390" y="72" width="170" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="396" y="89" class="t" style="font-size:12px">별을 건너는 기차</text><rect x="560" y="72" width="106" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="566" y="89" class="t" style="font-size:12px">파란돛</text><rect x="666" y="72" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="89" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="98" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="115" class="t t-mono" style="font-size:12px">104</text><rect x="90" y="98" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="115" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="98" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="115" class="t" style="font-size:12px">김하늘</text><rect x="272" y="98" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="115" class="t" style="font-size:12px">서울</text><rect x="324" y="98" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="115" class="t t-mono" style="font-size:12px">6</text><rect x="390" y="98" width="170" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="396" y="115" class="t" style="font-size:12px">알고리즘 산책</text><rect x="560" y="98" width="106" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="566" y="115" class="t" style="font-size:12px">새벽나루</text><rect x="666" y="98" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="115" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="124" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="141" class="t t-mono" style="font-size:12px">108</text><rect x="90" y="124" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="141" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="124" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="141" class="t" style="font-size:12px">김하늘</text><rect x="272" y="124" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="141" class="t" style="font-size:12px">서울</text><rect x="324" y="124" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="141" class="t t-mono" style="font-size:12px">3</text><rect x="390" y="124" width="170" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="396" y="141" class="t" style="font-size:12px">인덱스 설계 실전</text><rect x="560" y="124" width="106" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="566" y="141" class="t" style="font-size:12px">모래시계북스</text><rect x="666" y="124" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="141" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="150" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="167" class="t t-mono" style="font-size:12px">108</text><rect x="90" y="150" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="167" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="150" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="167" class="t" style="font-size:12px">김하늘</text><rect x="272" y="150" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="167" class="t" style="font-size:12px">서울</text><rect x="324" y="150" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="167" class="t t-mono" style="font-size:12px">12</text><rect x="390" y="150" width="170" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="396" y="167" class="t" style="font-size:12px">쿼리 튜닝 노트</text><rect x="560" y="150" width="106" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="566" y="167" class="t" style="font-size:12px">모래시계북스</text><rect x="666" y="150" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="167" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="176" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="193" class="t t-mono" style="font-size:12px">116</text><rect x="90" y="176" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="193" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="176" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="193" class="t" style="font-size:12px">김하늘</text><rect x="272" y="176" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="193" class="t" style="font-size:12px">서울</text><rect x="324" y="176" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="193" class="t t-mono" style="font-size:12px">1</text><rect x="390" y="176" width="170" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="396" y="193" class="t" style="font-size:12px">처음 만나는 SQL</text><rect x="560" y="176" width="106" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="566" y="193" class="t" style="font-size:12px">다락출판</text><rect x="666" y="176" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="193" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="202" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="219" class="t t-mono" style="font-size:12px">116</text><rect x="90" y="202" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="219" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="202" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="219" class="t" style="font-size:12px">김하늘</text><rect x="272" y="202" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="219" class="t" style="font-size:12px">서울</text><rect x="324" y="202" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="219" class="t t-mono" style="font-size:12px">12</text><rect x="390" y="202" width="170" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="396" y="219" class="t" style="font-size:12px">쿼리 튜닝 노트</text><rect x="560" y="202" width="106" height="26" class="f-acc2-soft s-line" stroke-width="0.6"/><text x="566" y="219" class="t" style="font-size:12px">모래시계북스</text><rect x="666" y="202" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="219" class="t t-mono" style="font-size:12px">1</text><rect x="20" y="228" width="70" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="26" y="245" class="t t-mono" style="font-size:12px">116</text><rect x="90" y="228" width="82" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="96" y="245" class="t t-mono" style="font-size:12px">1</text><rect x="172" y="228" width="100" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="178" y="245" class="t" style="font-size:12px">김하늘</text><rect x="272" y="228" width="52" height="26" class="f-warn-soft s-line" stroke-width="0.6"/><text x="278" y="245" class="t" style="font-size:12px">서울</text><rect x="324" y="228" width="66" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="330" y="245" class="t t-mono" style="font-size:12px">15</text><rect x="390" y="228" width="170" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="396" y="245" class="t" style="font-size:12px">분산 시스템 입문</text><rect x="560" y="228" width="106" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="566" y="245" class="t" style="font-size:12px">다락출판</text><rect x="666" y="228" width="44" height="26" class="f-surface s-line" stroke-width="0.6"/><text x="672" y="245" class="t t-mono" style="font-size:12px">1</text><text x="20" y="276" class="t-dim" style="font-size:12px">주황: 김하늘의 이름·도시가 8행에 반복 · 보라: 같은 도서의 제목·출판사가 두 번씩</text>
+      </svg></div>
+      <figcaption><b>그림 8-1.</b> order_flat 중 주문 101·104·108·116의 8행. 김하늘의 이름과 도시가 8번, ‘처음 만나는 SQL’과 ‘쿼리 튜닝 노트’의 제목·출판사가 두 번씩 저장되어 있다. 같은 사실을 여러 번 적으면 그중 일부만 바뀌는 순간이 온다.</figcaption>
+    </figure>
+    <p>중복 자체보다 중복이 부르는 문제가 크다. 이것을 <span class="term">이상 현상</span><span class="en">(anomaly)</span>이라고 하고 세 가지로 나눈다.</p>
+    <ul>
+      <li><span class="term">갱신 이상</span><span class="en">(update anomaly)</span> — 한 사실이 여러 행에 있으니 고칠 때 모든 행을 고쳐야 한다. 하나라도 빠뜨리면 데이터가 스스로 모순된다.</li>
+      <li><span class="term">삭제 이상</span><span class="en">(deletion anomaly)</span> — 어떤 행을 지우면 그 행에만 있던 다른 사실까지 사라진다. 회원 이도윤의 주문 기록을 지우면 그만 산 도서 ‘여름밤의 소설집’의 제목과 출판사도 표에서 사라진다.</li>
+      <li><span class="term">삽입 이상</span><span class="en">(insertion anomaly)</span> — 다른 사실이 없으면 어떤 사실을 넣을 수 없다. 아직 아무도 주문하지 않은 신간은 order_id가 없어 기본 키를 채울 수 없으니 넣을 수 없다. 실제로 책다락 미니의 도서 16 ‘데이터 모델링 워크북’과 주문이 없는 회원 임재원·한소율은 이 표에 아예 없다.</li>
+    </ul>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">김하늘이 부산으로 이사했다. order_flat에서 그의 city를 모두 고치려면 몇 행을 바꿔야 할까? 정규화한 members 테이블에서는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘중복 세기’와 ‘김하늘 이사(한 주문만)’를 눌러 보자.</p><div class="opts">
+      <button class="opt">order_flat 1행, members 1행</button><button class="opt">order_flat 6행(주문 수), members 1행</button><button class="opt" data-correct>order_flat 12행(주문 상품 수), members 1행</button>
+    </div><div class="quiz-exp">김하늘은 주문 6건에서 도서를 모두 12번 샀으므로 order_flat에 12행이 있고, 그 12행 모두에 city가 들어 있다. 정규화한 설계에서는 도시가 members의 한 행에만 있으므로 UPDATE가 1행을 바꾼다. 주문 하나의 행(2행)만 고치면 나머지 10행은 ‘서울’로 남는다.</div></div>
+
+    <div class="sim" id="sim-anom">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>세 가지 이상 현상을 실제 SQL로 만들기</h3></div>
+      <div class="sim-panel">
+        <div class="btn-row" id="an-pre" style="margin-bottom:8px">
+          <button class="btn" data-q="0">중복 세기</button><button class="btn" data-q="1">김하늘 이사(한 주문만)</button><button class="btn" data-q="2">불일치 찾기</button><button class="btn" data-q="3">이도윤의 주문 지우기</button><button class="btn" data-q="4">도서 14 찾기</button><button class="btn" data-q="5">주문 없는 신간 넣기</button><button class="btn" data-q="6">정규화한 쪽에서 이사</button>
+        </div>
+        <textarea class="sql-input" id="an-sql" spellcheck="false" rows="4">SELECT member_id, member_name, COUNT(*) AS rows_kept FROM order_flat GROUP BY member_id, member_name ORDER BY rows_kept DESC</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="an-run">실행</button><button class="btn" id="an-reset">처음 상태로</button></div>
+        <div id="an-res"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">order_flat 행 수</span><span class="v" id="an-o1">—</span></div>
+        <div class="stat"><span class="k">도시가 둘 이상인 회원</span><span class="v" id="an-o2">—</span></div>
+        <div class="stat"><span class="k">order_flat에 남은 도서 / 전체 도서</span><span class="v" id="an-o3">—</span></div>
+        <div class="stat"><span class="k">마지막 문장</span><span class="v" id="an-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 책다락 미니(DB.sample)에 order_flat을 실제로 만들어 두었다. ① ‘김하늘 이사(한 주문만)’는 주문 130의 행만 고친다. 그다음 ‘불일치 찾기’를 누르면 김하늘의 도시가 두 개로 나온다(갱신 이상). ② ‘이도윤의 주문 지우기’ 뒤에 ‘도서 14 찾기’를 누르면 0행이다. 책다락 미니의 books에는 여전히 있지만 이 표에서는 사라졌다(삭제 이상). ③ ‘주문 없는 신간 넣기’는 기본 키 열 order_id가 NULL이라 거부된다(삽입 이상). ④ ‘정규화한 쪽에서 이사’는 members의 1행만 바꾼다. 직접 SQL을 써도 된다.</div>
+    </div>
+    <p>세 이상 현상은 모두 같은 뿌리에서 나온다. order_flat은 서로 다른 사실 네 가지, 곧 “주문은 누가 언제 했다”, “회원의 이름과 도시”, “도서의 제목과 출판사”, “주문에서 도서를 몇 권”을 한 행에 섞어 두었다. 섞인 사실은 수명도 다르다. 회원은 주문보다 먼저 생기고 주문이 지워져도 남아야 한다. 이 직관을 계산할 수 있는 형태로 적는 도구가 함수 종속이다.</p>
+  </section>
+
+  <section id="fd">
+    <h2>함수 종속</h2>
+    <p>order_flat에서 member_id가 같은 두 행은 언제나 member_name과 city도 같아야 한다. 회원 번호가 회원 정보를 정하기 때문이다. 이것을 “member_id가 member_name을 함수적으로 결정한다”고 하고 member_id → member_name으로 적는다. 정확히는, 릴레이션 스키마 R의 속성 집합 X, Y에 대해 R의 <b>모든 합법적인 인스턴스</b>에서 다음이 성립할 때 X → Y를 <span class="term">함수 종속</span><span class="en">(functional dependency, FD)</span>이라고 한다.</p>
+    <div class="formula">\[ t_1[X] = t_2[X] \;\Rightarrow\; t_1[Y] = t_2[Y] \qquad (\text{모든 튜플 } t_1, t_2) \]<div class="where">X를 결정자(왼쪽), Y를 종속자(오른쪽)라고 한다. Y ⊆ X이면 언제나 성립하므로 <b>자명한</b> 함수 종속이라고 한다. 키 K는 K → R(모든 속성)을 만족하는 속성 집합이다.</div></div>
+    <p>여기서 “모든 합법적인 인스턴스”가 중요하다. 함수 종속은 지금 들어 있는 데이터의 성질이 아니라 <b>업무 규칙</b>이다. 지금의 데이터는 종속을 <b>반증</b>할 수는 있어도 <b>증명</b>할 수는 없다. 책다락 미니의 회원 이름은 지금 모두 다르므로 member_name → member_id가 데이터에서는 성립한다. 그러나 동명이인이 가입할 수 있으니 이것은 함수 종속이 아니다. 반대로 데이터에서 같은 city를 가진 두 회원이 서로 다른 member_id를 가지면 city → member_id는 즉시 반증된다. 그래서 함수 종속은 데이터에서 뽑는 것이 아니라 요구 사항에서 읽고, 데이터로는 확인만 한다. order_flat의 함수 종속은 넷이다.</p>
+<pre class="codebox">order_id           → ordered_at, member_id      <span class="c">-- 주문은 한 회원이 한 날에</span>
+member_id          → member_name, city          <span class="c">-- 회원 정보</span>
+book_id            → title, publisher           <span class="c">-- 도서 정보</span>
+order_id, book_id  → qty                        <span class="c">-- 주문 상품의 수량</span></pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 262" style="min-width:600px" role="img" aria-label="order_flat의 아홉 속성과 네 함수 종속을 화살표로 그린 종속 다이어그램">
+        <g class="s-line" stroke-width="1.6" fill="none">
+          <path d="M60 120 V88 H220 V114"/><path d="M140 88 V114"/>
+          <path d="M232 120 V58 H380 V114"/><path d="M300 58 V114"/>
+          <path d="M460 150 V182 H620 V156"/><path d="M540 182 V156"/>
+          <path d="M60 150 V218 H700 V156"/><path d="M448 150 V218"/>
+        </g>
+        <g style="fill:var(--text-dim)">
+          <polygon points="135,112 145,112 140,120"/><polygon points="215,112 225,112 220,120"/>
+          <polygon points="295,112 305,112 300,120"/><polygon points="375,112 385,112 380,120"/>
+          <polygon points="535,158 545,158 540,150"/><polygon points="615,158 625,158 620,150"/><polygon points="695,158 705,158 700,150"/>
+        </g>
+        <rect x="24" y="120" width="72" height="30" rx="3" class="f-acc-soft s-acc" stroke-width="1.6"/><text x="60" y="140" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700" text-decoration="underline">order_id</text>
+        <rect x="104" y="120" width="72" height="30" rx="3" class="f-surface s-line"/><text x="140" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">ordered_at</text>
+        <rect x="184" y="120" width="72" height="30" rx="3" class="f-surface s-line"/><text x="220" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">member_id</text>
+        <rect x="264" y="120" width="72" height="30" rx="3" class="f-warn-soft s-line"/><text x="300" y="140" text-anchor="middle" class="t-mono" style="font-size:10.5px">member_name</text>
+        <rect x="344" y="120" width="72" height="30" rx="3" class="f-warn-soft s-line"/><text x="380" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">city</text>
+        <rect x="424" y="120" width="72" height="30" rx="3" class="f-acc-soft s-acc" stroke-width="1.6"/><text x="460" y="140" text-anchor="middle" class="t-mono" style="font-size:11.5px;font-weight:700" text-decoration="underline">book_id</text>
+        <rect x="504" y="120" width="72" height="30" rx="3" class="f-surface s-line"/><text x="540" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">title</text>
+        <rect x="584" y="120" width="72" height="30" rx="3" class="f-surface s-line"/><text x="620" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">publisher</text>
+        <rect x="664" y="120" width="72" height="30" rx="3" class="f-surface s-line"/><text x="700" y="140" text-anchor="middle" class="t-mono" style="font-size:11px">qty</text>
+        <text x="64" y="80" class="t-dim" style="font-size:12px">부분 종속(키의 일부 order_id만으로)</text>
+        <text x="390" y="52" class="t-dim" style="font-size:12px">이행 종속: order_id → member_id → member_name, city</text>
+        <text x="630" y="196" class="t-dim" style="font-size:12px">부분 종속</text>
+        <text x="210" y="238" class="t-dim" style="font-size:12px">완전 종속: 키 전체 (order_id, book_id) → qty</text>
+      </svg></div>
+      <figcaption><b>그림 8-2.</b> order_flat의 종속 다이어그램. 밑줄 친 두 속성이 키다. 키의 일부(order_id나 book_id)만으로 정해지는 속성이 있고(부분 종속), member_name·city는 키가 아닌 member_id를 거쳐 정해진다(이행 종속). 키 전체가 있어야 정해지는 속성은 qty 하나뿐이다.</figcaption>
+    </figure>
+    <p>데이터가 종속을 지키는지는 SQL 한 줄로 확인한다. X가 같은 행들을 묶었을 때 Y의 서로 다른 값이 둘 이상인 묶음이 있으면 X → Y가 깨진 것이다.</p>
+<pre class="codebox"><span class="k">SELECT</span> member_id, <span class="k">COUNT</span>(<span class="k">DISTINCT</span> city) <span class="k">AS</span> n
+<span class="k">FROM</span> order_flat
+<span class="k">GROUP BY</span> member_id
+<span class="k">HAVING</span> <span class="k">COUNT</span>(<span class="k">DISTINCT</span> city) &gt; <span class="n">1</span>;    <span class="c">-- 결과가 비면 이 데이터에서는 member_id → city가 성립한다</span></pre>
+    <div class="sim" id="sim-fdchk">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이 종속은 데이터에서 성립할까, 규칙일까</h3></div>
+      <div class="nf-pick" id="fc-lhs"><span class="k">왼쪽 X(여럿 고를 수 있다)</span></div>
+      <div class="nf-pick" id="fc-rhs"><span class="k">오른쪽 Y(하나)</span></div>
+      <div class="sim-controls">
+        <div class="btn-row" id="fc-pre"><button class="btn" data-l="member_id" data-r="city">member_id → city</button><button class="btn" data-l="member_name" data-r="member_id">member_name → member_id</button><button class="btn" data-l="city" data-r="member_id">city → member_id</button><button class="btn" data-l="order_id" data-r="book_id">order_id → book_id</button><button class="btn" data-l="order_id" data-r="city">order_id → city</button></div>
+      </div>
+      <div class="sim-panel nf-two">
+        <div><h4>확인하는 SQL</h4><pre class="codebox" id="fc-sql" style="margin:0"></pre></div>
+        <div><h4>종속을 깨는 묶음 <small>(비면 데이터에서 성립)</small></h4><div id="fc-res"></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">데이터(55행)에서</span><span class="v" id="fc-o1">—</span></div>
+        <div class="stat"><span class="k">업무 규칙(네 종속)에서</span><span class="v" id="fc-o2">—</span></div>
+        <div class="stat"><span class="k">판정</span><span class="v" id="fc-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 줄에서 왼쪽 속성을, 아래 줄에서 오른쪽 속성을 누른다. 시뮬레이터는 GROUP BY와 COUNT(DISTINCT)로 데이터를 실제로 검사하고, 업무 규칙(위의 네 종속)이 이 종속을 함의하는지도 속성 폐포로 계산한다. ① member_name → member_id는 데이터에서는 성립하지만 규칙이 아니다(동명이인). ② order_id → city는 주어진 네 종속에 없지만 order_id → member_id → city로 함의된다. ③ 데이터가 규칙을 어기는 경우(규칙인데 데이터에서 깨짐)는 이상 현상 시뮬레이터에서 김하늘의 도시를 하나만 고쳤을 때 생긴다.</div>
+    </div>
+  </section>
+
+  <section id="closure">
+    <h2>암스트롱 공리와 속성 폐포</h2>
+    <p>시뮬레이터의 ② order_id → city처럼, 주어진 종속에서 다른 종속이 따라 나온다. 주어진 종속 집합 F에서 논리적으로 따라 나오는 모든 종속의 집합을 F의 폐포 F⁺라고 한다. 따라 나오는지를 판정하는 규칙이 1974년 암스트롱(W. W. Armstrong)이 정리한 <span class="term">암스트롱 공리</span><span class="en">(Armstrong's axioms)</span> 세 개다.</p>
+    <div class="formula">\[ \begin{aligned} &amp;\text{반사: } Y \subseteq X \;\Rightarrow\; X \rightarrow Y \\ &amp;\text{첨가: } X \rightarrow Y \;\Rightarrow\; XZ \rightarrow YZ \\ &amp;\text{이행: } X \rightarrow Y,\; Y \rightarrow Z \;\Rightarrow\; X \rightarrow Z \end{aligned} \]<div class="where">세 규칙은 <b>건전</b>하고(만든 종속은 언제나 성립한다) <b>완전</b>하다(F⁺의 모든 종속을 이 규칙만으로 만들 수 있다). 여기서 합집합(X → Y, X → Z이면 X → YZ), 분해(X → YZ이면 X → Y), 의사 이행(X → Y, WY → Z이면 WX → Z) 규칙이 유도된다.</div></div>
+    <p>F⁺는 너무 크다. 속성이 n개면 왼쪽과 오른쪽이 될 수 있는 부분집합만 각각 2ⁿ개다. 그래서 실제로는 속성 집합 X 하나에서 출발해 X가 결정하는 속성을 모두 모은 <span class="term">속성 폐포</span><span class="en">(attribute closure)</span> X⁺를 계산한다. X → Y가 F⁺에 있는지는 Y ⊆ X⁺인지만 보면 된다.</p>
+<pre class="codebox"><span class="k">def</span> closure(X, F):                 <span class="c"># F = [(왼쪽 집합, 오른쪽 집합), ...]</span>
+    result = set(X)
+    changed = <span class="k">True</span>
+    <span class="k">while</span> changed:                  <span class="c"># 한 번 훑는 동안 바뀐 것이 없으면 끝</span>
+        changed = <span class="k">False</span>
+        <span class="k">for</span> lhs, rhs <span class="k">in</span> F:
+            <span class="k">if</span> lhs &lt;= result <span class="k">and</span> <span class="k">not</span> rhs &lt;= result:
+                result |= rhs
+                changed = <span class="k">True</span>
+    <span class="k">return</span> result
+
+F = [({<span class="s">"A"</span>}, {<span class="s">"B"</span>}), ({<span class="s">"A"</span>}, {<span class="s">"C"</span>}), ({<span class="s">"C"</span>, <span class="s">"G"</span>}, {<span class="s">"H"</span>}), ({<span class="s">"C"</span>, <span class="s">"G"</span>}, {<span class="s">"I"</span>}), ({<span class="s">"B"</span>}, {<span class="s">"H"</span>})]
+print(sorted(closure({<span class="s">"A"</span>, <span class="s">"G"</span>}, F)))   <span class="c"># ['A', 'B', 'C', 'G', 'H', 'I']</span></pre>
+    <p>결과는 언제 멈출까? result는 줄지 않고 속성 수는 유한하므로 많아야 속성 수만큼 커진 뒤 멈춘다. 왜 맞을까? 더하는 속성은 모두 반사·이행·합집합으로 만든 X → (그 속성)에서 오므로 건전하고, 멈춘 결과에서 더 이상 적용할 종속이 없다는 것은 그 밖의 속성이 X로 결정되지 않는 인스턴스(result가 같은 두 행, 나머지는 다른 두 행)를 만들 수 있다는 뜻이라 완전하다. 한 번 훑는 비용이 종속 수 × 속성 수에 비례하고 훑기는 많아야 속성 수만큼이므로, 속성 수 n과 종속 수 m에 대해 O(n²m) 안에 끝난다.</p>
+    <div class="sim" id="sim-clo">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>속성 폐포를 한 단계씩</h3></div>
+      <div class="sim-panel nf-two">
+        <label><span class="k">시작 속성 X</span><input class="nf-in" id="cl-x" value="AG" spellcheck="false"></label>
+        <label><span class="k">함수 종속 F (쉼표·줄바꿈으로 가른다)</span><input class="nf-in" id="cl-f" value="A→B, A→C, CG→H, CG→I, B→H" spellcheck="false"></label>
+      </div>
+      <div class="sim-body split">
+        <div class="sim-panel" style="border-top:0"><div class="nf-fds" id="cl-fds"></div><div id="cl-res" style="margin-top:10px"></div></div>
+        <pre class="codebox trace" id="cl-code"><span class="ln">result ← X</span><span class="ln">repeat (훑기 한 번)</span><span class="ln">  for 각 종속 Y → Z in F:</span><span class="ln">    if Y ⊆ result: result ← result ∪ Z</span><span class="ln">until 이번 훑기에 바뀐 것이 없음</span><span class="ln">return result</span></pre>
+      </div>
+      <div class="vars" id="cl-vars"></div>
+      <div class="sim-controls">
+        <div class="btn-row" id="cl-pre"><button class="btn" data-x="AG" data-f="A→B, A→C, CG→H, CG→I, B→H">교과서 예</button><button class="btn" data-x="order_id" data-f="order_id → ordered_at, member_id; member_id → member_name, city; book_id → title, publisher; order_id, book_id → qty">order_flat: order_id</button><button class="btn" data-x="order_id, book_id" data-f="order_id → ordered_at, member_id; member_id → member_name, city; book_id → title, publisher; order_id, book_id → qty">order_flat: 키</button><button class="btn" data-x="E" data-f="A→B, B→C, C→D, D→E, E→A">사슬</button></div>
+        <div class="stepper" id="cl-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">X⁺</span><span class="v" id="cl-o1">—</span></div>
+        <div class="stat"><span class="k">훑은 횟수</span><span class="v" id="cl-o2">—</span></div>
+        <div class="stat"><span class="k">X는 슈퍼키인가</span><span class="v" id="cl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 교과서 예(실버샤츠 등의 『Database System Concepts』에 나오는 R(A, B, C, G, H, I))에서 AG⁺를 구한다. ① 첫 훑기에서 A → C가 C를 더한 덕분에 바로 다음 CG → H가 적용된다. 종속의 순서에 따라 한 훑기에 많이 진행되기도 한다. ② 둘째 훑기는 아무것도 더하지 않아 멈춤을 확인하는 훑기다. ③ ‘사슬’은 E → A가 맨 뒤에 있어 첫 훑기에는 A 하나만 더하고, 둘째 훑기에 나머지가 따라오며, 셋째 훑기가 멈춤을 확인한다. 슈퍼키 판정의 전체 속성은 X와 F에 나오는 모든 속성이다. 종속은 A→B처럼 영문 한 글자씩, 또는 order_id → city처럼 이름(여러 개면 ;로 가른다)으로 쓴다.</div>
+    </div>
+    <h3>후보 키 찾기</h3>
+    <p>X⁺가 모든 속성이면 X는 슈퍼키이고, 슈퍼키 중 어떤 속성을 빼도 슈퍼키가 아닌 것이 <a href="relational.html">2장</a>의 후보 키다. 속성이 n개면 부분집합이 2ⁿ개라 다 볼 수는 없지만, 손으로도 쓸 수 있는 두 관찰이 탐색을 줄인다.</p>
+    <ol>
+      <li>어떤 종속의 오른쪽에도 나오지 않는 속성은 다른 속성으로 결정되지 않으므로 <b>모든 후보 키에 들어간다</b>.</li>
+      <li>오른쪽에만 나오고 왼쪽에는 나오지 않는 속성은 다른 속성으로 결정되므로 <b>어떤 후보 키에도 들어가지 않는다</b>.</li>
+    </ol>
+    <p>먼저 1번 속성들만으로 폐포를 구해 보고, 모자라면 양쪽에 다 나오는 속성을 하나씩, 둘씩 더해 본다. 이미 찾은 키를 품은 집합은 최소가 아니므로 건너뛴다. 교과서 예에서 G는 어느 오른쪽에도 없고 A도 없으므로 둘은 모든 키에 들어가고, AG⁺가 전체이므로 후보 키는 AG 하나다. order_flat은 order_id와 book_id가 오른쪽에 없고 (order_id, book_id)⁺가 아홉 속성 전체이므로 후보 키는 그 하나다. 한 속성 집합에 키가 여럿일 수도 있다. R(A, B, C, D)에서 F = {AB → C, C → D, D → A}이면 B는 어느 오른쪽에도 없으니 모든 키에 들어가고, 후보 키는 AB, BC, BD 셋이다.</p>
+    <div class="sim" id="sim-key">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>함수 종속으로 후보 키를 모두 찾아라</h3></div>
+      <div class="sim-panel"><div class="nf-fds" id="ky-fds"></div></div>
+      <div class="nf-pick" id="ky-pick"><span class="k">속성을 눌러 키 후보를 만든다</span></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="ky-go">이 집합이 후보 키다</button><button class="btn" id="ky-clear">고른 것 지우기</button><button class="btn" id="ky-hint">힌트</button><button class="btn" id="ky-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="ky-msg">속성을 골라 후보 키라고 생각하는 집합을 만든 뒤 제출한다.</div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="ky-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">찾은 키</span><span class="v" id="ky-o2">—</span></div>
+        <div class="stat"><span class="k">고른 집합의 폐포</span><span class="v" id="ky-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 문제는 속성 5~6개와 종속 3~5개를 시드로 뽑는다(후보 키가 1~3개이고 키마다 속성이 2~3개인 문제만 낸다). 제출하면 폐포를 계산해, 슈퍼키가 아니면 무엇이 빠졌는지, 슈퍼키지만 최소가 아니면 어떤 속성을 빼도 되는지 알려 준다. 모든 후보 키를 찾으면 문제가 끝난다. 힌트는 아직 찾지 않은 키 하나를 보여 준다. 오른쪽에 없는 속성부터 고르는 것이 지름길이다.</div>
+    </div>
+  </section>
+
+  <section id="cover">
+    <h2>최소 커버</h2>
+    <p>같은 규칙을 적는 종속 집합은 여럿이다. 설계자가 적어 온 F에는 다른 종속에서 따라 나오는 군더더기가 섞여 있곤 하다. F와 같은 F⁺를 가지면서(동치) 군더더기가 없는 집합을 <span class="term">최소 커버</span><span class="en">(minimal cover)</span>라고 한다. 다음 세 조건을 만족한다.</p>
+    <ol>
+      <li>모든 종속의 오른쪽은 속성 하나다(X → AB는 X → A, X → B로 쪼갠다).</li>
+      <li>왼쪽에 군더더기 속성이 없다. XA → B에서 A를 빼도 F가 X → B를 함의하면 A를 뺀다.</li>
+      <li>군더더기 종속이 없다. 나머지 종속만으로 함의되는 종속은 지운다.</li>
+    </ol>
+    <p>F = {A → BC, B → C, A → B, AB → C}를 예로 들자. ① 오른쪽을 쪼개면 A → B, A → C, B → C, A → B, AB → C다(겹치는 A → B는 하나로). ② AB → C에서 A를 빼도 B → C가 이미 있으니 A는 군더더기이고, B → C가 된다. ③ A → C는 A → B와 B → C에서 이행으로 나오므로 지운다. 남는 것은 <b>{A → B, B → C}</b>다. 최소 커버는 하나로 정해지지 않는다. 쪼개고 지우는 순서에 따라 다른 답이 나올 수 있지만 모두 F와 동치다. 최소 커버는 뒤의 3NF 합성 알고리즘이 쓰는 입력이고, 데이터베이스가 검사해야 할 규칙의 수를 줄여 준다는 실무적인 뜻도 있다.</p>
+  </section>
+
+  <section id="nf">
+    <h2>정규형: 1NF, 2NF, 3NF, BCNF</h2>
+    <p>정규형은 “어떤 종류의 중복이 없는가”를 단계별로 적은 조건이다. 코드(E. F. Codd)가 1NF부터 3NF까지를, 보이스(R. Boyce)와 코드가 BCNF를 정의했다. 높은 정규형은 낮은 정규형의 조건을 모두 만족한다. 아래에서 키라고 하면 후보 키이고, 어떤 후보 키에든 들어가는 속성을 <span class="term">주요 속성</span><span class="en">(prime attribute)</span>, 그렇지 않은 속성을 비주요 속성이라고 한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정규형</th><th>조건</th><th>깨는 것</th><th>책다락의 예</th></tr></thead>
+      <tbody>
+        <tr><td><span class="term">제1정규형</span><span class="en">(1NF)</span></td><td>모든 속성의 값이 원자 값이다</td><td>쉼표 목록, 반복 그룹(phone1, phone2…)</td><td>members.phones = '010-…,02-…'</td></tr>
+        <tr><td><span class="term">제2정규형</span><span class="en">(2NF)</span></td><td>1NF이고, 비주요 속성이 어떤 키의 <b>일부</b>에 종속되지 않는다</td><td><span class="term">부분 종속</span><span class="en">(partial dependency)</span></td><td>order_flat의 book_id → title</td></tr>
+        <tr><td><span class="term">제3정규형</span><span class="en">(3NF)</span></td><td>모든 자명하지 않은 X → A에서 X가 슈퍼키이거나 A가 주요 속성이다</td><td><span class="term">이행 종속</span><span class="en">(transitive dependency)</span></td><td>(order_id, …, member_id, member_name)의 member_id → member_name</td></tr>
+        <tr><td><span class="term">보이스-코드 정규형</span><span class="en">(Boyce-Codd normal form)</span> BCNF</td><td>모든 자명하지 않은 X → A에서 X가 슈퍼키다</td><td>키가 아닌 결정자가 주요 속성을 결정</td><td>(회원, 분야, 큐레이터)의 큐레이터 → 분야</td></tr>
+      </tbody>
+    </table></div>
+    <p>1NF는 함수 종속과 상관없는 조건이다. 한 칸에 값 하나만 넣으라는 뜻이고, <a href="er.html">7장</a>에서 본 쉼표로 이은 전화번호가 이것을 깬다. 원자 값의 기준은 쓰임새가 정한다. 날짜를 연·월·일로 쪼개 쓸 일이 없다면 날짜 하나는 원자 값이다.</p>
+    <p>2NF와 3NF는 키가 아닌 것이 무엇을 결정하느냐를 본다. order_flat의 키는 (order_id, book_id)인데 book_id만으로 title이 정해진다. 이 부분 종속 때문에 같은 도서의 제목이 주문마다 반복된다. 부분 종속을 없애려고 (order_id, ordered_at, member_id, member_name, city)를 떼어 내면 2NF가 되지만, 그 안에서 member_name은 키 order_id가 아니라 member_id를 거쳐 정해진다. 이 이행 종속 때문에 회원 이름이 주문마다 반복된다. 3NF의 정의는 “X가 슈퍼키이거나 A가 주요 속성”이라서, 왼쪽이 키가 아니어도 오른쪽이 주요 속성이면 허용한다. BCNF는 그 예외마저 없애 “모든 결정자는 슈퍼키”를 요구한다. 그 예외가 실제로 필요한 경우를 뒤에서 본다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 290" style="min-width:560px" role="img" aria-label="1NF, 2NF, 3NF, BCNF, 4NF가 차례로 안쪽에 들어가는 포함 관계와 각 단계의 예">
+        <rect x="20" y="16" width="720" height="262" rx="14" class="f-surface s-line"/>
+        <rect x="50" y="56" width="660" height="212" rx="12" class="f-acc-soft s-line"/>
+        <rect x="80" y="96" width="600" height="162" rx="10" class="f-acc2-soft s-line"/>
+        <rect x="110" y="136" width="540" height="112" rx="9" class="f-ok-soft s-line"/>
+        <rect x="140" y="176" width="480" height="62" rx="8" class="f-elev s-line"/>
+        <text x="34" y="40" class="t" style="font-size:14px;font-weight:700">1NF — 원자 값</text><text x="726" y="40" text-anchor="end" class="t-dim t-mono" style="font-size:12px">order_flat: 부분 종속 book_id → title</text>
+        <text x="64" y="80" class="t" style="font-size:14px;font-weight:700">2NF — 부분 종속 없음</text><text x="696" y="80" text-anchor="end" class="t-dim t-mono" style="font-size:12px">주문+회원: 이행 종속 member_id → city</text>
+        <text x="94" y="120" class="t" style="font-size:14px;font-weight:700">3NF — 이행 종속 없음</text><text x="666" y="120" text-anchor="end" class="t-dim t-mono" style="font-size:12px">회원·분야·큐레이터: curator → genre</text>
+        <text x="124" y="160" class="t" style="font-size:14px;font-weight:700">BCNF — 모든 결정자가 슈퍼키</text><text x="636" y="160" text-anchor="end" class="t-dim t-mono" style="font-size:12px">도서·저자·키워드: 다치 종속</text>
+        <text x="380" y="212" text-anchor="middle" class="t" style="font-size:14px;font-weight:700">4NF — 자명하지 않은 다치 종속 없음</text>
+      </svg></div>
+      <figcaption><b>그림 8-3.</b> 정규형의 포함 관계. 안쪽으로 갈수록 조건이 강하다. 각 띠의 오른쪽은 그 정규형은 만족하지만 바로 안쪽 정규형을 깨는 예와 그 원인이다. 실무의 보통 목표는 3NF나 BCNF다.</figcaption>
+    </figure>
+    <p>판정하는 방법은 정의를 그대로 따른다. 후보 키를 모두 구해 주요 속성을 정하고, 주어진 종속(오른쪽을 한 속성씩)마다 왼쪽이 슈퍼키인지, 오른쪽이 주요 속성인지 본다. 3NF와 BCNF는 F⁺ 전체가 아니라 주어진 F만 검사해도 된다는 것이 알려져 있다. 2NF는 키의 진부분집합의 폐포를 구해 비주요 속성이 들어 있는지 본다. 아래 시뮬레이터에 종속을 직접 넣어 확인해 보자.</p>
+    <div class="sim" id="sim-nf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>정규형 판정기: 키, 주요 속성, 위반 종속</h3></div>
+      <div class="sim-panel nf-two">
+        <label><span class="k">속성(쉼표로 가른 이름 또는 ABCD)</span><input class="nf-in" id="nf-r" value="order_id, ordered_at, member_id, member_name, city, book_id, title, publisher, qty" spellcheck="false"></label>
+        <label><span class="k">함수 종속</span><input class="nf-in" id="nf-f" value="order_id → ordered_at, member_id; member_id → member_name, city; book_id → title, publisher; order_id, book_id → qty" spellcheck="false"></label>
+      </div>
+      <div class="sim-controls">
+        <div class="btn-row" id="nf-pre"><button class="btn" data-r="order_id, ordered_at, member_id, member_name, city, book_id, title, publisher, qty" data-f="order_id → ordered_at, member_id; member_id → member_name, city; book_id → title, publisher; order_id, book_id → qty">order_flat</button><button class="btn" data-r="order_id, ordered_at, member_id, member_name, city" data-f="order_id → ordered_at, member_id; member_id → member_name, city">주문+회원</button><button class="btn" data-r="member, genre, curator" data-f="curator → genre; member, genre → curator">회원·분야·큐레이터</button><button class="btn" data-r="ABCD" data-f="AB→C, C→D, D→A">R(ABCD) 키 셋</button><button class="btn" data-r="member_id, name, city, grade" data-f="member_id → name, city, grade">members</button></div>
+      </div>
+      <div class="sim-panel"><div class="table-wrap" style="margin:0"><table class="nf-tab" id="nf-tab"></table></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">후보 키</span><span class="v" id="nf-o1">—</span></div>
+        <div class="stat"><span class="k">주요 속성</span><span class="v" id="nf-o2">—</span></div>
+        <div class="stat"><span class="k">가장 높은 정규형</span><span class="v" id="nf-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① order_flat은 부분 종속 때문에 1NF에 머문다(이 판정기는 값이 이미 원자 값이라고 본다). ② ‘주문+회원’은 부분 종속이 없어 2NF지만 member_id → member_name이 3NF를 깬다. ③ ‘회원·분야·큐레이터’는 3NF지만 BCNF가 아니다. curator가 키가 아닌데 genre를 결정하고, genre가 주요 속성이라 3NF는 이를 허용한다. ④ 종속을 지우거나 더해 정규형이 바뀌는 것을 보자. 마지막 줄은 최소 커버다.</div>
+    </div>
+  </section>
+
+  <section id="bcnf">
+    <h2>BCNF 분해와 무손실 조인</h2>
+    <p>BCNF가 아닌 스키마는 위반 종속을 따라 나눈다. R에서 X → Y가 BCNF를 깨면(X가 슈퍼키가 아니면) R을 R₁ = X⁺ ∩ R(X와 X가 결정하는 것)과 R₂ = R − (X⁺ − X)(X와 나머지)로 나누고, 두 조각에 같은 일을 되풀이한다. order_flat은 order_id → … 로 주문 쪽과 나머지로, 주문 쪽은 member_id → … 로 다시 나뉘고, 나머지는 book_id → … 로 나뉘어 네 테이블이 된다. 바로 책다락 미니의 orders, members, books, order_items와 같은 모양이다.</p>
+    <p>나누는 것은 쉽다. 문제는 나눈 조각을 다시 조인했을 때 원래 표가 정확히 돌아오느냐다. 조인 결과는 언제나 원래 행을 포함하지만, 원래 없던 행이 더 생길 수 있다. 원래 표가 정확히 돌아오는 분해를 <span class="term">무손실 조인 분해</span><span class="en">(lossless-join decomposition)</span>라고 한다. “손실”은 행이 사라진다는 뜻이 아니라, 가짜 행이 섞여 어느 행이 진짜인지 알 수 없게 된다는 뜻이다. 둘로 나누는 경우에는 판정이 간단하다.</p>
+    <div class="formula">\[ R_1 \cap R_2 \rightarrow R_1 \in F^{+} \quad \text{또는} \quad R_1 \cap R_2 \rightarrow R_2 \in F^{+} \]<div class="where">공통 속성이 어느 한쪽의 슈퍼키이면 무손실이다. 공통 속성 값 하나에 한쪽 조각의 행이 많아야 하나만 대응하므로 조인이 행을 부풀리지 않는다. BCNF 분해는 공통 속성이 X이고 X → R₁이므로 언제나 무손실이다.</div></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">order_flat(55행)을 (order_id, ordered_at, member_id, member_name, city)와 (member_id, book_id, title, publisher, qty)로 나눠 각각 SELECT DISTINCT로 만든 뒤 NATURAL JOIN하면 몇 행이 나올까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘직접 쪼개기’를 고르면 이 분해를 실제로 조인한다.</p><div class="opts">
+      <button class="opt">55행. 같은 데이터를 나눴다 합쳤을 뿐이다</button><button class="opt">55행보다 적다. DISTINCT가 행을 줄인다</button><button class="opt" data-correct>55행보다 훨씬 많다. 공통 속성 member_id가 어느 쪽의 키도 아니다</button>
+    </div><div class="quiz-exp">공통 속성 member_id는 첫 조각의 키(order_id)도, 둘째 조각의 키도 아니다. 김하늘만 봐도 주문 6건과 그가 산 (도서, 수량) 조합 9개가 member_id만으로 모두 짝을 지어 6 × 9 = 54행이 된다(원래는 12행이다). 표 전체를 실제로 조인하면 169행이 나오고, 그중 114행이 원래 없던 행이다. ‘이 주문에서 이 도서를 샀다’는 정보가 사라졌다.</div></div>
+
+    <div class="sim" id="sim-bcnf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>BCNF 분해를 한 단계씩, 체이스 표로 무손실 확인</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>스키마</span><div class="seg" id="bc-ex"><button data-value="flat" class="on">order_flat</button><button data-value="abc">R(ABCDE)</button><button data-value="smc">회원·분야·큐레이터</button></div></div>
+        <div class="ctrl"><span>분해</span><div class="seg" id="bc-mode"><button data-value="bcnf" class="on">BCNF 분해 알고리즘</button><button data-value="own">직접 쪼개기</button></div></div>
+      </div>
+      <div class="sim-panel" id="bc-ownbox"><label><span class="k">직접 쪼갠 스키마(|로 가른다)</span><input class="nf-in" id="bc-own" spellcheck="false"></label></div>
+      <div class="sim-body split">
+        <div class="sim-panel" style="border-top:0"><div class="nf-fds" id="bc-fds" style="margin-bottom:8px"></div><div class="nf-tree" id="bc-tree"></div><div class="table-wrap" style="margin:10px 0 0"><table class="chase" id="bc-tab"></table></div></div>
+        <pre class="codebox trace" id="bc-code"><span class="ln">result ← {R}</span><span class="ln">while BCNF가 아닌 Rᵢ가 result에 있음:</span><span class="ln">  위반 X → Y 찾기(X가 Rᵢ의 슈퍼키 아님)</span><span class="ln">  Rᵢ를 X⁺∩Rᵢ 와 Rᵢ − (X⁺ − X)로 나눔</span><span class="ln">  (위반 없음: Rᵢ는 BCNF로 확정)</span><span class="ln">체이스: 행 = Rᵢ, 열 = 속성, Rᵢ의 열은 a</span><span class="ln">  X → A마다: X가 같은 행들의 A를 같게</span><span class="ln">  모두 a인 행이 있으면 무손실</span></pre>
+      </div>
+      <div class="vars" id="bc-vars"></div>
+      <div class="sim-controls"><div class="stepper" id="bc-step"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">분해 결과</span><span class="v" id="bc-o1">—</span></div>
+        <div class="stat"><span class="k">무손실(체이스)</span><span class="v" id="bc-o2">—</span></div>
+        <div class="stat"><span class="k">잃은 종속</span><span class="v" id="bc-o3">—</span></div>
+        <div class="stat"><span class="k">SQL로 나눴다 다시 조인</span><span class="v" id="bc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 앞부분은 BCNF 분해(어떤 종속으로 나누는지), 뒷부분은 <span class="term">체이스</span><span class="en">(chase)</span>다. 체이스 표의 행은 분해한 스키마, 열은 속성이다. 그 스키마에 있는 열은 a(구별 기호), 없는 열은 b로 시작한다. 종속 X → A를 볼 때마다 X 열이 같은 행들의 A 열을 같은 기호로 맞추고(a가 있으면 a로), 어느 행이 모두 a가 되면 무손실이다. ① order_flat은 네 조각으로 나뉘고 체이스 끝에 모두 a인 행이 생긴다. SQL로 조각을 만들어 조인해도 55행이 그대로 돌아온다. ② ‘직접 쪼개기’의 기본 분해는 모두 a인 행이 생기지 않고, SQL 조인이 가짜 행을 만든다. ③ ‘회원·분야·큐레이터’는 무손실이지만 종속 하나를 잃는다(다음 절).</div>
+    </div>
+    <p>체이스가 맞는 이유는 이렇다. 표의 각 행은 “조인 결과에 들어 있는 어떤 행이 분해한 조각 Rᵢ에서는 원래 행과 같다”는 가정을 기호로 적은 것이다. 종속을 적용해 기호를 같게 만드는 것은 그 가정 아래 반드시 같아야 하는 값을 같게 만드는 것이다. 끝에 모두 a인 행이 생기면 조인 결과의 어떤 행도 원래 행과 같을 수밖에 없다는 증명이 되고, 생기지 않으면 끝난 표 자체가 가짜 행이 생기는 반례 인스턴스가 된다. 아래 그림은 가장 작은 예다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 200" style="min-width:600px" role="img" aria-label="R(A, B, C)를 두 가지로 분해했을 때의 체이스 표: 하나는 무손실, 하나는 손실">
+<text x="20" y="22" class="t" style="font-size:14px;font-weight:700">분해 {AB, BC}, F = {B → C}</text><text x="112" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">A</text><text x="176" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">B</text><text x="240" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">C</text><text x="48" y="70" text-anchor="middle" class="t-dim t-mono" style="font-size:12.5px">AB</text><rect x="80" y="50" width="64" height="30" class="f-acc-soft s-line"/><text x="112" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a1</text><rect x="144" y="50" width="64" height="30" class="f-acc-soft s-line"/><text x="176" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a2</text><rect x="208" y="50" width="64" height="30" class="f-ok-soft s-line"/><text x="240" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:13px;font-weight:700">b13→a3</text><text x="48" y="100" text-anchor="middle" class="t-dim t-mono" style="font-size:12.5px">BC</text><rect x="80" y="80" width="64" height="30" class="f-surface s-line"/><text x="112" y="100" text-anchor="middle" class="t-mono" style="font-size:13px">b21</text><rect x="144" y="80" width="64" height="30" class="f-acc-soft s-line"/><text x="176" y="100" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a2</text><rect x="208" y="80" width="64" height="30" class="f-acc-soft s-line"/><text x="240" y="100" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a3</text><text x="20" y="136" class="t" style="font-size:13px;font-weight:700">1행이 모두 a → 무손실</text><text x="20" y="156" class="t-dim" style="font-size:12px">B가 같은 두 행의 C를 같게: b13 → a3</text><text x="400" y="22" class="t" style="font-size:14px;font-weight:700">분해 {AB, AC}, F = {B → C}</text><text x="492" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">A</text><text x="556" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">B</text><text x="620" y="42" text-anchor="middle" class="t-dim" style="font-size:13px;font-weight:700">C</text><text x="428" y="70" text-anchor="middle" class="t-dim t-mono" style="font-size:12.5px">AB</text><rect x="460" y="50" width="64" height="30" class="f-acc-soft s-line"/><text x="492" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a1</text><rect x="524" y="50" width="64" height="30" class="f-acc-soft s-line"/><text x="556" y="70" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a2</text><rect x="588" y="50" width="64" height="30" class="f-surface s-line"/><text x="620" y="70" text-anchor="middle" class="t-mono" style="font-size:13px">b13</text><text x="428" y="100" text-anchor="middle" class="t-dim t-mono" style="font-size:12.5px">AC</text><rect x="460" y="80" width="64" height="30" class="f-acc-soft s-line"/><text x="492" y="100" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a1</text><rect x="524" y="80" width="64" height="30" class="f-surface s-line"/><text x="556" y="100" text-anchor="middle" class="t-mono" style="font-size:13px">b22</text><rect x="588" y="80" width="64" height="30" class="f-acc-soft s-line"/><text x="620" y="100" text-anchor="middle" class="t-mono t-acc" style="font-size:13px">a3</text><text x="400" y="136" class="t" style="font-size:13px;font-weight:700">모두 a인 행이 없다 → 손실</text><text x="400" y="156" class="t-dim" style="font-size:12px">B가 같은 행이 없어 바꿀 칸이 없다</text>
+      </svg></div>
+      <figcaption><b>그림 8-4.</b> 체이스 표 두 개. 왼쪽 {AB, BC}는 두 행의 B가 같아 B → C로 첫 행의 C가 a3이 되고, 첫 행이 모두 a라 무손실이다. 오른쪽 {AB, AC}는 공통 속성 A가 아무것도 결정하지 않아 바꿀 칸이 없고, 모두 a인 행이 없으니 손실 분해다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="tradeoff">
+    <h2>종속성 보존과 3NF 합성: BCNF와의 맞바꿈</h2>
+    <p>무손실만으로는 부족하다. 분해한 뒤에도 업무 규칙(함수 종속)을 <b>테이블 하나씩만 보고</b> 검사할 수 있어야 한다. 각 조각에 사영한 종속들의 합이 원래 F와 동치이면 분해가 <span class="term">종속성 보존</span><span class="en">(dependency preservation)</span>을 한다고 한다. 보존하지 않으면 잃은 종속을 지키려고 INSERT마다 조인을 해 봐야 한다.</p>
+    <p>책다락의 큐레이션 서비스를 예로 들자. 회원은 분야(소설, 역사…)마다 담당 큐레이터 한 명을 배정받고, 큐레이터는 한 분야만 맡는다. 종속은 (member, genre) → curator와 curator → genre다. 후보 키는 (member, genre)와 (member, curator) 둘이라 모든 속성이 주요 속성이고, 3NF다. 그러나 curator가 키가 아닌데 genre를 결정하므로 BCNF는 아니다. BCNF로 분해하면 (curator, genre)와 (member, curator)가 되고, 둘 다 BCNF이며 무손실이다. 그런데 (member, genre) → curator는 어느 한 조각 안에도 들어 있지 않다. 회원 하나가 같은 분야에 큐레이터 둘을 갖게 되는 것을 두 테이블의 키로는 막을 수 없다.</p>
+    <p>반대쪽 방법이 <span class="term">3NF 합성</span><span class="en">(3NF synthesis)</span>이다. ① 최소 커버를 구하고 ② 왼쪽이 같은 종속끼리 묶어 X ∪ (오른쪽들)을 스키마로 만들고 ③ 어느 스키마도 후보 키를 품지 않으면 키 하나를 스키마로 더하고 ④ 다른 스키마에 포함되는 스키마를 지운다. 이렇게 만든 분해는 언제나 무손실이고 종속성을 보존하며 각 조각이 3NF다. 큐레이터 예에서는 (curator, genre)가 (member, genre, curator)에 포함되어 지워지므로 원래의 테이블 하나가 그대로 남는다. 대신 curator → genre는 키 제약이 아니어서 막지 못한다.</p>
+<pre class="codebox"><span class="c">-- 3NF 합성: 한 테이블. (member, genre) → curator는 기본 키가 지킨다</span>
+<span class="k">CREATE TABLE</span> assign (member <span class="k">TEXT</span>, genre <span class="k">TEXT</span>, curator <span class="k">TEXT NOT NULL</span>, <span class="k">PRIMARY KEY</span> (member, genre));
+<span class="c">-- BCNF 분해: 두 테이블. curator → genre는 기본 키가 지킨다</span>
+<span class="k">CREATE TABLE</span> curator_genre (curator <span class="k">TEXT PRIMARY KEY</span>, genre <span class="k">TEXT NOT NULL</span>);
+<span class="k">CREATE TABLE</span> member_curator (member <span class="k">TEXT</span>, curator <span class="k">TEXT REFERENCES</span> curator_genre(curator), <span class="k">PRIMARY KEY</span> (member, curator));</pre>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">이미 (하늘, 소설, 김)이 있다. 박도 소설 큐레이터일 때 (하늘, 소설, 박)을 넣으면, 두 설계는 각각 받아들일까?</p><p class="wi-hint">아래 시뮬레이터에서 사실 ①과 ②, ④를 차례로 넣어 보자.</p><div class="opts">
+      <button class="opt">둘 다 거부한다</button><button class="opt" data-correct>3NF 설계는 거부하고, BCNF 설계는 받아들인다</button><button class="opt">3NF 설계는 받아들이고, BCNF 설계는 거부한다</button><button class="opt">둘 다 받아들인다</button>
+    </div><div class="quiz-exp">3NF 설계에서는 (하늘, 소설)이 이미 기본 키로 있어 기본 키 위반으로 거부된다. BCNF 설계에서는 curator_genre에 (박, 소설)이 새로 들어가고 member_curator에 (하늘, 박)이 들어가는데, 두 테이블 어디에도 키 위반이 없다. 두 테이블을 조인해야 하늘이 소설 큐레이터를 둘 가졌다는 것이 드러난다. 잃은 종속 (member, genre) → curator가 바로 이것이다.</div></div>
+
+    <div class="sim" id="sim-3nf">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>3NF 한 테이블 vs BCNF 두 테이블: 누가 무엇을 못 막는가</h3></div>
+      <div class="sim-panel"><div class="btn-row" id="as-facts"></div></div>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="as-reset">처음으로</button><button class="btn" id="as-undo">마지막 사실 빼기</button></div></div>
+      <div class="sim-panel nf-two">
+        <div><h4>3NF: assign</h4><div id="as-t1"></div></div>
+        <div><h4>BCNF: curator_genre · member_curator</h4><div id="as-t2"></div><div id="as-t3"></div></div>
+      </div>
+      <div class="log" id="as-log"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">3NF가 못 막은 위반</span><span class="v" id="as-o1">—</span></div>
+        <div class="stat"><span class="k">BCNF가 못 막은 위반</span><span class="v" id="as-o2">—</span></div>
+        <div class="stat"><span class="k">저장한 칸 (3NF / BCNF)</span><span class="v" id="as-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 사실 버튼을 누르면 같은 사실을 두 설계에 실제로 INSERT한다(BCNF 쪽은 한 트랜잭션으로 두 테이블에 넣고, 오류가 나면 ROLLBACK한다). 넣은 뒤 두 설계 모두 조인한 결과에서 두 종속을 GROUP BY로 검사한다. ① ①②③을 넣으면 둘 다 문제없다. 3NF 쪽은 (김, 소설)이 회원마다 반복된다. ② ④(하늘, 소설, 박)는 3NF가 막고 BCNF는 못 막는다. ③ ⑤(서연, 역사, 김)는 김이 이미 소설 담당이라 curator → genre를 깬다. BCNF가 막고 3NF는 못 막는다. 어느 설계를 고르든 종속 하나는 키 밖에서(트리거나 애플리케이션으로) 지켜야 한다.</div>
+    </div>
+    <p>그래서 실무의 판단은 이렇다. 대부분의 스키마에서는 BCNF 분해가 종속성도 보존하므로 고민할 것이 없다. 위의 예처럼 둘이 부딪칠 때, 잃는 종속을 지키는 비용(조인 검사)이 크면 3NF에 머물러 중복을 조금 감수하고, 중복이 부르는 갱신 이상이 더 아프면 BCNF로 나누고 잃은 종속을 트리거나 애플리케이션에서 검사한다. 어느 쪽이든 “이 규칙은 키가 지키지 않는다”는 사실을 문서로 남겨야 한다.</p>
+  </section>
+
+  <section id="denorm">
+    <h2>다치 종속과 4NF, 그리고 일부러 하는 비정규화</h2>
+    <p>BCNF여도 중복이 남는 경우가 있다. 도서마다 저자 여럿과 검색 키워드 여럿이 있고, 둘이 서로 상관없다고 하자. 이것을 (book_id, author, keyword) 한 테이블에 두면, 저자 2명과 키워드 3개인 도서는 모든 조합인 2 × 3 = 6행이 필요하다. 키워드 하나를 더하면 저자 수만큼 2행을 넣어야 하고, 하나만 넣으면 “이 키워드는 한 저자에게만 붙는다”는 엉뚱한 뜻이 된다. 이 테이블의 키는 세 열 전체이고 자명하지 않은 함수 종속이 없으니 BCNF다. 문제는 함수 종속이 아니라 “book_id가 정해지면 저자 집합이 키워드와 상관없이 정해진다”는 <span class="term">다치 종속</span><span class="en">(multivalued dependency, MVD)</span> book_id ↠ author에서 온다. 자명하지 않은 다치 종속의 왼쪽이 모두 슈퍼키인 것이 <span class="term">제4정규형</span><span class="en">(4NF)</span>이고, 페이긴(R. Fagin)이 정의했다. 고치는 방법은 7장의 다중 값 속성과 같다. (book_id, author)와 (book_id, keyword)로 나누면 2 + 3 = 5행이 되고, 다시 조인하면 6행이 정확히 돌아온다.</p>
+    <p>정규화는 중복을 없애는 대신 질의에 조인을 요구한다. 그래서 일부러 중복을 다시 들이는 <span class="term">비정규화</span><span class="en">(denormalization)</span>를 하기도 한다. 도서 목록 화면이 도서마다 평균 평점과 리뷰 수를 보여 줘야 하는데 리뷰가 5,000,000건이라면, 목록을 열 때마다 reviews를 집계하는 대신 books에 avg_rating과 review_count 열을 두고 리뷰가 바뀔 때마다 고칠 수 있다. 주문 상품의 unit_price처럼 처음부터 중복처럼 보이는 열도 있다. 이것은 “주문 당시의 가격”이라는 다른 사실이므로 비정규화가 아니다. 비정규화는 공짜가 아니다. 이 장의 첫 절에서 만든 갱신 이상을 이번에는 알고서 들이는 것이고, 맞추는 책임이 생긴다. 리뷰를 넣고 지우는 모든 경로가 두 열을 함께 고쳐야 하고, 그중 하나라도 빠지면 화면의 평점이 틀린다.</p>
+    <ol class="steps-box">
+      <li><b>먼저 정규화한다.</b> 3NF나 BCNF로 설계하고, 지키지 못한 종속이 있으면 적어 둔다.</li>
+      <li><b>느린 질의를 실제로 잰다.</b> 추측으로 비정규화하지 않는다. 실행 계획과 실제 시간(<a href="optimizer.html">14장</a>)으로 조인·집계가 병목인지 확인한다.</li>
+      <li><b>정규형을 지키는 해결책을 먼저 본다.</b> 알맞은 인덱스(<a href="indexdesign.html">11장</a>), 질의 고치기, 캐시, 구체화 뷰(<a href="olap.html">21장</a>)로 풀리면 그것이 낫다.</li>
+      <li><b>중복할 값을 최소로 고른다.</b> 자주 읽고 드물게 바뀌는 값(합계, 개수, 이름의 사본)이 좋은 후보다. 자주 바뀌는 값을 중복하면 쓰기 비용이 커진다.</li>
+      <li><b>맞추는 책임자를 정한다.</b> 같은 트랜잭션 안에서 함께 고칠지, 트리거로 고칠지, 주기적인 배치로 다시 계산할지 정하고, 그동안 값이 틀려도 되는지(얼마나 늦어도 되는지)를 요구 사항으로 확인한다.</li>
+      <li><b>불일치 검사 질의를 만든다.</b> 원본에서 다시 계산한 값과 저장한 값을 비교하는 질의를 주기적으로 돌려, 어긋난 행을 찾아 고친다.</li>
+    </ol>
+    <div class="callout warn"><strong>“정규화는 높을수록 좋다”는 오해</strong><p>3NF·BCNF까지가 보통의 목표다. 4NF·5NF는 드문 구조에서만 필요하고, 그보다 더 잘게 나누면 조인만 늘어난다. 반대로 분석용 데이터 웨어하우스는 읽기를 위해 일부러 비정규화한 스타 스키마(<a href="olap.html">21장</a>)를 쓴다. 정규화 수준은 목표가 아니라 갱신 이상의 위험과 질의 비용 사이에서 고르는 값이다.</p></div>
+  </section>
+
+  <section class="keypoints" id="summary">
+    <h2>핵심 정리</h2>
+    <ol>
+      <li>서로 다른 사실을 한 표에 섞으면 같은 사실이 여러 행에 반복되고, 갱신 이상(일부만 고침), 삭제 이상(다른 사실까지 사라짐), 삽입 이상(다른 사실 없이 못 넣음)이 생긴다.</li>
+      <li>함수 종속 X → Y는 업무 규칙이다. 데이터는 종속을 반증할 수 있지만 증명하지는 못한다. 데이터 검사는 GROUP BY X HAVING COUNT(DISTINCT Y) &gt; 1로 한다.</li>
+      <li>암스트롱 공리(반사·첨가·이행)는 건전하고 완전하다. 실제 계산은 속성 폐포 X⁺로 한다. X → Y ⇔ Y ⊆ X⁺이고, X⁺가 모든 속성이면 X는 슈퍼키다.</li>
+      <li>후보 키를 찾을 때 오른쪽에 없는 속성은 모든 키에 들어가고, 오른쪽에만 있는 속성은 어느 키에도 들어가지 않는다.</li>
+      <li>2NF는 부분 종속, 3NF는 이행 종속을 없앤다. 3NF는 “왼쪽이 슈퍼키이거나 오른쪽이 주요 속성”, BCNF는 “왼쪽이 슈퍼키”다.</li>
+      <li>둘로 나눈 분해는 공통 속성이 한쪽의 슈퍼키이면 무손실이다. 일반적인 분해는 체이스 표로 판정한다. BCNF 분해는 언제나 무손실이다.</li>
+      <li>BCNF 분해는 종속성을 잃을 수 있고, 3NF 합성은 무손실과 종속성 보존을 모두 지키는 대신 약간의 중복을 남긴다. 어느 쪽이든 키가 지키지 않는 규칙을 적어 둔다.</li>
+      <li>비정규화는 측정한 병목에만, 맞추는 책임과 불일치 검사 질의와 함께 한다. 3NF·BCNF가 보통의 목표다.</li>
+    </ol>
+  </section>
+
+  <section class="quiz-sec" id="quiz">
+    <h2>확인 퀴즈</h2>
+    <div class="quiz">
+      <div class="quiz-q"><p>1. F = {A → B, B → C, CD → E}일 때 (AD)⁺는?</p><div class="opts">
+        <button class="opt">AD</button><button class="opt">ABD</button><button class="opt">ABCD</button><button class="opt" data-correct>ABCDE</button>
+      </div><div class="quiz-exp">AD에서 A → B로 B, B → C로 C를 더하면 ABCD다. 이제 CD ⊆ ABCD이므로 CD → E로 E를 더해 ABCDE가 된다. ABCD에서 멈추면 C를 얻은 뒤 CD → E를 다시 보지 않은 것이다. 폐포 계산은 바뀐 것이 없을 때까지 종속을 되풀이해 훑는다.</div></div>
+      <div class="quiz-q"><p>2. R(A, B, C, D), F = {AB → C, C → D, D → A}의 후보 키를 모두 고르면?</p><div class="opts">
+        <button class="opt">AB 하나</button><button class="opt" data-correct>AB, BC, BD</button><button class="opt">AB, BD</button><button class="opt">B 하나</button>
+      </div><div class="quiz-exp">B는 어느 오른쪽에도 없으므로 모든 키에 들어간다. B⁺ = B라 B만으로는 안 된다. AB⁺ = ABCD, BC⁺ = BCDA(C → D → A, AB → C), BD⁺ = BDAC(D → A, AB → C)로 셋 다 전체이고, 어느 것에서 한 속성을 빼면 B만 남아 슈퍼키가 아니다. 그래서 키는 셋이다.</div></div>
+      <div class="quiz-q"><p>3. R(order_id, book_id, qty, title), 키는 (order_id, book_id)이고 종속은 (order_id, book_id) → qty, book_id → title이다. R이 만족하는 가장 높은 정규형은?</p><div class="opts">
+        <button class="opt" data-correct>1NF</button><button class="opt">2NF</button><button class="opt">3NF</button><button class="opt">BCNF</button>
+      </div><div class="quiz-exp">비주요 속성 title이 키의 일부인 book_id만으로 정해지는 부분 종속이 있으므로 2NF를 깬다. 부분 종속은 3NF와 BCNF의 조건(왼쪽이 슈퍼키)도 깨므로 1NF에 머문다. (book_id, title)을 떼어 내면 두 조각 모두 BCNF가 된다.</div></div>
+      <div class="quiz-q"><p>4. 회원·분야·큐레이터 R(member, genre, curator)를 BCNF로 분해해 (curator, genre)와 (member, curator)를 얻었다. 이 분해에 대해 옳은 것은?</p><div class="opts">
+        <button class="opt">손실 분해라서 조인하면 가짜 행이 생긴다</button><button class="opt">두 조각 중 하나는 BCNF가 아니다</button><button class="opt" data-correct>무손실이지만 (member, genre) → curator를 조각 하나만 보고는 검사할 수 없다</button><button class="opt">종속을 모두 보존하므로 3NF 합성과 결과가 같다</button>
+      </div><div class="quiz-exp">공통 속성 curator가 (curator, genre)의 키이므로 무손실이다. 두 조각은 속성이 둘이라 BCNF다. 그러나 (member, genre) → curator는 member, genre, curator를 모두 담은 조각이 없어 보존되지 않는다. 3NF 합성은 원래의 한 테이블을 그대로 남기므로 결과가 다르다.</div></div>
+      <div class="quiz-q"><p>5. R(A, B, C, D)를 (A, B)와 (C, D)로 나눴다. 종속이 무엇이든 이 분해에 대해 말할 수 있는 것은?</p><div class="opts">
+        <button class="opt">A → B이면 무손실이다</button><button class="opt" data-correct>공통 속성이 없어 조인이 카티션 곱이 되므로, 행이 둘 이상인 일반적인 경우 손실이다</button><button class="opt">두 조각이 모두 BCNF이므로 무손실이다</button><button class="opt">체이스 표를 만들 수 없다</button>
+      </div><div class="quiz-exp">공통 속성이 없으면 조인은 카티션 곱이다. 원래 표에 (a1, b1, c1, d1), (a2, b2, c2, d2) 두 행만 있어도 곱은 4행이 된다. 무손실 조건인 ‘공통 속성이 한쪽의 슈퍼키’는 공통 속성이 빈 집합이라 성립하지 않는다(빈 집합이 슈퍼키라는 것은 테이블에 행이 하나뿐이라는 뜻이다). 체이스 표는 만들 수 있고, 바꿀 칸이 없어 손실로 끝난다.</div></div>
+      <div class="quiz-q"><p>6. order_flat에서 어떤 도서를 산 주문이 하나뿐인데 그 주문을 지웠더니 도서의 제목과 출판사도 사라졌다. 이 현상의 이름은?</p><div class="opts">
+        <button class="opt">갱신 이상</button><button class="opt">삽입 이상</button><button class="opt">갱신 손실</button><button class="opt" data-correct>삭제 이상</button>
+      </div><div class="quiz-exp">행을 지울 때 그 행에만 있던 다른 사실(도서 정보)까지 사라지는 것이 삭제 이상이다. 갱신 이상은 여러 행의 같은 사실 중 일부만 고쳐 모순이 생기는 것, 삽입 이상은 다른 사실 없이 어떤 사실을 넣지 못하는 것이다. 갱신 손실은 동시에 실행된 두 트랜잭션에서 한쪽의 쓰기가 사라지는 다른 문제다(<a href="txn.html">15장</a>).</div></div>
+      <div class="quiz-q"><p>7. 도서 목록을 빠르게 보이려고 books에 review_count 열을 더했다. 이 비정규화로 새로 생기는 일로 가장 알맞은 것은?</p><div class="opts">
+        <button class="opt" data-correct>리뷰를 넣고 지우는 모든 경로가 review_count도 함께 고쳐야 하고, 불일치를 찾는 검사가 필요하다</button><button class="opt">books가 BCNF를 깨므로 조인 결과가 틀려진다</button><button class="opt">reviews 테이블이 필요 없어진다</button><button class="opt">리뷰를 읽는 질의가 모두 느려진다</button>
+      </div><div class="quiz-exp">review_count는 reviews에서 계산할 수 있는 값의 사본이라 두 곳을 맞추는 책임이 생긴다. 한 경로라도 빠지면 값이 틀리고, 그 사실을 아는 방법은 원본에서 다시 센 값과 비교하는 검사뿐이다. 개수 열은 book_id에 종속되므로 books는 여전히 BCNF이며 조인 결과도 틀려지지 않는다. 리뷰 본문이 필요하니 reviews는 남고, 리뷰를 읽는 질의는 그대로다.</div></div>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const setMsg = (id, t, cls) => { const el = $(id); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+  const FLAT_ATTRS = ["order_id", "ordered_at", "member_id", "member_name", "city", "book_id", "title", "publisher", "qty"];
+  const FLAT_FDS = "order_id → ordered_at, member_id; member_id → member_name, city; book_id → title, publisher; order_id, book_id → qty";
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 책다락 미니에 order_flat을 만드는 SQL
+  function flatSetup() {
+    return "CREATE TABLE order_flat (order_id INTEGER, ordered_at DATE, member_id INTEGER, member_name TEXT, city TEXT, book_id INTEGER, title TEXT, publisher TEXT, qty INTEGER, PRIMARY KEY (order_id, book_id));\n" +
+      "INSERT INTO order_flat SELECT o.order_id, o.ordered_at, m.member_id, m.name, m.city, b.book_id, b.title, p.name, oi.qty FROM orders o JOIN members m ON m.member_id = o.member_id JOIN order_items oi ON oi.order_id = o.order_id JOIN books b ON b.book_id = oi.book_id JOIN publishers p ON p.publisher_id = b.publisher_id";
+  }
+  // 데이터에서 X → Y가 성립하는가: GROUP BY X HAVING COUNT(DISTINCT Y) > 1
+  function fdHolds(db, table, lhs, rhs) {
+    const sql = `SELECT ${lhs.join(", ")}, COUNT(DISTINCT ${rhs}) AS n_values\nFROM ${table}\nGROUP BY ${lhs.join(", ")}\nHAVING COUNT(DISTINCT ${rhs}) > 1\nORDER BY n_values DESC`;
+    const r = DB.sql(sql, db);
+    return { sql, result: r, holds: r.ok && r.rowCount === 0, groups: r.ok ? r.rowCount : -1 };
+  }
+  // 속성 폐포의 단계 기록(재생기용): 상태마다 code 줄, 지금 종속, 지금 결과
+  function closureStates(x, fdText) {
+    const F = DB.fd.parse(fdText), X = DB.fd.closure(x, []), tr = DB.fd.closure(x, F, { trace: true });
+    const all = [];
+    const seen = new Set();
+    X.concat(...F.map(([l, r]) => l.concat(r))).forEach((a) => { if (!seen.has(a)) { seen.add(a); all.push(a); } });
+    const states = [{ line: 0, i: -1, pass: 0, result: X.slice(), added: [] }];
+    tr.steps.forEach((s, k) => {
+      if (k === 0 || s.pass !== tr.steps[k - 1].pass) states.push({ line: 1, i: -1, pass: s.pass, result: states[states.length - 1].result.slice(), added: [] });
+      states.push({ line: s.applies && s.added.length ? 3 : 2, i: s.i, pass: s.pass, applies: s.applies, result: s.result.slice(), added: s.added });
+    });
+    const passes = tr.steps.length ? tr.steps[tr.steps.length - 1].pass : 0;
+    states.push({ line: 4, i: -1, pass: passes, result: tr.closure.slice(), added: [] });
+    states.push({ line: 5, i: -1, pass: passes, result: tr.closure.slice(), added: [], end: true });
+    return { F, X, closure: tr.closure, passes, all, superkey: all.every((a) => tr.closure.includes(a)), states };
+  }
+  // 직접 해보기: 후보 키 문제(시드 → 속성과 종속)
+  function keyProblem(seed) {
+    for (let s = seed, guard = 0; guard < 2000; s++, guard++) {
+      const r = DB.rng(s * 7919 + 13), n = 5 + (s % 2), L = "ABCDEF".slice(0, n).split(""), m = 3 + r.int(3), fds = [];
+      for (let i = 0; i < m; i++) {
+        const lhs = r.sample(L, r() < 0.4 ? 2 : 1).sort(), rest = L.filter((a) => !lhs.includes(a)), rhs = [rest[r.int(rest.length)]];
+        if (!fds.some(([l, q]) => l.join("") === lhs.join("") && q[0] === rhs[0])) fds.push([lhs, rhs]);
+      }
+      const keys = DB.fd.keys(L, fds);
+      if (keys.length && keys.length <= 3 && keys.every((k) => k.length >= 2 && k.length <= 3) && (keys.length >= 2 || s % 3 === 0)) return { all: L, fds, keys, seed: s };
+    }
+    return { all: ["A", "B", "C", "D", "E"], fds: [[["A", "B"], ["C"]], [["C"], ["D"]], [["D"], ["E"]]], keys: [["A", "B"]], seed };
+  }
+  function judgeKey(all, fds, pick, found) {
+    const P = all.filter((a) => pick.includes(a)), str = (a) => (a.length ? a.join("") : "∅");
+    if (!P.length) return { ok: false, kind: "empty", why: "속성을 하나 이상 고른다.", closure: [] };
+    const cl = DB.fd.closure(P, fds), miss = all.filter((a) => !cl.includes(a));
+    if (miss.length) return { ok: false, kind: "notsuper", why: `${str(P)}⁺ = ${str(all.filter((a) => cl.includes(a)))}라서 ${str(miss)}을(를) 결정하지 못한다. 슈퍼키가 아니다.`, closure: cl };
+    const extra = P.find((a) => DB.fd.isSuperkey(P.filter((b) => b !== a), all, fds));
+    if (extra) return { ok: false, kind: "notmin", why: `슈퍼키지만 최소가 아니다. ${extra}을(를) 빼도 ${str(P.filter((b) => b !== extra))}⁺에 모든 속성이 들어 있다.`, closure: cl };
+    if (found.some((k) => str(k) === str(P))) return { ok: true, dup: true, kind: "dup", why: `${str(P)}는 이미 찾은 후보 키다. 다른 키를 찾아보자.`, closure: cl };
+    return { ok: true, dup: false, kind: "key", why: `맞다. ${str(P)}⁺가 모든 속성이고, 어느 속성을 빼도 슈퍼키가 아니다.`, closure: cl };
+  }
+  // 정규형 판정 보고(정의대로 설명을 붙인다)
+  function nfReport(attrText, fdText) {
+    if (!String(attrText).trim()) throw new Error("속성을 입력한다.");
+    const all = DB.fd.parse("X->" + attrText.replace(/[;\n]+/g, " "), /[\s,]/.test(attrText.trim()) ? { names: true } : {})[0][1], F = DB.fd.parse(fdText);
+    const used = new Set(F.flatMap(([l, r]) => l.concat(r))), outside = [...used].filter((a) => !all.includes(a));
+    if (outside.length) throw new Error(`속성 목록에 없는 이름이 종속에 있다: ${outside.join(", ")}`);
+    const v = DB.fd.normalForm(all, F), fmt = (x) => DB.fd.str(x), keyOf = (lhs) => v.keys.find((k) => lhs.every((a) => k.includes(a)));
+    const rows = [
+      { nf: "2NF", items: v.violations["2NF"].map(([l, [a]]) => `${fmt(l)} → ${a}: 키 ${fmt(keyOf(l) || [])}의 일부만으로 비주요 속성 ${a}가 정해진다(부분 종속)`) },
+      { nf: "3NF", items: v.violations["3NF"].map(([l, [a]]) => `${fmt(l)} → ${a}: 왼쪽이 슈퍼키가 아니고 ${a}는 주요 속성이 아니다`) },
+      { nf: "BCNF", items: v.violations.BCNF.map(([l, [a]]) => `${fmt(l)} → ${a}: 왼쪽이 슈퍼키가 아니다${v.prime.includes(a) ? `(${a}는 주요 속성이라 3NF는 허용한다)` : ""}`) },
+    ];
+    return { all, F, nf: v.nf, keys: v.keys, prime: v.prime, rows, cover: DB.fd.minimalCover(F).fds };
+  }
+  // BCNF 분해 + 체이스의 단계 기록
+  function bcnfStates(all, fdText, own) {
+    const F = DB.fd.parse(fdText), states = [];
+    let schemas;
+    let nodes = [{ attrs: all.slice(), depth: 0, st: "pending", note: "" }];
+    const snapNodes = (cur) => nodes.map((n, i) => Object.assign({}, n, { cur: i === cur }));
+    states.push({ phase: "dec", line: 0, nodes: snapNodes(0), text: `R(${DB.fd.str(all)})에서 시작한다.` });
+    if (own) {
+      schemas = own;
+      nodes = own.map((s) => ({ attrs: s, depth: 1, st: "given", note: "" }));
+      nodes.unshift({ attrs: all.slice(), depth: 0, st: "split", note: "직접 쪼갬" });
+      states.push({ phase: "dec", line: 3, nodes: snapNodes(-1), text: `직접 ${own.length}조각으로 나눴다.` });
+    } else {
+      const d = DB.fd.bcnfDecompose(all, F);
+      schemas = d.schemas;
+      d.steps.forEach((s) => {
+        const i = nodes.findIndex((n) => n.st === "pending" && n.attrs.join("|") === s.schema.join("|"));
+        if (s.bcnf) { nodes[i].st = "bcnf"; states.push({ phase: "dec", line: 4, nodes: snapNodes(i), text: `${DB.fd.str(s.schema)}에는 BCNF 위반이 없다. 확정.` }); }
+        else {
+          nodes[i].st = "split"; nodes[i].note = `${DB.fd.str(s.fd[0])} → ${DB.fd.str(s.fd[1])}`;
+          nodes.splice(i + 1, 0, ...s.parts.map((p) => ({ attrs: p, depth: nodes[i].depth + 1, st: "pending", note: "" })));
+          states.push({ phase: "dec", line: 3, nodes: snapNodes(i), text: `${DB.fd.str(s.fd[0])}는 ${DB.fd.str(s.schema)}의 슈퍼키가 아닌데 ${DB.fd.str(s.fd[1])}를 결정한다${s.via === "derived" ? "(주어진 종속에서 유도한 위반)" : ""}. ${DB.fd.str(s.parts[0])}와 ${DB.fd.str(s.parts[1])}로 나눈다.` });
+        }
+      });
+    }
+    const L = DB.fd.isLossless(all, schemas, F), fin = snapNodes(-1);
+    states.push({ phase: "chase", line: 5, nodes: fin, tableau: L.initial, chg: [], text: "체이스 표를 만든다. 스키마에 있는 열은 a, 없는 열은 b." });
+    let prev = L.initial;
+    L.steps.forEach((s) => {
+      const chg = [];
+      s.tableau.forEach((row, i) => row.forEach((v, j) => { if (v !== prev[i][j]) chg.push([i, j]); }));
+      states.push({ phase: "chase", line: 6, nodes: fin, tableau: s.tableau, chg, text: `${DB.fd.str(s.fd[0])} → ${s.col}: ${DB.fd.str(s.fd[0])}가 같은 ${s.rows.map((r) => r + 1).join("·")}행의 ${s.col}를 ${s.to}로 맞춘다.` });
+      prev = s.tableau;
+    });
+    states.push({ phase: "chase", line: 7, nodes: fin, tableau: L.tableau, chg: [], win: L.row, text: L.lossless ? `${L.row + 1}행이 모두 a다. 무손실 분해다.` : "더 바꿀 칸이 없는데 모두 a인 행이 없다. 손실 분해다." });
+    return { states, schemas, lossless: L.lossless, lost: DB.fd.preservesDeps(schemas, F).lost, F };
+  }
+  // order_flat을 스키마대로 나눴다 NATURAL JOIN으로 다시 합친 행 수
+  function splitJoin(db, schemas, attrs) {
+    const names = schemas.map((_, i) => "part" + (i + 1)), sql = schemas.map((s, i) => `CREATE TABLE ${names[i]} AS SELECT DISTINCT ${s.join(", ")} FROM order_flat`).join(";\n");
+    const d = DB.cloneDB(db), r0 = DB.sql(sql, d);
+    if (!r0.ok) return { ok: false, error: r0.error };
+    const cols = attrs.filter((a) => schemas.some((s) => s.includes(a))).join(", ");
+    const j = DB.sql(`SELECT ${cols} FROM ${names.join(" NATURAL JOIN ")}`, d), o = DB.sql(`SELECT DISTINCT ${cols} FROM order_flat`, d);
+    if (!j.ok) return { ok: false, error: j.error };
+    const have = new Set(o.rows.map((r) => JSON.stringify(r))), extra = j.rows.filter((r) => !have.has(JSON.stringify(r))).length;
+    return { ok: true, orig: o.rowCount, joined: j.rowCount, extra, sizes: schemas.map((_, i) => DB.sql(`SELECT COUNT(*) FROM ${names[i]}`, d).rows[0][0]) };
+  }
+  // 3NF 한 테이블과 BCNF 두 테이블에 사실을 차례로 넣는다
+  function asgRun(design, facts) {
+    const db = DB.createDB(), q = (s) => "'" + s + "'", log = [];
+    DB.sql(design === "3nf" ? "CREATE TABLE assign (member TEXT, genre TEXT, curator TEXT NOT NULL, PRIMARY KEY (member, genre))"
+      : "CREATE TABLE curator_genre (curator TEXT PRIMARY KEY, genre TEXT NOT NULL); CREATE TABLE member_curator (member TEXT, curator TEXT REFERENCES curator_genre(curator), PRIMARY KEY (member, curator))", db);
+    facts.forEach(([m, g, c]) => {
+      const sql = design === "3nf" ? `INSERT INTO assign VALUES (${q(m)}, ${q(g)}, ${q(c)})`
+        : `BEGIN; INSERT INTO curator_genre SELECT ${q(c)}, ${q(g)} WHERE NOT EXISTS (SELECT 1 FROM curator_genre WHERE curator = ${q(c)} AND genre = ${q(g)}); INSERT INTO member_curator VALUES (${q(m)}, ${q(c)}); COMMIT`;
+      const r = DB.sql(sql, db);
+      if (!r.ok && design !== "3nf") DB.sql("ROLLBACK", db);
+      log.push({ fact: [m, g, c], ok: r.ok, error: r.ok ? "" : r.error });
+    });
+    const rel = design === "3nf" ? "assign" : "(SELECT member, genre, curator FROM member_curator NATURAL JOIN curator_genre) AS j";
+    const v1 = DB.sql(`SELECT curator FROM ${rel} GROUP BY curator HAVING COUNT(DISTINCT genre) > 1 ORDER BY curator`, db);
+    const v2 = DB.sql(`SELECT member, genre FROM ${rel} GROUP BY member, genre HAVING COUNT(DISTINCT curator) > 1 ORDER BY member, genre`, db);
+    let cells = 0;
+    Object.values(db.tables).forEach((t) => { cells += t.rows.length * t.columns.length; });
+    return { db, log, cells, v1: v1.rows.map((r) => r[0]), v2: v2.rows.map((r) => r.join("·")) };
+  }
+
+  /* ---------- 이상 현상 ---------- */
+  {
+    const PRE = [
+      "SELECT member_id, member_name, COUNT(*) AS rows_kept FROM order_flat GROUP BY member_id, member_name ORDER BY rows_kept DESC",
+      "UPDATE order_flat SET city = '부산' WHERE member_id = 1 AND order_id = 130",
+      "SELECT member_id, member_name, COUNT(DISTINCT city) AS cities FROM order_flat GROUP BY member_id, member_name HAVING COUNT(DISTINCT city) > 1",
+      "DELETE FROM order_flat WHERE member_id = 2",
+      "SELECT book_id, title, publisher FROM order_flat WHERE book_id = 14",
+      "INSERT INTO order_flat (book_id, title, publisher) VALUES (17, '정규화 입문', '다락출판')",
+      "UPDATE members SET city = '부산' WHERE member_id = 1",
+    ];
+    let db = null, last = "—";
+    const stats = () => {
+      const n = DB.sql("SELECT COUNT(*) FROM order_flat", db), bad = DB.sql("SELECT COUNT(*) FROM (SELECT member_id FROM order_flat GROUP BY member_id HAVING COUNT(DISTINCT city) > 1) t", db);
+      const books = DB.sql("SELECT COUNT(DISTINCT book_id) FROM order_flat", db), allb = DB.sql("SELECT COUNT(*) FROM books", db);
+      ST.stat("an-o1", n.rows[0][0] + "행");
+      ST.stat("an-o2", bad.rows[0][0] ? `<span style="color:var(--bad)">${bad.rows[0][0]}명</span>` : "0명");
+      ST.stat("an-o3", `${books.rows[0][0]} / ${allb.rows[0][0]}`);
+      ST.stat("an-o4", last);
+    };
+    const reset = () => { db = DB.sample(); DB.sql(flatSetup(), db); last = "—"; $("an-res").innerHTML = ""; stats(); };
+    const run = () => {
+      const text = $("an-sql").value;
+      if (!text.trim()) { $("an-res").innerHTML = `<div class="sql-error">SQL을 입력하세요.</div>`; return; }
+      const r = DB.sql(text, db);
+      last = r.ok ? (r.message ? esc(r.message) : `${r.rowCount}행 결과`) : `<span style="color:var(--bad)">거부</span>`;
+      $("an-res").innerHTML = DB.renderResult(r, { maxRows: 20 }); stats();
+    };
+    [...$("an-pre").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => { $("an-sql").value = PRE[+b.dataset.q]; run(); }));
+    $("an-run").addEventListener("click", run);
+    $("an-reset").addEventListener("click", reset);
+    reset();
+    run();
+  }
+
+  /* ---------- 데이터의 종속 검사 ---------- */
+  {
+    const db = DB.sample(); DB.sql(flatSetup(), db);
+    let lhs = ["member_id"], rhs = "city";
+    const L = $("fc-lhs"), R = $("fc-rhs");
+    FLAT_ATTRS.forEach((a) => {
+      const b = document.createElement("button"); b.className = "cell"; b.textContent = a; b.dataset.a = a; L.appendChild(b);
+      b.addEventListener("click", () => { lhs = lhs.includes(a) ? lhs.filter((x) => x !== a) : FLAT_ATTRS.filter((x) => x === a || lhs.includes(x)); draw(); });
+      const c = document.createElement("button"); c.className = "cell"; c.textContent = a; c.dataset.a = a; R.appendChild(c);
+      c.addEventListener("click", () => { rhs = a; draw(); });
+    });
+    const draw = () => {
+      [...L.querySelectorAll("button")].forEach((b) => b.classList.toggle("on", lhs.includes(b.dataset.a)));
+      [...R.querySelectorAll("button")].forEach((b) => b.classList.toggle("rhs", b.dataset.a === rhs));
+      if (!lhs.length) { $("fc-sql").textContent = "-- 왼쪽 속성을 하나 이상 고른다"; $("fc-res").innerHTML = ""; ["fc-o1", "fc-o2", "fc-o3"].forEach((k) => ST.stat(k, "—")); return; }
+      const h = fdHolds(db, "order_flat", lhs, rhs), imp = DB.fd.implies(FLAT_FDS, lhs, [rhs]), triv = lhs.includes(rhs);
+      $("fc-sql").textContent = h.sql;
+      $("fc-res").innerHTML = DB.renderResult(h.result, { maxRows: 8 });
+      ST.stat("fc-o1", h.holds ? `<span style="color:var(--ok)">성립</span>` : `<span style="color:var(--bad)">깨짐</span> <small>${h.groups}묶음</small>`);
+      ST.stat("fc-o2", triv ? "자명(Y ⊆ X)" : imp ? "함의됨" : "함의 안 됨");
+      ST.stat("fc-o3", triv ? "자명한 종속" : imp && h.holds ? "업무 규칙이고 데이터도 지킨다" : imp ? `<span style="color:var(--bad)">규칙인데 데이터가 어긴다</span>` : h.holds ? `<span style="color:var(--warn)">데이터에서만 우연히 성립</span>` : "종속이 아니다(반증됨)");
+    };
+    [...$("fc-pre").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => { lhs = [b.dataset.l]; rhs = b.dataset.r; draw(); }));
+    draw();
+  }
+
+  /* ---------- 속성 폐포 재생기 ---------- */
+  {
+    let C = null, err = "";
+    const build = () => {
+      try { C = closureStates($("cl-x").value, $("cl-f").value); err = C.X.length ? "" : "시작 속성 X가 비었다."; if (!C.X.length) C = null; }
+      catch (e) { C = null; err = e.message; }
+    };
+    const show = (k) => {
+      if (!C) { $("cl-fds").innerHTML = ""; $("cl-res").innerHTML = `<div class="sql-error">${esc(err)}</div>`; $("cl-vars").innerHTML = ""; setCode("cl-code", -1); ["cl-o1", "cl-o2", "cl-o3"].forEach((x) => ST.stat(x, "—")); return; }
+      const st = C.states[Math.min(k, C.states.length - 1)];
+      setCode("cl-code", st.line);
+      $("cl-fds").innerHTML = C.F.map((f, i) => `<span class="${i === st.i ? "on" : ""}">${esc(DB.fd.fmt([f]))}</span>`).join("");
+      $("cl-res").innerHTML = `<div class="cells" style="grid-template-columns:repeat(auto-fill,minmax(64px,1fr))">${C.all.map((a) => `<div class="cell${st.result.includes(a) ? (st.added.includes(a) ? " hot" : " ok") : ""}">${esc(a)}</div>`).join("")}</div>`;
+      $("cl-vars").innerHTML = `훑기 <b>${st.pass}</b> &nbsp; ${st.i >= 0 ? `종속 <b>${esc(DB.fd.fmt([C.F[st.i]]))}</b> &nbsp; 왼쪽 ⊆ result? <b>${st.applies ? "예" : "아니오"}</b> &nbsp; ${st.added.length ? `더함 <b>${esc(st.added.join(", "))}</b> &nbsp; ` : ""}` : ""}result = <b>{${esc(st.result.join(", "))}}</b>${st.end ? " &nbsp; <b>끝</b>" : ""}`;
+      ST.stat("cl-o1", st.end ? esc(DB.fd.str(C.closure)) : "계산 중");
+      ST.stat("cl-o2", C.passes + "번");
+      ST.stat("cl-o3", C.superkey ? "예" : `아니오 <small>(${esc(C.all.filter((a) => !C.closure.includes(a)).join(", "))} 없음)</small>`);
+    };
+    build();
+    const sp = ST.stepper("cl-step", { total: () => (C ? C.states.length - 1 : 0), onStep: show, speed: 3 });
+    ["cl-x", "cl-f"].forEach((id) => $(id).addEventListener("input", () => { build(); sp.reset(); }));
+    [...$("cl-pre").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => { $("cl-x").value = b.dataset.x; $("cl-f").value = b.dataset.f; build(); sp.reset(); }));
+  }
+
+  /* ---------- 직접 해보기: 후보 키 ---------- */
+  {
+    let seed = 10, P = keyProblem(seed), pick = [], found = [], right = 0, tries = 0;
+    const box = $("ky-pick");
+    const draw = () => {
+      $("ky-fds").innerHTML = `<span>R(${P.all.join(", ")})</span>` + P.fds.map((f) => `<span>${DB.fd.fmt([f])}</span>`).join("");
+      box.querySelectorAll("button").forEach((b) => b.remove());
+      P.all.forEach((a) => { const b = document.createElement("button"); b.className = "cell" + (pick.includes(a) ? " on" : ""); b.textContent = a; box.appendChild(b); b.addEventListener("click", () => { pick = pick.includes(a) ? pick.filter((x) => x !== a) : P.all.filter((x) => x === a || pick.includes(x)); draw(); }); });
+      ST.stat("ky-o1", `${right} / ${tries}`);
+      ST.stat("ky-o2", `${found.length} / ${P.keys.length}` + (found.length ? ` <small>${found.map((k) => k.join("")).join(", ")}</small>` : ""));
+      ST.stat("ky-o3", pick.length ? `${pick.join("")}⁺ = ${DB.fd.closure(pick, P.fds).join("")}` : "—");
+    };
+    const load = () => { P = keyProblem(seed); pick = []; found = []; setMsg("ky-msg", `속성 ${P.all.length}개, 종속 ${P.fds.length}개. 후보 키는 ${P.keys.length}개다. 하나씩 찾아 제출한다.`); draw(); };
+    $("ky-go").addEventListener("click", () => {
+      if (found.length === P.keys.length) { setMsg("ky-msg", "이 문제의 후보 키를 모두 찾았다. 새 문제를 누른다.", "ok"); return; }
+      const j = judgeKey(P.all, P.fds, pick, found);
+      if (j.kind !== "empty" && !j.dup) { tries++; if (j.ok) { right++; found.push(P.all.filter((a) => pick.includes(a))); } }
+      const done = found.length === P.keys.length;
+      setMsg("ky-msg", j.why + (done && j.ok && !j.dup ? " 후보 키를 모두 찾았다." : ""), j.ok ? "ok" : j.kind === "empty" ? "" : "bad");
+      if (j.ok && !j.dup) pick = [];
+      draw();
+    });
+    $("ky-clear").addEventListener("click", () => { pick = []; draw(); });
+    $("ky-hint").addEventListener("click", () => {
+      const k = P.keys.find((K) => !found.some((f) => f.join("") === K.join("")));
+      if (!k) { setMsg("ky-msg", "이미 모든 키를 찾았다."); return; }
+      pick = k.slice(); tries++;
+      const free = P.all.filter((a) => !P.fds.some(([, r]) => r.includes(a)));
+      setMsg("ky-msg", `힌트: ${k.join("")}가 후보 키다(${free.length ? `오른쪽에 없는 ${free.join("")}는 모든 키에 들어간다` : "오른쪽에 나오지 않는 속성은 없다"}). 제출하면 기록된다.`);
+      draw();
+    });
+    $("ky-new").addEventListener("click", () => { seed = P.seed + 1; load(); });
+    load();
+  }
+
+  /* ---------- 정규형 판정기 ---------- */
+  {
+    const draw = () => {
+      let R;
+      try { R = nfReport($("nf-r").value, $("nf-f").value); }
+      catch (e) { $("nf-tab").innerHTML = `<tbody><tr><td class="v-bad">${esc(e.message)}</td></tr></tbody>`; ["nf-o1", "nf-o2", "nf-o3"].forEach((k) => ST.stat(k, "—")); return; }
+      if (!R.all.length) { $("nf-tab").innerHTML = `<tbody><tr><td>속성을 입력한다.</td></tr></tbody>`; return; }
+      let h = `<thead><tr><th>정규형</th><th>판정</th><th>위반 종속</th></tr></thead><tbody><tr><td>1NF</td><td class="v-ok">만족 ✓</td><td>값이 원자 값이라고 본다</td></tr>`;
+      R.rows.forEach((row) => { h += `<tr><td>${row.nf}</td><td class="${row.items.length ? "v-bad" : "v-ok"}">${row.items.length ? "위반 ✗" : "만족 ✓"}</td><td>${row.items.length ? row.items.slice(0, 8).map(esc).join("<br>") + (row.items.length > 8 ? `<br>… 외 ${row.items.length - 8}개` : "") : "—"}</td></tr>`; });
+      h += `<tr><td>최소 커버</td><td colspan="2" class="mono">${esc(DB.fd.fmt(R.cover)) || "(종속 없음)"}</td></tr></tbody>`;
+      $("nf-tab").innerHTML = h;
+      ST.stat("nf-o1", esc(R.keys.map((k) => (k.length > 1 && k.some((a) => a.length > 1) ? "(" + DB.fd.str(k) + ")" : DB.fd.str(k))).join(", ")));
+      ST.stat("nf-o2", esc(DB.fd.str(R.prime)) || "없음");
+      ST.stat("nf-o3", R.nf);
+    };
+    ["nf-r", "nf-f"].forEach((id) => $(id).addEventListener("input", draw));
+    [...$("nf-pre").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => { $("nf-r").value = b.dataset.r; $("nf-f").value = b.dataset.f; draw(); }));
+    draw();
+  }
+
+  /* ---------- BCNF 분해와 체이스 ---------- */
+  {
+    const EX = {
+      flat: { all: FLAT_ATTRS, f: FLAT_FDS, own: "order_id, ordered_at, member_id, member_name, city | member_id, book_id, title, publisher, qty" },
+      abc: { all: ["A", "B", "C", "D", "E"], f: "A→BC, CD→E, B→D, E→A", own: "ABC | CDE" },
+      smc: { all: ["member", "genre", "curator"], f: "curator → genre; member, genre → curator", own: "member, genre | genre, curator" },
+    };
+    const flatDb = DB.sample(); DB.sql(flatSetup(), flatDb);
+    let ex = "flat", mode = "bcnf", S = null, err = "", sp = null, sj = null;
+    const parseOwn = (txt, all) => {
+      if (!txt.trim()) throw new Error("조각을 |로 갈라 입력한다.");
+      const parts = txt.split("|").filter((p) => p.trim()).map((p) => DB.fd.parse("X->" + p.trim(), /[\s,]/.test(p.trim()) ? { names: true } : {})[0][1]);
+      const bad = parts.flat().filter((a) => !all.includes(a));
+      if (bad.length) throw new Error(`스키마에 없는 속성: ${bad.join(", ")}`);
+      const miss = all.filter((a) => !parts.some((p) => p.includes(a)));
+      if (miss.length) throw new Error(`어느 조각에도 없는 속성: ${miss.join(", ")}`);
+      return parts;
+    };
+    const build = () => {
+      const E = EX[ex];
+      $("bc-ownbox").style.display = mode === "own" ? "" : "none";
+      try { S = bcnfStates(E.all, E.f, mode === "own" ? parseOwn($("bc-own").value, E.all) : null); err = ""; }
+      catch (e) { S = null; err = e.message; }
+      sj = S && ex === "flat" ? splitJoin(flatDb, S.schemas, FLAT_ATTRS) : null;
+    };
+    const show = (k) => {
+      if (!S) { $("bc-tree").innerHTML = `<div class="sql-error">${esc(err)}</div>`; $("bc-tab").innerHTML = ""; $("bc-vars").textContent = ""; setCode("bc-code", -1); ["bc-o1", "bc-o2", "bc-o3", "bc-o4"].forEach((x) => ST.stat(x, "—")); return; }
+      const st = S.states[Math.min(k, S.states.length - 1)], E = EX[ex];
+      setCode("bc-code", st.line);
+      $("bc-fds").innerHTML = S.F.map((f) => `<span>${esc(DB.fd.fmt([f]))}</span>`).join("");
+      $("bc-tree").innerHTML = st.nodes.map((n) => `<div class="${n.cur ? "cur" : ""}" style="padding-left:${n.depth * 18}px">${n.depth ? "└ " : ""}(${esc(DB.fd.str(n.attrs))}) <span class="${n.st === "bcnf" ? "bc" : "sp"}">${n.st === "bcnf" ? "BCNF ✓" : n.st === "split" ? "나눔: " + esc(n.note) : n.st === "given" ? "" : "…"}</span></div>`).join("");
+      if (st.tableau) {
+        const sch = S.schemas, chg = new Set(st.chg.map(([i, j]) => i + "," + j));
+        $("bc-tab").innerHTML = `<thead><tr><th></th>${E.all.map((a) => `<th>${esc(a)}</th>`).join("")}</tr></thead><tbody>` + st.tableau.map((row, i) => `<tr class="${st.win === i ? "win" : ""}"><th>${esc(DB.fd.str(sch[i]).slice(0, 26))}</th>${row.map((v, j) => `<td class="${v[0] === "a" ? "a" : ""}${chg.has(i + "," + j) ? " chg" : ""}">${v}</td>`).join("")}</tr>`).join("") + "</tbody>";
+      } else $("bc-tab").innerHTML = "";
+      $("bc-vars").innerHTML = esc(st.text);
+      ST.stat("bc-o1", `${S.schemas.length}조각`);
+      ST.stat("bc-o2", S.lossless ? `<span style="color:var(--ok)">무손실 ✓</span>` : `<span style="color:var(--bad)">손실 ✗</span>`);
+      ST.stat("bc-o3", S.lost.length ? `<span style="color:var(--warn)">${esc(DB.fd.fmt(S.lost))}</span>` : "없음");
+      ST.stat("bc-o4", sj ? (sj.ok ? `${sj.orig}행 → ${sj.joined}행${sj.extra ? ` <small style="color:var(--bad)">(가짜 ${sj.extra}행)</small>` : ""}` : esc(sj.error)) : "데이터 없음");
+    };
+    const reload = () => { build(); if (sp) sp.reset(); };
+    ST.seg("bc-ex", (v) => { ex = v; $("bc-own").value = EX[ex].own; reload(); });
+    ST.seg("bc-mode", (v) => { mode = v; reload(); });
+    $("bc-own").value = EX.flat.own;
+    $("bc-own").addEventListener("input", reload);
+    build();
+    sp = ST.stepper("bc-step", { total: () => (S ? S.states.length - 1 : 0), onStep: show, speed: 1.5 });
+  }
+
+  /* ---------- 3NF vs BCNF ---------- */
+  {
+    const FACTS = [["하늘", "소설", "김"], ["도윤", "소설", "김"], ["하늘", "역사", "이"], ["하늘", "소설", "박"], ["서연", "역사", "김"], ["서연", "과학", "최"]];
+    const MARK = ["①", "②", "③", "④", "⑤", "⑥"];
+    let seq = [];
+    const box = $("as-facts");
+    FACTS.forEach((f, i) => { const b = document.createElement("button"); b.className = "btn"; b.textContent = `${MARK[i]} (${f.join(", ")})`; box.appendChild(b); b.addEventListener("click", () => { seq.push(i); draw(); }); });
+    const draw = () => {
+      const facts = seq.map((i) => FACTS[i]), A = asgRun("3nf", facts), B = asgRun("bcnf", facts);
+      $("as-t1").innerHTML = DB.renderResult(DB.sql("SELECT * FROM assign ORDER BY member, genre", A.db));
+      $("as-t2").innerHTML = DB.renderResult(DB.sql("SELECT * FROM curator_genre ORDER BY curator", B.db));
+      $("as-t3").innerHTML = DB.renderResult(DB.sql("SELECT * FROM member_curator ORDER BY member, curator", B.db));
+      $("as-log").innerHTML = seq.length ? seq.map((i, k) => `<div${k === seq.length - 1 ? ' class="new"' : ""}>${MARK[i]} (${FACTS[i].join(", ")}) — 3NF: ${A.log[k].ok ? "받음" : "거부(" + esc(A.log[k].error) + ")"} · BCNF: ${B.log[k].ok ? "받음" : "거부(" + esc(B.log[k].error) + ")"}</div>`).join("") : "<div>아직 넣은 사실이 없다. 위의 사실 버튼을 누른다.</div>";
+      const vt = (R) => [R.v1.length ? `큐레이터 ${R.v1.join(", ")}의 분야 둘` : "", R.v2.length ? `${R.v2.join(", ")}의 큐레이터 둘` : ""].filter(Boolean).join(" · ") || "없음";
+      ST.stat("as-o1", A.v1.length + A.v2.length ? `<span style="color:var(--bad)">${esc(vt(A))}</span>` : "없음");
+      ST.stat("as-o2", B.v1.length + B.v2.length ? `<span style="color:var(--bad)">${esc(vt(B))}</span>` : "없음");
+      ST.stat("as-o3", `${A.cells} / ${B.cells}칸`);
+    };
+    $("as-reset").addEventListener("click", () => { seq = []; draw(); });
+    $("as-undo").addEventListener("click", () => { seq.pop(); draw(); });
+    seq = [0, 1, 2];
+    draw();
+  }
+})();
+</script>
+</body>
+</html>

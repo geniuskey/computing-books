@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>SQL로 묻기 · DatabaseBook</title>
+<meta name="description" content="SELECT 한 문장을 논리적 처리 순서대로 한 단계씩 돌려 본다. WHERE와 NULL의 3값 논리, 정렬과 LIMIT, 집계와 GROUP BY·HAVING, CASE, INSERT·UPDATE·DELETE와 제약까지 책다락 미니에서 직접 실행한다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .tchips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tchips .btn { font-family: var(--mono); font-size: 12.5px; padding: 4px 10px; }
+  .tchips .btn.on { border-color: var(--accent); color: var(--accent); }
+  .pl-info { font-size: 13.5px; color: var(--text-dim); margin-top: 8px; line-height: 1.6; }
+  .pl-info code { font-size: 12.5px; }
+  .sql-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .sql-row .btn { font-size: 13px; }
+  .sql-row .hint { font-size: 12.5px; color: var(--text-dim); }
+  .gen-sql { margin: 0 0 8px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .prob { font-size: 15px; line-height: 1.6; margin: 0 0 8px; }
+  .prob b { color: var(--accent); }
+  .cap { font-size: 12.5px; color: var(--text-dim); margin: 10px 0 2px; }
+  table.result td.v-T { color: var(--ok); font-weight: 700; }
+  table.result td.v-F { color: var(--bad); font-weight: 700; }
+  table.result td.v-U { color: var(--warn); font-weight: 700; }
+  .diffs { font-family: var(--mono); font-size: 13px; line-height: 1.7; }
+  .diffs .add { color: var(--ok); } .diffs .del { color: var(--bad); } .diffs .chg { color: var(--warn); }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="sql">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 04</div>
+    <h1>SQL로 묻기</h1>
+    <p class="lead">책다락의 마케팅 담당자가 묻는다. “3만 원 넘는 책이 몇 권이에요? 이메일이 없는 회원은요? 주문을 세 번 이상 한 회원에게 쿠폰을 보내고 싶어요.” 1장에서 본 것처럼 이런 질문마다 프로그램을 새로 짤 수는 없다. SQL은 <b>무엇을</b> 원하는지만 적으면 DBMS가 <b>어떻게</b> 찾을지 정하는 선언적 언어다. 이 장에서는 테이블 하나에 묻는 SELECT 문을 처음부터 익힌다. 다만 SQL은 영어 문장처럼 읽히지만 쓴 순서대로 처리되지 않고, NULL 하나가 끼면 상식과 다른 답이 나온다. 그래서 모든 예제를 이 책의 SQL 엔진으로 직접 돌리고, 한 문장이 처리되는 단계를 하나씩 열어 본다.</p>
+    <ul class="objectives">
+      <li>SELECT·FROM·WHERE로 행과 열을 고르고, 계산 열·별칭·DISTINCT·LIKE·IN·BETWEEN을 쓴다.</li>
+      <li>NULL이 낀 비교가 UNKNOWN이 되어 WHERE에서 사라지는 이유를 설명하고 IS NULL·COALESCE로 다룬다.</li>
+      <li>ORDER BY의 NULL 위치와 동점, LIMIT·OFFSET의 함정을 안다.</li>
+      <li>논리적 처리 순서(FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY → LIMIT)로 질의의 결과와 오류를 예측한다.</li>
+      <li>COUNT(*)와 COUNT(열), 빈 집합의 SUM, WHERE와 HAVING의 차이를 구별한다.</li>
+      <li>INSERT·UPDATE·DELETE와 CREATE TABLE의 제약을 쓰고, WHERE를 빠뜨린 UPDATE를 막는 습관을 들인다.</li>
+    </ul>
+  </header>
+
+  <section id="select">
+    <h2>한 테이블에서 고르기: SELECT·FROM·WHERE</h2>
+    <p>이 장의 예제는 모두 <b>책다락 미니</b>에서 돈다. 책다락은 이 책 전체에서 쓰는 가상의 온라인 서점이고(<a href="intro.html">1장</a>), 책다락 미니는 그 데이터를 손으로 셀 수 있을 만큼 줄인 것이다. 회원 12명, 책 16권, 주문 32건, 주문 상품 55행이 들어 있다. 사람과 책 이름은 모두 지어낸 것이다. 아래 그림은 이 장에서 주로 쓰는 네 테이블이다. 열 이름 옆의 PK는 기본 키, FK는 다른 테이블을 가리키는 외래 키다(<a href="relational.html">2장</a>).</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 820 220" style="min-width:640px" data-fig="f1" role="img" aria-label="책다락 미니의 members, orders, order_items, books 네 테이블의 열과 행 수, 외래 키 화살표">
+<rect x="10" y="6" width="185" height="183" rx="6" class="f-surface s-line"/><rect x="10" y="6" width="185" height="30" rx="6" class="f-acc-soft"/><text x="20" y="26" class="t" style="font-weight:700;font-size:14px">members · 12행</text><text x="20" y="51" class="t-mono" style="font-size:12.5px">member_id</text><text x="185" y="51" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">PK</text><text x="20" y="72" class="t-mono" style="font-size:12.5px">name</text><text x="20" y="93" class="t-mono" style="font-size:12.5px">email</text><text x="20" y="114" class="t-mono" style="font-size:12.5px">phone</text><text x="20" y="135" class="t-mono" style="font-size:12.5px">city</text><text x="20" y="156" class="t-mono" style="font-size:12.5px">joined_at</text><text x="20" y="177" class="t-mono" style="font-size:12.5px">grade</text><rect x="222" y="6" width="185" height="120" rx="6" class="f-surface s-line"/><rect x="222" y="6" width="185" height="30" rx="6" class="f-acc-soft"/><text x="232" y="26" class="t" style="font-weight:700;font-size:14px">orders · 32행</text><text x="232" y="51" class="t-mono" style="font-size:12.5px">order_id</text><text x="397" y="51" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">PK</text><text x="232" y="72" class="t-mono" style="font-size:12.5px">member_id</text><text x="397" y="72" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">FK</text><text x="232" y="93" class="t-mono" style="font-size:12.5px">ordered_at</text><text x="232" y="114" class="t-mono" style="font-size:12.5px">status</text><rect x="425" y="6" width="185" height="120" rx="6" class="f-surface s-line"/><rect x="425" y="6" width="185" height="30" rx="6" class="f-acc-soft"/><text x="435" y="26" class="t" style="font-weight:700;font-size:14px">order_items · 55행</text><text x="435" y="51" class="t-mono" style="font-size:12.5px">order_id</text><text x="600" y="51" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">PK FK</text><text x="435" y="72" class="t-mono" style="font-size:12.5px">book_id</text><text x="600" y="72" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">PK FK</text><text x="435" y="93" class="t-mono" style="font-size:12.5px">qty</text><text x="435" y="114" class="t-mono" style="font-size:12.5px">unit_price</text><rect x="625" y="6" width="185" height="162" rx="6" class="f-surface s-line"/><rect x="625" y="6" width="185" height="30" rx="6" class="f-acc-soft"/><text x="635" y="26" class="t" style="font-weight:700;font-size:14px">books · 16행</text><text x="635" y="51" class="t-mono" style="font-size:12.5px">book_id</text><text x="800" y="51" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">PK</text><text x="635" y="72" class="t-mono" style="font-size:12.5px">title</text><text x="635" y="93" class="t-mono" style="font-size:12.5px">publisher_id</text><text x="800" y="93" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">FK</text><text x="635" y="114" class="t-mono" style="font-size:12.5px">category_id</text><text x="800" y="114" class="t-acc" text-anchor="end" style="font-size:11px;font-weight:700">FK</text><text x="635" y="135" class="t-mono" style="font-size:12.5px">price</text><text x="635" y="156" class="t-mono" style="font-size:12.5px">pub_date</text><line x1="222" y1="67.5" x2="201.3" y2="51.4" class="s-acc" stroke-width="1.6"/><polygon points="195,46.5 203.8,48.3 198.9,54.6" class="f-acc"/><line x1="425" y1="46.5" x2="415" y2="46.5" class="s-acc" stroke-width="1.6"/><polygon points="407,46.5 415,42.5 415,50.5" class="f-acc"/><line x1="610" y1="67.5" x2="620.4" y2="53" class="s-acc" stroke-width="1.6"/><polygon points="625,46.5 623.6,55.3 617.1,50.7" class="f-acc"/>
+</svg></div>
+      <figcaption><b>그림 4-1.</b> 이 장에서 쓰는 책다락 미니의 네 테이블. 제목 옆 숫자는 행 수다. 화살표는 외래 키가 가리키는 방향이다. 주문(orders)은 회원을, 주문 상품(order_items)은 주문과 책을 가리킨다. 테이블을 잇는 조인은 <a href="join.html">5장</a>에서 다루고, 이 장은 한 번에 테이블 하나만 본다.</figcaption>
+    </figure>
+    <p>가장 단순한 질의는 세 부분으로 되어 있다. <code>FROM</code>은 어느 테이블에서 읽을지, <code>WHERE</code>는 어떤 행을 남길지, <code>SELECT</code>는 남은 행에서 어떤 열을 보여 줄지 정한다. 관계 대수(<a href="algebra.html">3장</a>)로 말하면 WHERE는 선택 σ, SELECT 목록은 투영 π에 해당한다. SELECT 목록에는 열 이름뿐 아니라 식도 쓸 수 있고, <code>AS</code>로 결과 열에 이름(<span class="term">별칭</span><span class="en">(alias)</span>)을 붙인다. 아래는 3만 원 이상인 책을 부가세 10%를 더한 값과 함께 비싼 순서로 묻는 질의와, 이 책의 엔진이 실제로 돌려준 결과다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> title, price, price * <span class="n">1.1</span> <span class="k">AS</span> price_vat
+<span class="k">FROM</span> books
+<span class="k">WHERE</span> price &gt;= <span class="n">30000</span>
+<span class="k">ORDER</span> <span class="k">BY</span> price <span class="k">DESC</span>, title</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th><th class="num">price_vat</th></tr></thead><tbody><tr><td>트랜잭션의 모든 것</td><td class="num">35000</td><td class="num">38500</td></tr><tr><td>분산 시스템 입문</td><td class="num">32000</td><td class="num">35200</td></tr><tr><td>인덱스 설계 실전</td><td class="num">32000</td><td class="num">35200</td></tr><tr><td>쿼리 튜닝 노트</td><td class="num">30000</td><td class="num">33000</td></tr></tbody></table></div><div class="result-foot">4행</div>
+    <p>16권 중 조건을 만족하는 4권만 남았다. 여기서 몇 가지 규칙을 짚어 두자. 키워드(SELECT, FROM)는 대소문자를 가리지 않지만 이 책은 대문자로 쓴다. 문자열 값은 작은따옴표 <code>'서울'</code>로 쓰고, 큰따옴표는 표준 SQL과 PostgreSQL에서 이름(식별자)을 감쌀 때 쓴다. 같지 않음은 <code>&lt;&gt;</code>다(<code>!=</code>도 대부분의 DBMS가 받는다). 그리고 SQL 결과도 릴레이션처럼 행 순서가 정해져 있지 않다. 순서가 필요하면 반드시 <code>ORDER BY</code>를 쓴다. 정렬은 이 장의 셋째 절에서 자세히 본다.</p>
+    <p>결과에서 중복 행을 없애려면 <code>SELECT DISTINCT</code>를 쓴다. 회원 12명이 사는 도시를 물으면 그냥 SELECT는 12행을, DISTINCT는 서로 다른 도시 6곳을 돌려준다. 관계 대수의 투영은 집합 연산이라 중복이 저절로 사라지지만, SQL은 기본이 백(bag, 중복 허용) 의미라서 직접 DISTINCT를 써야 한다. 중복 제거에는 정렬이나 해시가 필요해 공짜가 아니다(<a href="exec.html">13장</a>).</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> <span class="k">DISTINCT</span> city <span class="k">FROM</span> members <span class="k">ORDER</span> <span class="k">BY</span> city</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>city</th></tr></thead><tbody><tr><td>광주</td></tr><tr><td>대구</td></tr><tr><td>대전</td></tr><tr><td>부산</td></tr><tr><td>서울</td></tr><tr><td>인천</td></tr></tbody></table></div><div class="result-foot">6행</div>
+    <h3>조건을 엮을 때: AND가 OR보다 먼저다</h3>
+    <p>WHERE의 조건은 <code>AND</code>, <code>OR</code>, <code>NOT</code>으로 엮는다. 산술에서 곱셈이 덧셈보다 먼저이듯 <b>AND가 OR보다 먼저 묶인다.</b> “서울이나 부산에 사는 골드 회원”을 이렇게 쓰면 틀린다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> name, city, grade <span class="k">FROM</span> members
+<span class="k">WHERE</span> city = <span class="s">'서울'</span> <span class="k">OR</span> city = <span class="s">'부산'</span> <span class="k">AND</span> grade = <span class="s">'골드'</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>name</th><th>city</th><th>grade</th></tr></thead><tbody><tr><td>김하늘</td><td>서울</td><td>골드</td></tr><tr><td>박서연</td><td>서울</td><td>일반</td></tr><tr><td>정유나</td><td>서울</td><td>일반</td></tr><tr><td>장수아</td><td>서울</td><td>실버</td></tr><tr><td>한소율</td><td>서울</td><td>일반</td></tr><tr><td>오세진</td><td>부산</td><td>골드</td></tr></tbody></table></div><div class="result-foot">6행</div>
+    <p>DBMS는 이 조건을 <code>city = '서울' OR (city = '부산' AND grade = '골드')</code>로 읽어 서울 회원 5명을 등급과 상관없이 모두 돌려준다. 결과는 6행이다. 괄호로 <code>(city = '서울' OR city = '부산') AND grade = '골드'</code>라고 써야 의도한 2행(김하늘, 오세진)이 나온다. 조건에 AND와 OR가 섞이면 헷갈리지 않아도 괄호를 쓰는 습관이 안전하다.</p>
+    <p>자주 쓰는 비교 술어가 세 가지 더 있다. <code>BETWEEN a AND b</code>는 <code>a &lt;= x AND x &lt;= b</code>와 같아서 <b>양 끝을 포함한다.</b> <code>IN (v1, v2, …)</code>은 목록 중 하나와 같은지 본다. <code>LIKE</code>는 글자 패턴을 맞추는데, <code>%</code>는 0글자 이상의 아무 글자, <code>_</code>는 정확히 한 글자다. 예를 들어 <code>title LIKE '%SQL%'</code>은 제목 어디에든 SQL이 들어간 책 2권(‘처음 만나는 SQL’, ‘NoSQL 첫걸음’)을 찾는다. 앞이 <code>%</code>인 LIKE는 인덱스를 타기 어렵다는 점은 <a href="indexdesign.html">11장</a>에서 다룬다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> title, price <span class="k">FROM</span> books
+<span class="k">WHERE</span> price <span class="k">BETWEEN</span> <span class="n">15000</span> <span class="k">AND</span> <span class="n">22000</span>
+<span class="k">ORDER</span> <span class="k">BY</span> price, title</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td>달의 뒷면에서</td><td class="num">15000</td></tr><tr><td>별을 건너는 기차</td><td class="num">15000</td></tr><tr><td>파이썬 첫걸음</td><td class="num">18000</td></tr><tr><td>알고리즘 산책</td><td class="num">22000</td></tr><tr><td>처음 만나는 SQL</td><td class="num">22000</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p>가격이 정확히 15000원과 22000원인 책도 결과에 들어 있다. BETWEEN이 양 끝을 포함하기 때문이다. 날짜 범위를 BETWEEN으로 쓸 때도 같은 규칙이 적용되니, 끝 날짜를 넣을지 뺄지 의식하고 쓴다.</p>
+    <p>아래 놀이터에서 직접 질의를 써 보자. 위의 테이블 이름을 누르면 열의 뜻이 나오고 그 테이블을 훑는 질의가 들어간다. 이 엔진은 PostgreSQL의 의미를 따르는 SQL의 부분 집합을 지원하고, 틀린 SQL에는 오류 위치와 비슷한 이름을 한국어로 알려 준다.</p>
+    <div class="sim" id="sim-play">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>SQL 놀이터: 책다락 미니에 묻기</h3></div>
+      <div class="sim-panel">
+        <div class="tchips" id="pl-tables"></div>
+        <div class="pl-info" id="pl-info"></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="pl-sql" spellcheck="false" rows="4" aria-label="SQL 입력">SELECT name, city, grade
+FROM members
+WHERE grade = '골드'</textarea>
+        <div class="sql-row"><button class="btn primary" id="pl-run">실행 (Ctrl+Enter)</button><button class="btn" id="pl-e1">예: 서울 회원</button><button class="btn" id="pl-e2">예: 2만 원대 책</button><button class="btn" id="pl-e3">예: 오타가 있는 질의</button></div>
+      </div>
+      <div class="sim-panel" id="pl-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="pl-o1">—</span></div>
+        <div class="stat"><span class="k">테이블에서 읽은 행</span><span class="v" id="pl-o2">—</span></div>
+        <div class="stat"><span class="k">상태</span><span class="v" id="pl-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① <code>WHERE grade = '골드'</code>를 <code>WHERE grade = 골드</code>로 바꿔 보자. 따옴표가 없으면 ‘골드’라는 <b>열</b>을 찾는다. ② <code>SELECT *</code>로 모든 열을 본 뒤 필요한 열만 남겨 보자. ③ ‘테이블에서 읽은 행’은 WHERE가 몇 행을 남기든 테이블 전체 행 수와 같다. 인덱스가 없으면 조건을 확인하려고 모든 행을 읽어야 하기 때문이다(<a href="btree.html">10장</a>). 이 엔진은 메모리 안의 작은 모형이라 실행 시간이 아니라 읽은 행 수만 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="null">
+    <h2>NULL이 낀 조건: 참도 거짓도 아닌 UNKNOWN</h2>
+    <p>이메일을 등록하지 않은 회원에게 안내 문자를 보내려고 한다. 이메일이 비어 있는 행을 찾는 가장 자연스러워 보이는 질의는 이것이다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> member_id, name, email <span class="k">FROM</span> members
+<span class="k">WHERE</span> email = <span class="k">NULL</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th>email</th></tr></thead><tbody><tr><td class="empty" colspan="3">결과 행이 없다</td></tr></tbody></table></div><div class="result-foot">0행</div>
+    <p>회원 3 박서연과 8 윤태오는 이메일이 NULL인데도 결과는 0행이다. 오류도 나지 않는다. <a href="relational.html">2장</a>에서 본 것처럼 NULL은 “값이 없음” 또는 “모름”을 나타내는 표시이고, NULL과 무엇을 비교하든 결과는 참(TRUE)도 거짓(FALSE)도 아닌 <b>UNKNOWN</b>이다. NULL = NULL도 UNKNOWN이다. 모르는 값 둘이 같은지는 알 수 없기 때문이다. 그리고 <b>WHERE는 조건이 TRUE인 행만 남긴다.</b> FALSE인 행도, UNKNOWN인 행도 버린다. 그래서 NULL인지 물을 때는 비교 연산자가 아니라 전용 술어 <code>IS NULL</code>(반대는 <code>IS NOT NULL</code>)을 쓴다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> member_id, name, email <span class="k">FROM</span> members
+<span class="k">WHERE</span> email <span class="k">IS</span> <span class="k">NULL</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th>email</th></tr></thead><tbody><tr><td class="num">3</td><td>박서연</td><td><span class="null">NULL</span></td></tr><tr><td class="num">8</td><td>윤태오</td><td><span class="null">NULL</span></td></tr></tbody></table></div><div class="result-foot">2행</div>
+    <p>더 조용한 함정은 NULL을 찾으려 하지 않았는데 NULL인 행이 사라지는 경우다. “전화번호가 김하늘의 번호(010-0000-0001)와 다른 회원”을 물으면 몇 명이 나올까? 회원은 12명이고 그중 한 명이 김하늘이니 11명이라고 생각하기 쉽다. 실제로는 전화번호가 NULL인 4명(2, 6, 8, 12)도 빠진다. NULL &lt;&gt; '010-0000-0001'은 UNKNOWN이기 때문이다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 300" style="min-width:600px" data-fig="f2" role="img" aria-label="회원 12명에 phone &lt;&gt; '010-0000-0001' 조건을 적용했을 때 행마다 TRUE, FALSE, UNKNOWN 판정과 WHERE를 통과하는 7행">
+<text x="24" y="22" class="t-dim" style="font-size:12px">member_id</text><text x="110" y="22" class="t-dim" style="font-size:12px">name</text><text x="190" y="22" class="t-dim" style="font-size:12px">phone</text><text x="330" y="22" class="t-dim" style="font-size:12px">판정</text><rect x="16" y="30" width="410" height="19" rx="3" class="f-bad-soft"/><text x="30" y="44" class="t-mono" style="font-size:12px">1</text><text x="110" y="44" class="t" style="font-size:12.5px">김하늘</text><text x="190" y="44" class="t-mono" style="font-size:12px">010-0000-0001</text><text x="330" y="44" class="t-mono" style="font-size:12px;font-weight:700">FALSE</text><rect x="16" y="51" width="410" height="19" rx="3" class="f-warn-soft"/><text x="30" y="65" class="t-mono" style="font-size:12px">2</text><text x="110" y="65" class="t" style="font-size:12.5px">이도윤</text><text x="190" y="65" class="t-dim t-mono" style="font-size:12px">NULL</text><text x="330" y="65" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="16" y="72" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="86" class="t-mono" style="font-size:12px">3</text><text x="110" y="86" class="t" style="font-size:12.5px">박서연</text><text x="190" y="86" class="t-mono" style="font-size:12px">010-0000-0003</text><text x="330" y="86" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="93" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="107" class="t-mono" style="font-size:12px">4</text><text x="110" y="107" class="t" style="font-size:12.5px">최민준</text><text x="190" y="107" class="t-mono" style="font-size:12px">010-0000-0004</text><text x="330" y="107" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="114" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="128" class="t-mono" style="font-size:12px">5</text><text x="110" y="128" class="t" style="font-size:12.5px">정유나</text><text x="190" y="128" class="t-mono" style="font-size:12px">010-0000-0005</text><text x="330" y="128" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="135" width="410" height="19" rx="3" class="f-warn-soft"/><text x="30" y="149" class="t-mono" style="font-size:12px">6</text><text x="110" y="149" class="t" style="font-size:12.5px">강지호</text><text x="190" y="149" class="t-dim t-mono" style="font-size:12px">NULL</text><text x="330" y="149" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="16" y="156" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="170" class="t-mono" style="font-size:12px">7</text><text x="110" y="170" class="t" style="font-size:12.5px">조은서</text><text x="190" y="170" class="t-mono" style="font-size:12px">010-0000-0007</text><text x="330" y="170" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="177" width="410" height="19" rx="3" class="f-warn-soft"/><text x="30" y="191" class="t-mono" style="font-size:12px">8</text><text x="110" y="191" class="t" style="font-size:12.5px">윤태오</text><text x="190" y="191" class="t-dim t-mono" style="font-size:12px">NULL</text><text x="330" y="191" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="16" y="198" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="212" class="t-mono" style="font-size:12px">9</text><text x="110" y="212" class="t" style="font-size:12.5px">장수아</text><text x="190" y="212" class="t-mono" style="font-size:12px">010-0000-0009</text><text x="330" y="212" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="219" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="233" class="t-mono" style="font-size:12px">10</text><text x="110" y="233" class="t" style="font-size:12.5px">임재원</text><text x="190" y="233" class="t-mono" style="font-size:12px">010-0000-0010</text><text x="330" y="233" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="240" width="410" height="19" rx="3" class="f-ok-soft"/><text x="30" y="254" class="t-mono" style="font-size:12px">11</text><text x="110" y="254" class="t" style="font-size:12.5px">한소율</text><text x="190" y="254" class="t-mono" style="font-size:12px">010-0000-0011</text><text x="330" y="254" class="t-mono" style="font-size:12px;font-weight:700">TRUE</text><rect x="16" y="261" width="410" height="19" rx="3" class="f-warn-soft"/><text x="30" y="275" class="t-mono" style="font-size:12px">12</text><text x="110" y="275" class="t" style="font-size:12.5px">오세진</text><text x="190" y="275" class="t-dim t-mono" style="font-size:12px">NULL</text><text x="330" y="275" class="t-mono" style="font-size:12px;font-weight:700">UNKNOWN</text><rect x="480" y="34" width="260" height="62" rx="8" class="f-ok-soft s-line"/><text x="500" y="60" class="t" style="font-weight:700;font-size:15px">TRUE 7행 → 결과에 남는다</text><text x="500" y="82" class="t-dim" style="font-size:12.5px">WHERE는 TRUE인 행만 통과시킨다</text><rect x="480" y="116" width="260" height="62" rx="8" class="f-bad-soft s-line"/><text x="500" y="142" class="t" style="font-weight:700;font-size:15px">FALSE 1행 → 버린다</text><text x="500" y="164" class="t-dim" style="font-size:12.5px">김하늘 본인의 번호</text><rect x="480" y="198" width="260" height="62" rx="8" class="f-warn-soft s-line"/><text x="500" y="224" class="t" style="font-weight:700;font-size:15px">UNKNOWN 4행 → 버린다</text><text x="500" y="246" class="t-dim" style="font-size:12.5px">NULL과의 비교는 참도 거짓도 아니다</text><line x1="432" y1="65" x2="466" y2="65" class="s-acc" stroke-width="1.6"/><polygon points="474,65 466,69 466,61" class="f-acc"/>
+</svg></div>
+      <figcaption><b>그림 4-2.</b> WHERE는 TRUE인 행만 통과시킨다. <code>phone &lt;&gt; '010-0000-0001'</code>은 김하늘에게 FALSE, 전화번호가 NULL인 4명에게 UNKNOWN이어서 12명 중 7명만 남는다. 조건을 <code>NOT (…)</code>으로 뒤집어도 UNKNOWN은 여전히 UNKNOWN이라, UNKNOWN인 4명은 어느 쪽 결과에도 나오지 않는다.</figcaption>
+    </figure>
+    <p>마지막 문장이 중요하다. 흔히 “WHERE c의 결과와 WHERE NOT c의 결과를 합치면 전체”라고 믿지만, c가 UNKNOWN인 행은 양쪽 모두에서 빠진다. 가격이 NULL인 책 16 ‘데이터 모델링 워크북’ 때문에 <code>WHERE price &gt;= 20000 OR price &lt; 20000</code>은 항상 참처럼 보여도 16권이 아니라 15권을 돌려준다. NULL도 포함하려면 <code>OR price IS NULL</code>을 명시해야 한다.</p>
+    <p>NULL을 다른 값으로 바꿔 보여 주고 싶을 때는 <code>COALESCE(a, b, …)</code>를 쓴다. 인자를 왼쪽부터 보며 처음으로 NULL이 아닌 값을 돌려준다. 반대로 <code>NULLIF(a, b)</code>는 a와 b가 같으면 NULL을 돌려줘서, 0으로 나누기를 피할 때(<code>x / NULLIF(y, 0)</code>) 쓴다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> name, COALESCE(email, <span class="s">'(없음)'</span>) <span class="k">AS</span> email
+<span class="k">FROM</span> members
+<span class="k">WHERE</span> member_id <span class="k">IN</span> (<span class="n">2</span>, <span class="n">3</span>, <span class="n">8</span>)</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>name</th><th>email</th></tr></thead><tbody><tr><td>이도윤</td><td>doyun@example.com</td></tr><tr><td>박서연</td><td>(없음)</td></tr><tr><td>윤태오</td><td>(없음)</td></tr></tbody></table></div><div class="result-foot">3행</div>
+    <div class="callout warn"><strong>NULL 비교에서 흔한 실수</strong><p>① <code>= NULL</code>, <code>&lt;&gt; NULL</code>은 어떤 행에서도 TRUE가 되지 않는다. ② <code>col &lt;&gt; 값</code>은 col이 NULL인 행을 조용히 뺀다. ③ <code>NOT IN</code>의 목록에 NULL이 하나라도 있으면 결과가 통째로 비는 함정은 서브쿼리와 함께 <a href="join.html">5장</a>에서 다룬다. 두 값이 “둘 다 NULL이거나 같은지”를 묻고 싶다면 PostgreSQL에서는 <code>IS NOT DISTINCT FROM</code>을 쓴다.</p></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">books 16권 중 가격 NULL은 1권이다. <code>WHERE price &gt; 20000</code>이 고르는 책과 <code>WHERE NOT (price &gt; 20000)</code>이 고르는 책을 합하면 몇 권일까?</p><p class="wi-hint">아래 시뮬레이터에서 books를 고르고 두 조건을 차례로 넣어 보자.</p><div class="opts">
+      <button class="opt">16권. 조건과 그 부정을 합치면 전체다</button><button class="opt" data-correct>15권. 가격이 NULL인 책은 양쪽 모두 UNKNOWN이다</button><button class="opt">17권. NULL인 책이 양쪽에 다 들어간다</button>
+    </div><div class="quiz-exp">price &gt; 20000은 9권에서 TRUE, 6권에서 FALSE, 가격 NULL인 1권에서 UNKNOWN이다. NOT은 TRUE와 FALSE를 맞바꾸지만 UNKNOWN은 그대로 둔다. 그래서 WHERE는 9권, WHERE NOT은 6권을 고르고 합은 15권이다.</div></div>
+
+    <div class="sim" id="sim-tvl">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>행마다 TRUE·FALSE·UNKNOWN: WHERE가 남기는 행</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>테이블</span><div class="seg" id="tv-t"><button data-value="members" class="on">members</button><button data-value="books">books</button><button data-value="employees">employees</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="tv-sql" spellcheck="false" rows="2" aria-label="WHERE 조건">phone &lt;&gt; '010-0000-0001'</textarea>
+        <div class="sql-row"><button class="btn primary" id="tv-run">판정하기</button><span class="hint">미리 준비한 조건:</span><span id="tv-pre"></span></div>
+      </div>
+      <div class="sim-panel" id="tv-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">TRUE / FALSE / UNKNOWN</span><span class="v" id="tv-o1">—</span></div>
+        <div class="stat"><span class="k">WHERE 조건 → 남는 행</span><span class="v" id="tv-o2">—</span></div>
+        <div class="stat"><span class="k">WHERE NOT (조건) → 남는 행</span><span class="v" id="tv-o3">—</span></div>
+        <div class="stat"><span class="k">어느 쪽에도 없는 행</span><span class="v" id="tv-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① members에서 <code>email = NULL</code>과 <code>email IS NULL</code>을 비교하자. ② books에서 <code>price &gt; 20000 OR price &lt;= 20000</code>이 왜 16행이 아닌지 보자. ③ <code>price IN (22000, NULL)</code>은 22000원인 책에는 TRUE지만 나머지에는 FALSE가 아니라 UNKNOWN이다. 판정은 엔진이 <code>CASE WHEN (조건) THEN 'TRUE' WHEN NOT (조건) THEN 'FALSE' ELSE 'UNKNOWN' END</code>를 실제로 계산한 것이고, 오른쪽 두 숫자는 <code>WHERE</code>와 <code>WHERE NOT</code> 질의를 따로 돌려 센 것이다.</div>
+    </div>
+  </section>
+
+  <section id="sort">
+    <h2>정렬과 자르기: ORDER BY·LIMIT·OFFSET</h2>
+    <p>“가장 비싼 책 세 권”을 묻는 질의는 짧다. <code>ORDER BY price DESC</code>로 내림차순 정렬하고 <code>LIMIT 3</code>으로 앞의 세 행만 남긴다. 그런데 결과의 첫 행은 35000원짜리 책이 아니다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> title, price <span class="k">FROM</span> books
+<span class="k">ORDER</span> <span class="k">BY</span> price <span class="k">DESC</span>
+<span class="k">LIMIT</span> <span class="n">3</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td>데이터 모델링 워크북</td><td class="num"><span class="null">NULL</span></td></tr><tr><td>트랜잭션의 모든 것</td><td class="num">35000</td></tr><tr><td>인덱스 설계 실전</td><td class="num">32000</td></tr></tbody></table></div><div class="result-foot">3행</div>
+    <p>가격이 정해지지 않은 책이 1등이 되었다. PostgreSQL은 정렬할 때 <b>NULL을 어떤 값보다도 큰 값으로 본다.</b> 그래서 오름차순(ASC, 기본값)이면 NULL이 맨 뒤, 내림차순(DESC)이면 맨 앞에 온다. Oracle도 같고, MySQL·SQLite·SQL Server는 반대로 NULL을 가장 작은 값으로 본다. DBMS마다 다르므로 NULL의 위치가 중요하면 <code>NULLS FIRST</code>·<code>NULLS LAST</code>로 못 박는다(MySQL에는 이 문법이 없어 <code>ORDER BY price IS NULL, price</code> 같은 우회를 쓴다).</p>
+    <p>둘째 함정은 <b>동점</b>이다. 32000원인 책이 두 권(‘인덱스 설계 실전’, ‘분산 시스템 입문’)이라 가격만으로는 2등과 3등의 순서가 정해지지 않는다. SQL은 정렬 키가 같은 행끼리의 순서를 보장하지 않으므로 같은 질의가 실행할 때마다, 또는 데이터가 조금 바뀐 뒤 다른 순서를 낼 수 있다. LIMIT의 경계에 동점이 걸리면 <b>어떤 행이 결과에 들어갈지</b>까지 달라진다. 순서가 결과의 일부라면 마지막에 기본 키처럼 유일한 열을 덧붙여 순서를 완전히 정한다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> book_id, title, price <span class="k">FROM</span> books
+<span class="k">ORDER</span> <span class="k">BY</span> price <span class="k">DESC</span> <span class="k">NULLS</span> <span class="k">LAST</span>, book_id
+<span class="k">LIMIT</span> <span class="n">3</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">book_id</th><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td class="num">11</td><td>트랜잭션의 모든 것</td><td class="num">35000</td></tr><tr><td class="num">3</td><td>인덱스 설계 실전</td><td class="num">32000</td></tr><tr><td class="num">15</td><td>분산 시스템 입문</td><td class="num">32000</td></tr></tbody></table></div><div class="result-foot">3행</div>
+    <p><code>OFFSET n</code>은 앞의 n행을 건너뛴다. 한 쪽에 5권씩 보여 주는 목록의 둘째 쪽은 <code>ORDER BY price, book_id LIMIT 5 OFFSET 5</code>다. 쪽 번호가 커지면 OFFSET이 건너뛸 행도 모두 만들어 읽어야 하므로 느려진다. 큰 테이블에서 이를 피하는 키셋 페이지네이션은 <a href="apps.html">23장</a>에서 다룬다. 표준 SQL은 LIMIT 대신 <code>FETCH FIRST 3 ROWS ONLY</code>라고 쓰고, PostgreSQL은 둘 다 받는다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q"><code>ORDER BY price LIMIT 4</code>(오름차순)로 가장 싼 책 네 권을 뽑는다. 가격은 11000, 13500, 13500, 15000, 15000, 18000, … 순이다. 결과는 늘 같은 네 권일까?</p><p class="wi-hint">아래 시뮬레이터에서 정렬 키를 price, LIMIT 4로 두고 경계 표시를 보자.</p><div class="opts">
+      <button class="opt">그렇다. 정렬하면 결과는 하나로 정해진다</button><button class="opt">아니다. NULL인 책이 맨 앞에 끼어들 수 있다</button><button class="opt" data-correct>아니다. 4등 자리에서 15000원인 두 권 중 어느 것이 들어갈지 정해지지 않는다</button>
+    </div><div class="quiz-exp">4등과 5등이 모두 15000원이라 LIMIT 4의 경계에 동점이 걸린다. 어느 책이 들어갈지는 DBMS의 내부 사정에 달렸다. 오름차순에서 NULL은 PostgreSQL에서 맨 뒤라 앞에 끼어들지 않는다. <code>ORDER BY price, book_id</code>처럼 유일한 열을 덧붙이면 결과가 하나로 정해진다.</div></div>
+
+    <div class="sim" id="sim-sort">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>ORDER BY와 LIMIT·OFFSET: NULL 위치와 경계의 동점</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>정렬 키</span><div class="seg" id="so-k"><button data-value="price" class="on">price</button><button data-value="pub_date">pub_date</button><button data-value="category_id">category_id</button></div></div>
+        <div class="ctrl"><span>방향</span><div class="seg" id="so-d"><button data-value="ASC">ASC</button><button data-value="DESC" class="on">DESC</button></div></div>
+        <div class="ctrl"><span>NULL 위치</span><div class="seg" id="so-n"><button data-value="" class="on">기본</button><button data-value="NULLS FIRST">NULLS FIRST</button><button data-value="NULLS LAST">NULLS LAST</button></div></div>
+        <label class="check"><input type="checkbox" id="so-tb"> 동점이면 book_id로 정하기</label>
+        <label class="ctrl"><span>LIMIT <output id="so-l-out"></output></span><input type="range" id="so-l" min="1" max="16" value="3"></label>
+        <label class="ctrl"><span>OFFSET <output id="so-o-out"></output></span><input type="range" id="so-o" min="0" max="15" value="0"></label>
+      </div>
+      <div class="sim-panel"><pre class="codebox gen-sql" id="so-sql"></pre><div id="so-out"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행 수</span><span class="v" id="so-o1">—</span></div>
+        <div class="stat"><span class="k">경계의 동점</span><span class="v" id="so-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 표는 LIMIT·OFFSET을 걸기 전의 정렬 결과 16행 전체이고, 강조한 행이 실제로 돌려받는 행이다. ① DESC와 기본 NULL 위치에서 맨 위의 NULL을 확인하자. ② category_id로 정렬하면 동점이 많아 거의 모든 LIMIT에서 경계에 동점이 걸린다. ‘book_id로 정하기’를 켜면 사라진다. ③ OFFSET을 LIMIT 단위(3, 6, 9…)로 늘리며 쪽을 넘겨 보자. 동점이 쪽 경계에 걸리면 같은 책이 두 쪽에 나오거나 한 권이 어느 쪽에도 안 나올 수 있다. 이 엔진은 동점을 원래 행 순서로 두지만, 실제 DBMS는 그런 약속을 하지 않는다.</div>
+    </div>
+  </section>
+
+  <section id="order">
+    <h2>쓰는 순서와 처리 순서</h2>
+    <p>SELECT 문은 SELECT로 시작하지만 DBMS가 SELECT 목록을 가장 먼저 계산하는 것은 아니다. 다음 질의를 보자. 2022년 이후 나온 책을 분류별로 묶어, 책이 두 권 이상인 분류의 권수와 평균 가격을 권수가 많은 순으로 세 줄만 보여 준다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> category_id, COUNT(*) <span class="k">AS</span> n, ROUND(AVG(price)) <span class="k">AS</span> avg_price
+<span class="k">FROM</span> books
+<span class="k">WHERE</span> pub_date &gt;= <span class="s">'2022-01-01'</span>
+<span class="k">GROUP</span> <span class="k">BY</span> category_id
+<span class="k">HAVING</span> COUNT(*) &gt;= <span class="n">2</span>
+<span class="k">ORDER</span> <span class="k">BY</span> n <span class="k">DESC</span>, category_id
+<span class="k">LIMIT</span> <span class="n">3</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">category_id</th><th class="num">n</th><th class="num">avg_price</th></tr></thead><tbody><tr><td class="num">3</td><td class="num">4</td><td class="num">31667</td></tr><tr><td class="num">5</td><td class="num">3</td><td class="num">28000</td></tr><tr><td class="num">7</td><td class="num">2</td><td class="num">23000</td></tr></tbody></table></div><div class="result-foot">3행</div>
+    <p>표준 SQL은 이 문장의 의미를 정해진 순서의 단계로 정의한다. 이것을 <span class="term">논리적 처리 순서</span><span class="en">(logical query processing order)</span>라고 한다. FROM이 테이블을 읽고, WHERE가 행을 거르고, GROUP BY가 묶고, HAVING이 그룹을 거르고, 그다음에야 SELECT가 열을 계산하고, DISTINCT가 중복을 없애고, ORDER BY가 정렬하고, LIMIT가 자른다. 각 단계는 앞 단계의 결과 표를 받아 새 표를 내놓는다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 230" style="min-width:640px" data-fig="f3" role="img" aria-label="SELECT 문을 쓰는 순서와 논리적 처리 순서를 위아래로 놓고 같은 절끼리 이은 그림. 처리 단계마다 위 질의의 행 수가 적혀 있다">
+<text x="8" y="56" class="t" style="font-weight:700;font-size:13px">쓰는 순서</text><text x="8" y="178" class="t" style="font-weight:700;font-size:13px">처리 순서</text><line x1="140" y1="74" x2="540" y2="146" class="s-acc2" stroke-width="2" stroke-dasharray="none"/><line x1="240" y1="74" x2="140" y2="146" class="s-acc2" stroke-width="2" stroke-dasharray="none"/><line x1="340" y1="74" x2="240" y2="146" class="s-acc2" stroke-width="2" stroke-dasharray="none"/><line x1="440" y1="74" x2="340" y2="146" class="s-acc2" stroke-width="2" stroke-dasharray="none"/><line x1="540" y1="74" x2="440" y2="146" class="s-acc2" stroke-width="2" stroke-dasharray="none"/><line x1="640" y1="74" x2="640" y2="146" class="s-line" stroke-width="1.2" stroke-dasharray="4 4"/><line x1="740" y1="74" x2="740" y2="146" class="s-line" stroke-width="1.2" stroke-dasharray="4 4"/><rect x="96" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="140" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">SELECT</text><rect x="196" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="240" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">FROM</text><rect x="296" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="340" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">WHERE</text><rect x="396" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="440" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">GROUP BY</text><rect x="496" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="540" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">HAVING</text><rect x="596" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="640" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">ORDER BY</text><rect x="696" y="36" width="88" height="38" rx="6" class="f-elev s-line"/><text x="740" y="60" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">LIMIT</text><rect x="96" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="140" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">FROM</text><text x="140" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">16행</text><rect x="196" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="240" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">WHERE</text><text x="240" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">13행</text><line x1="185" y1="174" x2="187" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="195,174 187,178 187,170" class="f-acc"/><rect x="296" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="340" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">GROUP BY</text><text x="340" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">6개 그룹</text><line x1="285" y1="174" x2="287" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="295,174 287,178 287,170" class="f-acc"/><rect x="396" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="440" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">HAVING</text><text x="440" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">4개 그룹</text><line x1="385" y1="174" x2="387" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="395,174 387,178 387,170" class="f-acc"/><rect x="496" y="146" width="88" height="56" rx="6" class="f-acc-soft s-acc"/><text x="540" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">SELECT</text><text x="540" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">4행</text><line x1="485" y1="174" x2="487" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="495,174 487,178 487,170" class="f-acc"/><rect x="596" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="640" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">ORDER BY</text><text x="640" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">4행</text><line x1="585" y1="174" x2="587" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="595,174 587,178 587,170" class="f-acc"/><rect x="696" y="146" width="88" height="56" rx="6" class="f-surface s-line"/><text x="740" y="168" class="t-mono" text-anchor="middle" style="font-size:13px;font-weight:700">LIMIT</text><text x="740" y="190" class="t-acc" text-anchor="middle" style="font-size:12.5px;font-weight:700">3행</text><line x1="685" y1="174" x2="687" y2="174" class="s-acc" stroke-width="1.6"/><polygon points="695,174 687,178 687,170" class="f-acc"/><text x="96" y="224" class="t-dim" style="font-size:11.5px">7개 절 · DISTINCT 단계는 이 질의에 없어 뺐다</text>
+</svg></div>
+      <figcaption><b>그림 4-3.</b> 위 줄은 SELECT 문을 쓰는 순서, 아래 줄은 논리적 처리 순서다. 같은 절을 이은 선이 엇갈린다. 아래 상자의 숫자는 위 질의가 각 단계에서 넘기는 행(그룹) 수다. 이 질의에는 DISTINCT가 없어 그 단계는 그리지 않았다.</figcaption>
+    </figure>
+    <p>이 순서를 알면 여러 규칙이 저절로 설명된다.</p>
+    <ul>
+      <li><b>WHERE에서 SELECT의 별칭을 쓸 수 없다.</b> WHERE가 처리될 때 SELECT 목록은 아직 계산되지 않았다. 아래 질의는 오류가 난다. 같은 식을 WHERE에 다시 쓰거나, 질의를 파생 테이블이나 CTE로 감싼다(<a href="join.html">5장</a>, <a href="window.html">6장</a>).</li>
+      <li><b>ORDER BY에서는 별칭을 쓸 수 있다.</b> ORDER BY는 SELECT 뒤에 처리되기 때문이다. 위 질의의 <code>ORDER BY n DESC</code>가 그 예다.</li>
+      <li><b>WHERE에 집계 함수를 쓸 수 없다.</b> 그룹이 만들어지기 전이라 COUNT(*)를 셀 대상이 없다. 그룹에 대한 조건은 HAVING에 쓴다.</li>
+      <li><b>LIMIT은 맨 마지막이다.</b> 정렬이 끝난 뒤에 자르므로 “상위 3개”가 정확하다. 거꾸로 생각해 3행을 먼저 뽑고 정렬한다고 오해하면 안 된다.</li>
+    </ul>
+<pre class="codebox" data-sql="err"><span class="k">SELECT</span> title, price * <span class="n">1.1</span> <span class="k">AS</span> vat <span class="k">FROM</span> books <span class="k">WHERE</span> vat &gt; <span class="n">30000</span></pre>
+<div class="sql-error">1행 51열 근처: 열 &quot;vat&quot;가 없다.</div>
+    <p>주의할 점이 하나 있다. 논리적 처리 순서는 결과가 <b>무엇이어야 하는지</b>를 정의할 뿐, DBMS가 실제로 그 순서로 일하는 것은 아니다. 옵티마이저는 같은 결과를 내는 더 빠른 길을 고른다. 인덱스로 WHERE 조건에 맞는 행만 바로 찾거나, LIMIT 3을 알고 상위 3개만 유지하는 정렬을 하거나, 조인 순서를 바꾼다. 실제 실행 계획은 <a href="exec.html">13장</a>과 <a href="optimizer.html">14장</a>에서 본다. 아래 시뮬레이터는 결과를 정의하는 논리적 단계를 보여 준다.</p>
+
+    <div class="sim" id="sim-stage">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>SELECT 한 문장을 논리적 처리 순서대로 한 단계씩</h3></div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="sg-sql" spellcheck="false" rows="7" aria-label="SQL 입력">SELECT category_id, COUNT(*) AS n, ROUND(AVG(price)) AS avg_price
+FROM books
+WHERE pub_date &gt;= '2022-01-01'
+GROUP BY category_id
+HAVING COUNT(*) &gt;= 2
+ORDER BY n DESC, category_id
+LIMIT 3</textarea>
+        <div class="sql-row"><button class="btn primary" id="sg-run">단계 기록하기</button><button class="btn" id="sg-e1">예: 분류별 평균</button><button class="btn" id="sg-e2">예: DISTINCT와 정렬</button><button class="btn" id="sg-e3">예: 회원별 주문 수</button></div>
+      </div>
+      <div class="sim-body split">
+        <div class="sim-view" id="sg-view"></div>
+        <pre class="codebox trace" id="sg-code"><span class="ln">① FROM      테이블 읽기</span><span class="ln">② WHERE     행 거르기</span><span class="ln">③ GROUP BY  묶기</span><span class="ln">④ HAVING    그룹 거르기</span><span class="ln">⑤ SELECT    열 계산</span><span class="ln">⑥ DISTINCT  중복 없애기</span><span class="ln">⑦ ORDER BY  정렬</span><span class="ln">⑧ LIMIT     자르기</span></pre>
+      </div>
+      <div class="vars" id="sg-vars"></div>
+      <div class="sim-controls"><div class="stepper" id="sg-step"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이 단계의 결과</span><span class="v" id="sg-o1">—</span></div>
+        <div class="stat"><span class="k">쓰는 순서에서의 자리</span><span class="v" id="sg-o2">—</span></div>
+        <div class="stat"><span class="k">최종 결과</span><span class="v" id="sg-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① GROUP BY 단계에서 맨 앞 ‘그룹’ 열을 보자. 같은 category_id의 행이 한 그룹이 된다. 그룹 3에는 가격이 NULL인 책 16이 들어 있는데, AVG는 NULL을 빼고 세 권으로 평균을 낸다. ② HAVING을 <code>COUNT(*) &gt;= 3</code>으로 바꾸면 남는 그룹이 줄어든다. ③ WHERE에 별칭 n을 써 보자. 기록 단계에서 오류가 난다. 한 단계씩 보이기 위해 이 엔진은 trace 모드에서 조건을 조인 아래로 내리지 않는다. 실제 DBMS의 실행 순서와는 다를 수 있다.</div>
+    </div>
+  </section>
+
+  <section id="aggregate">
+    <h2>집계와 그룹: COUNT·SUM·AVG, GROUP BY·HAVING</h2>
+    <p>지금까지의 질의는 행을 고르기만 했다. “회원이 몇 명인가”, “평균 책값은 얼마인가”처럼 여러 행을 값 하나로 줄이는 것이 <span class="term">집계 함수</span><span class="en">(aggregate function)</span>다. COUNT, SUM, AVG, MIN, MAX가 기본이다. 집계 함수에는 NULL에 관한 규칙이 하나 있다. <b>COUNT(*)를 뺀 모든 집계 함수는 NULL을 건너뛴다.</b></p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> COUNT(*) <span class="k">AS</span> all_rows, COUNT(email) <span class="k">AS</span> with_email,
+       COUNT(phone) <span class="k">AS</span> with_phone, COUNT(<span class="k">DISTINCT</span> city) <span class="k">AS</span> cities
+<span class="k">FROM</span> members</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">all_rows</th><th class="num">with_email</th><th class="num">with_phone</th><th class="num">cities</th></tr></thead><tbody><tr><td class="num">12</td><td class="num">10</td><td class="num">8</td><td class="num">6</td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <p><code>COUNT(*)</code>는 행의 수 12, <code>COUNT(email)</code>은 email이 NULL이 아닌 행의 수 10, <code>COUNT(DISTINCT city)</code>는 서로 다른 도시의 수 6이다. “회원 수”를 물을 때 <code>COUNT(email)</code>을 쓰면 이메일 없는 회원 2명이 빠진다. 같은 규칙이 평균에도 적용된다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> AVG(price) <span class="k">AS</span> avg_price,
+       SUM(price) / COUNT(*) <span class="k">AS</span> sum_over_all,
+       AVG(COALESCE(price, <span class="n">0</span>)) <span class="k">AS</span> null_as_zero
+<span class="k">FROM</span> books</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">avg_price</th><th class="num">sum_over_all</th><th class="num">null_as_zero</th></tr></thead><tbody><tr><td class="num">22666.6666666667</td><td class="num">21250</td><td class="num">21250</td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <p>AVG(price)는 가격이 있는 15권의 합 340000원을 15로 나눈 값이다. 가격 미정인 책을 0원으로 치면 16으로 나눠 21250원이 된다. 어느 쪽이 맞는지는 질문에 달렸다. “판매 중인 책의 평균 가격”이라면 NULL을 빼는 것이 맞고, “출간 예정인 책은 0원으로 본다”는 규칙이 있다면 COALESCE를 쓴다. 중요한 것은 기본 동작이 NULL을 뺀다는 사실을 알고 고르는 것이다. 정수 열끼리의 <code>SUM(price) / COUNT(*)</code>는 PostgreSQL에서 정수 나눗셈이라 소수점 아래를 버린다(7 / 2 = 3). MySQL의 <code>/</code>는 소수를 돌려준다.</p>
+    <p>집계할 행이 하나도 없으면 어떻게 될까? 10만 원이 넘는 책은 없다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> SUM(price) <span class="k">AS</span> total, COUNT(*) <span class="k">AS</span> n, MAX(price) <span class="k">AS</span> top
+<span class="k">FROM</span> books
+<span class="k">WHERE</span> price &gt; <span class="n">100000</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">total</th><th class="num">n</th><th class="num">top</th></tr></thead><tbody><tr><td class="num"><span class="null">NULL</span></td><td class="num">0</td><td class="num"><span class="null">NULL</span></td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <p>COUNT는 0을 돌려주지만 <b>빈 집합의 SUM·AVG·MAX·MIN은 NULL</b>이다. 0이 아니다. 매출 합계를 화면에 보여 주는 코드가 NULL을 받아 오류를 내거나 빈칸을 보여 주는 일이 흔하다. 0이 필요하면 <code>COALESCE(SUM(price), 0)</code>으로 쓴다.</p>
+
+    <h3>GROUP BY: 묶어서 집계하기</h3>
+    <p><code>GROUP BY</code>는 지정한 열의 값이 같은 행끼리 한 <span class="term">그룹</span>으로 묶고, 집계 함수를 그룹마다 계산해 그룹 하나에 결과 한 행을 만든다. 주문 상태별 주문 수는 <code>SELECT status, COUNT(*) FROM orders GROUP BY status</code>로 shipped 23건, paid 6건, cancelled 3건이 나온다. 묶은 뒤에는 그룹마다 한 행만 남으므로, SELECT 목록에는 <b>GROUP BY에 쓴 열이나 집계 함수</b>만 올 수 있다. 회원별로 묶고 주문일을 보여 달라고 하면, 회원 한 명의 주문일이 여러 개라 어느 것을 보여 줄지 정할 수 없어 오류가 난다.</p>
+<pre class="codebox" data-sql="err"><span class="k">SELECT</span> member_id, ordered_at, COUNT(*)
+<span class="k">FROM</span> orders
+<span class="k">GROUP</span> <span class="k">BY</span> member_id</pre>
+<div class="sql-error">1행 19열 근처: 열 &quot;orders.ordered_at&quot;는 GROUP BY 절에 있거나 집계 함수 안에서 쓰여야 한다</div>
+    <p>PostgreSQL은 한 가지 예외를 허락한다. 테이블의 기본 키로 묶었다면 그 테이블의 다른 열은 키에 함수 종속(<a href="normal.html">8장</a>)이므로 SELECT에 써도 된다.</p>
+    <p>그룹을 거르는 조건은 <code>HAVING</code>에 쓴다. WHERE와 HAVING은 둘 다 거르지만 거르는 대상과 시점이 다르다. <b>WHERE는 묶기 전에 행을, HAVING은 묶은 뒤에 그룹을</b> 거른다. “취소되지 않은 주문을 3건 이상 한 회원”에는 둘이 다 필요하다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> member_id, COUNT(*) <span class="k">AS</span> n
+<span class="k">FROM</span> orders
+<span class="k">WHERE</span> status &lt;&gt; <span class="s">'cancelled'</span>
+<span class="k">GROUP</span> <span class="k">BY</span> member_id
+<span class="k">HAVING</span> COUNT(*) &gt;= <span class="n">3</span>
+<span class="k">ORDER</span> <span class="k">BY</span> n <span class="k">DESC</span>, member_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th class="num">n</th></tr></thead><tbody><tr><td class="num">1</td><td class="num">5</td></tr><tr><td class="num">4</td><td class="num">4</td></tr><tr><td class="num">2</td><td class="num">3</td></tr><tr><td class="num">3</td><td class="num">3</td></tr><tr><td class="num">5</td><td class="num">3</td></tr><tr><td class="num">12</td><td class="num">3</td></tr></tbody></table></div><div class="result-foot">6행</div>
+    <p>회원 1 김하늘은 주문이 6건이지만 그중 1건(104)이 취소라 5건으로 센다. WHERE의 조건을 HAVING으로 옮길 수는 없다. 그룹에는 status라는 단일 값이 없기 때문이다. 거꾸로 행 단위 조건을 HAVING에 써도 되는 경우(GROUP BY 열에 대한 조건)가 있지만, 묶기 전에 거르는 편이 묶을 행을 줄여 대개 빠르다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:640px" data-fig="f4" role="img" aria-label="WHERE를 통과한 13권을 category_id로 묶은 6개 그룹과 그룹마다의 권수와 평균 가격, HAVING COUNT(*)가 2 이상인 4개 그룹">
+<text x="15" y="22" class="t" style="font-weight:700;font-size:13.5px">WHERE를 통과한 13행을 category_id로 묶으면 6개 그룹</text><rect x="15" y="36" width="120" height="172" rx="8" class="f-ok-soft s-line"/><text x="75" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 3</text><text x="25" y="78" class="t-mono" style="font-size:11.5px">책 2 · 28000</text><text x="25" y="96" class="t-mono" style="font-size:11.5px">책 11 · 35000</text><text x="25" y="114" class="t-mono" style="font-size:11.5px">책 15 · 32000</text><text x="25" y="132" class="t-dim t-mono" style="font-size:11.5px">책 16 · NULL</text><line x1="23" y1="152" x2="127" y2="152" class="s-line"/><text x="25" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 4</text><text x="25" y="190" class="t-mono" style="font-size:11.5px">AVG = 31667</text><text x="75" y="230" class="t-acc" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING 통과</text><rect x="145" y="36" width="120" height="172" rx="8" class="f-ok-soft s-line"/><text x="205" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 5</text><text x="155" y="78" class="t-mono" style="font-size:11.5px">책 1 · 22000</text><text x="155" y="96" class="t-mono" style="font-size:11.5px">책 3 · 32000</text><text x="155" y="114" class="t-mono" style="font-size:11.5px">책 12 · 30000</text><line x1="153" y1="152" x2="257" y2="152" class="s-line"/><text x="155" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 3</text><text x="155" y="190" class="t-mono" style="font-size:11.5px">AVG = 28000</text><text x="205" y="230" class="t-acc" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING 통과</text><rect x="275" y="36" width="120" height="172" rx="8" class="f-bad-soft s-line" stroke-dasharray="5 4"/><text x="335" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 6</text><text x="285" y="78" class="t-mono" style="font-size:11.5px">책 4 · 25000</text><line x1="283" y1="152" x2="387" y2="152" class="s-line"/><text x="285" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 1</text><text x="285" y="190" class="t-mono" style="font-size:11.5px">AVG = 25000</text><text x="335" y="230" class="t-dim" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING에서 버림</text><rect x="405" y="36" width="120" height="172" rx="8" class="f-ok-soft s-line"/><text x="465" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 7</text><text x="415" y="78" class="t-mono" style="font-size:11.5px">책 5 · 28000</text><text x="415" y="96" class="t-mono" style="font-size:11.5px">책 13 · 18000</text><line x1="413" y1="152" x2="517" y2="152" class="s-line"/><text x="415" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 2</text><text x="415" y="190" class="t-mono" style="font-size:11.5px">AVG = 23000</text><text x="465" y="230" class="t-acc" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING 통과</text><rect x="535" y="36" width="120" height="172" rx="8" class="f-bad-soft s-line" stroke-dasharray="5 4"/><text x="595" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 8</text><text x="545" y="78" class="t-mono" style="font-size:11.5px">책 14 · 13500</text><line x1="543" y1="152" x2="647" y2="152" class="s-line"/><text x="545" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 1</text><text x="545" y="190" class="t-mono" style="font-size:11.5px">AVG = 13500</text><text x="595" y="230" class="t-dim" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING에서 버림</text><rect x="665" y="36" width="120" height="172" rx="8" class="f-ok-soft s-line"/><text x="725" y="56" class="t-mono" text-anchor="middle" style="font-size:12px;font-weight:700">category_id = 10</text><text x="675" y="78" class="t-mono" style="font-size:11.5px">책 7 · 15000</text><text x="675" y="96" class="t-mono" style="font-size:11.5px">책 9 · 15000</text><line x1="673" y1="152" x2="777" y2="152" class="s-line"/><text x="675" y="170" class="t-mono" style="font-size:11.5px;font-weight:700">COUNT(*) = 2</text><text x="675" y="190" class="t-mono" style="font-size:11.5px">AVG = 15000</text><text x="725" y="230" class="t-acc" text-anchor="middle" style="font-size:12px;font-weight:700">HAVING 통과</text><text x="15" y="258" class="t-mono" style="font-size:12px">ORDER BY n DESC, category_id → LIMIT 3: (3, 4, 31667) (5, 3, 28000) (7, 2, 23000)</text>
+</svg></div>
+      <figcaption><b>그림 4-4.</b> 앞 절의 질의에서 GROUP BY와 HAVING이 하는 일. WHERE를 통과한 13권을 category_id로 묶으면 6개 그룹이 되고, 그룹마다 COUNT(*)와 AVG(price)를 계산한다. 그룹 3의 AVG는 가격이 NULL인 책 16을 빼고 세 권으로 나눈 값이다. HAVING COUNT(*) &gt;= 2가 한 권짜리 그룹 둘을 버린다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">employees의 manager_id는 대표 한 명만 NULL이다(직원 12명). <code>SELECT COUNT(*), COUNT(manager_id), COUNT(DISTINCT manager_id) FROM employees</code>의 결과는?</p><p class="wi-hint">아래 시뮬레이터에서 employees.manager_id를 골라 확인하자.</p><div class="opts">
+      <button class="opt">12, 12, 6</button><button class="opt" data-correct>12, 11, 6</button><button class="opt">12, 11, 5</button><button class="opt">11, 11, 6</button>
+    </div><div class="quiz-exp">COUNT(*)는 행 수 12, COUNT(manager_id)는 대표의 NULL을 빼 11이다. COUNT(DISTINCT manager_id)는 서로 다른 상사 번호 1, 2, 3, 4, 5, 9의 6가지다. NULL은 DISTINCT로 셀 때도 빠진다. 11, 11, 6은 COUNT(*)도 NULL을 뺀다고 오해한 답이다.</div></div>
+
+    <div class="sim" id="sim-agg">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>집계 함수는 NULL을 어떻게 세나</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>열</span><div class="seg" id="ag-c"><button data-value="books.price" class="on">books.price</button><button data-value="members.email">members.email</button><button data-value="members.phone">members.phone</button><button data-value="employees.manager_id">employees.manager_id</button><button data-value="reviews.rating">reviews.rating</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <label class="cap" for="ag-w">WHERE 조건(비우면 모든 행)</label>
+        <textarea class="sql-input" id="ag-w" spellcheck="false" rows="1" aria-label="WHERE 조건"></textarea>
+        <div class="sql-row"><button class="btn primary" id="ag-run">집계하기</button><button class="btn" id="ag-none">조건 없음</button><button class="btn" id="ag-empty">빈 집합(1 = 0)</button></div>
+      </div>
+      <div class="sim-panel"><pre class="codebox gen-sql" id="ag-sql"></pre><div id="ag-out"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">NULL이라 빠진 행</span><span class="v" id="ag-o1">—</span></div>
+        <div class="stat"><span class="k">AVG vs SUM / COUNT(*)</span><span class="v" id="ag-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① books.price에서 COUNT(*)와 COUNT(price)의 차이 1이 가격 미정인 책이다. ② ‘빈 집합’을 누르면 COUNT는 0, SUM·AVG·MIN·MAX는 NULL이다. ③ members.email처럼 글자 열에는 SUM·AVG가 없으므로 COUNT·MIN·MAX만 계산한다. 글자의 MIN·MAX는 사전 순서(이 엔진은 코드 단위 순서)다. ④ WHERE에 <code>city = '서울'</code>(members)이나 <code>category_id = 3</code>(books)을 넣어 일부 행만 집계해 보자.</div>
+    </div>
+  </section>
+
+  <section id="case">
+    <h2>CASE: 값에 따라 갈래 나누기</h2>
+    <p>책을 가격대별로 나눠 진열하려 한다. SQL에서 “이 조건이면 이 값, 아니면 저 값”을 쓰는 식이 <code>CASE</code>다. <code>WHEN</code> 조건을 위에서부터 차례로 보며 <b>처음으로 TRUE가 되는</b> 갈래의 값을 고르고, 아무것도 TRUE가 아니면 <code>ELSE</code>의 값을, ELSE가 없으면 NULL을 돌려준다. 순서가 중요하다. 아래에서 3만 원 이상인 책은 첫째 갈래에서 걸리므로 둘째 갈래의 <code>price &gt;= 20000</code>까지 내려가지 않는다. 가격이 NULL인 책은 모든 WHEN이 UNKNOWN이라 ELSE로 간다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> <span class="k">CASE</span> <span class="k">WHEN</span> price &gt;= <span class="n">30000</span> <span class="k">THEN</span> <span class="s">'3만 원 이상'</span>
+            <span class="k">WHEN</span> price &gt;= <span class="n">20000</span> <span class="k">THEN</span> <span class="s">'2만 원대'</span>
+            <span class="k">WHEN</span> price &lt; <span class="n">20000</span> <span class="k">THEN</span> <span class="s">'2만 원 미만'</span>
+            <span class="k">ELSE</span> <span class="s">'미정'</span> <span class="k">END</span> <span class="k">AS</span> band,
+       COUNT(*) <span class="k">AS</span> n
+<span class="k">FROM</span> books
+<span class="k">GROUP</span> <span class="k">BY</span> band
+<span class="k">ORDER</span> <span class="k">BY</span> n <span class="k">DESC</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>band</th><th class="num">n</th></tr></thead><tbody><tr><td>2만 원 미만</td><td class="num">6</td></tr><tr><td>2만 원대</td><td class="num">5</td></tr><tr><td>3만 원 이상</td><td class="num">4</td></tr><tr><td>미정</td><td class="num">1</td></tr></tbody></table></div><div class="result-foot">4행</div>
+    <p>CASE는 SELECT 목록, WHERE, ORDER BY, 집계 함수 안 어디에나 쓸 수 있는 식이다. 특히 집계 안에 넣으면 한 번의 테이블 읽기로 여러 조건의 수를 셀 수 있다. 이것을 조건부 집계라고 한다. 표준 SQL과 PostgreSQL은 같은 일을 <code>FILTER (WHERE …)</code>로 더 읽기 쉽게 쓴다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> COUNT(*) <span class="k">AS</span> total,
+       COUNT(*) <span class="k">FILTER</span> (<span class="k">WHERE</span> status = <span class="s">'cancelled'</span>) <span class="k">AS</span> cancelled,
+       SUM(<span class="k">CASE</span> <span class="k">WHEN</span> status = <span class="s">'paid'</span> <span class="k">THEN</span> <span class="n">1</span> <span class="k">ELSE</span> <span class="n">0</span> <span class="k">END</span>) <span class="k">AS</span> paid
+<span class="k">FROM</span> orders</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">total</th><th class="num">cancelled</th><th class="num">paid</th></tr></thead><tbody><tr><td class="num">32</td><td class="num">3</td><td class="num">6</td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <p>전체 주문 32건 중 취소 3건, 결제만 된 주문 6건이 한 번에 나온다. 같은 숫자를 조건마다 따로 질의하면 테이블을 세 번 읽는다. <code>ELSE 0</code>을 빼면 조건에 맞는 행이 하나도 없을 때 SUM이 0이 아니라 NULL이 된다는 점도 앞 절의 규칙 그대로다.</p>
+  </section>
+
+  <section id="modify">
+    <h2>데이터 바꾸기와 테이블 만들기</h2>
+    <p>질의는 데이터를 읽기만 한다. 데이터를 바꾸는 문장은 셋이다. <code>INSERT</code>는 행을 넣고, <code>UPDATE</code>는 WHERE에 맞는 행의 열 값을 고치고, <code>DELETE</code>는 WHERE에 맞는 행을 지운다. PostgreSQL의 <code>RETURNING</code>을 붙이면 바뀐 행을 결과로 돌려받는다.</p>
+<pre class="codebox" data-sql><span class="k">UPDATE</span> books <span class="k">SET</span> price = price + <span class="n">1000</span>
+<span class="k">WHERE</span> book_id = <span class="n">1</span>
+<span class="k">RETURNING</span> book_id, title, price</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">book_id</th><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td class="num">1</td><td>처음 만나는 SQL</td><td class="num">23000</td></tr></tbody></table></div><div class="result-foot">1행 · 1행을 바꿨다</div>
+    <p>UPDATE와 DELETE에서 가장 비싼 실수는 <b>WHERE를 빠뜨리는 것</b>이다. <code>UPDATE books SET price = 0</code>은 오류 없이 16행 모두의 가격을 0으로 만든다. DBMS는 그것이 실수인지 알 수 없다. 그래서 바꾸기 전에 같은 WHERE로 SELECT를 먼저 돌려 몇 행이 걸리는지 확인하고, 트랜잭션(<a href="txn.html">15장</a>) 안에서 바꾼 뒤 결과를 보고 COMMIT하는 습관이 중요하다.</p>
+    <p>INSERT에서 열 목록을 쓰지 않은 열에는 기본값(DEFAULT)이, 기본값이 없으면 NULL이 들어간다. members의 grade는 기본값이 ‘일반’이다.</p>
+<pre class="codebox" data-sql><span class="k">INSERT</span> <span class="k">INTO</span> members (member_id, name, city, joined_at)
+<span class="k">VALUES</span> (<span class="n">13</span>, <span class="s">'새회원'</span>, <span class="s">'서울'</span>, <span class="s">'2025-07-01'</span>)
+<span class="k">RETURNING</span> *</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th>email</th><th>phone</th><th>city</th><th>joined_at</th><th>grade</th></tr></thead><tbody><tr><td class="num">13</td><td>새회원</td><td><span class="null">NULL</span></td><td><span class="null">NULL</span></td><td>서울</td><td>2025-07-01</td><td>일반</td></tr></tbody></table></div><div class="result-foot">1행 · 1행을 넣었다</div>
+    <p>테이블에 걸린 <span class="term">제약 조건</span><span class="en">(constraint)</span>은 잘못된 데이터가 들어오는 것을 막는다. 등급에 없는 값을 넣으면 CHECK 제약이, 주문이 남아 있는 회원을 지우면 외래 키의 RESTRICT가 문장 전체를 거부한다. 제약 위반이 나면 그 문장이 바꾸려던 행은 하나도 바뀌지 않는다.</p>
+<pre class="codebox" data-sql="err"><span class="k">INSERT</span> <span class="k">INTO</span> members <span class="k">VALUES</span> (<span class="n">14</span>, <span class="s">'김VIP'</span>, <span class="k">NULL</span>, <span class="k">NULL</span>, <span class="s">'서울'</span>, <span class="s">'2025-07-01'</span>, <span class="s">'VIP'</span>)</pre>
+<div class="sql-error">CHECK 위반(members_grade_check): 행 (14, '김VIP', NULL, NULL, '서울', '2025-07-01', …)이(가) 조건 grade IN ('일반', '실버', '골드')을(를) 만족하지 않는다</div>
+<pre class="codebox" data-sql="err"><span class="k">DELETE</span> <span class="k">FROM</span> members <span class="k">WHERE</span> member_id = <span class="n">1</span></pre>
+<div class="sql-error">외래 키 위반(orders_member_id_fkey): members.member_id = 1을(를) orders의 행 6개가 참조하고 있어 지울 수 없다(ON DELETE RESTRICT)</div>
+    <p>반대로 order_items의 외래 키는 ON DELETE CASCADE라서 주문을 지우면 그 주문의 상품 행도 함께 지워진다. 주문 101을 지우면 order_items는 55행에서 53행이 된다. 어느 쪽을 고를지는 설계의 문제다(<a href="relational.html">2장</a>).</p>
+<pre class="codebox" data-sql><span class="k">DELETE</span> <span class="k">FROM</span> orders <span class="k">WHERE</span> order_id = <span class="n">101</span>;
+<span class="k">SELECT</span> COUNT(*) <span class="k">AS</span> items_left <span class="k">FROM</span> order_items</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">items_left</th></tr></thead><tbody><tr><td class="num">53</td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <h3>CREATE TABLE과 자료형</h3>
+    <p>새 테이블을 만들 때 열마다 자료형과 제약을 정한다. 회원에게 주는 쿠폰 테이블을 만들어 보자. 같은 코드가 두 번 들어오면 UNIQUE 제약이 거부한다.</p>
+<pre class="codebox" data-sql="err"><span class="k">CREATE</span> <span class="k">TABLE</span> coupons (
+  coupon_id  <span class="k">INTEGER</span> <span class="k">PRIMARY</span> <span class="k">KEY</span>,
+  code       <span class="k">VARCHAR</span>(<span class="n">20</span>) <span class="k">NOT</span> <span class="k">NULL</span> <span class="k">UNIQUE</span>,
+  discount   <span class="k">INTEGER</span> <span class="k">NOT</span> <span class="k">NULL</span> <span class="k">CHECK</span> (discount <span class="k">BETWEEN</span> <span class="n">1</span> <span class="k">AND</span> <span class="n">50</span>),
+  member_id  <span class="k">INTEGER</span> <span class="k">REFERENCES</span> members (member_id),
+  expires_at <span class="k">DATE</span>
+);
+<span class="k">INSERT</span> <span class="k">INTO</span> coupons <span class="k">VALUES</span> (<span class="n">1</span>, <span class="s">'WELCOME'</span>, <span class="n">10</span>, <span class="n">1</span>, <span class="s">'2025-12-31'</span>);
+<span class="k">INSERT</span> <span class="k">INTO</span> coupons <span class="k">VALUES</span> (<span class="n">2</span>, <span class="s">'WELCOME'</span>, <span class="n">20</span>, <span class="n">2</span>, <span class="s">'2025-12-31'</span>)</pre>
+<div class="sql-error">UNIQUE 위반(coupons_code_key): coupons.code = 'WELCOME'인 행이 이미 있다</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>자료형</th><th>담는 것</th><th>고를 때 볼 점</th></tr></thead>
+      <tbody>
+        <tr><td><code>INTEGER</code>, <code>BIGINT</code></td><td>정수(4바이트, 8바이트)</td><td>INTEGER의 최댓값은 약 21억이다. 계속 늘어나는 id나 원 단위 누적 금액은 BIGINT를 고려한다.</td></tr>
+        <tr><td><code>NUMERIC(p, s)</code></td><td>십진 고정 소수점(정확)</td><td>돈처럼 오차가 허용되지 않는 값. 계산이 부동소수점보다 느리다.</td></tr>
+        <tr><td><code>REAL</code>, <code>DOUBLE PRECISION</code></td><td>이진 부동소수점(근삿값)</td><td>측정값·과학 계산. 0.1을 정확히 담지 못하므로 돈에 쓰지 않는다.</td></tr>
+        <tr><td><code>VARCHAR(n)</code>, <code>TEXT</code></td><td>문자열</td><td>PostgreSQL에서는 성능 차이가 없고 VARCHAR(n)은 길이 검사를 더한다.</td></tr>
+        <tr><td><code>DATE</code>, <code>TIMESTAMP</code></td><td>날짜, 날짜와 시각</td><td>날짜를 글자로 저장하면 비교·계산이 틀어지기 쉽다. 시간대가 있으면 PostgreSQL의 TIMESTAMPTZ를 쓴다.</td></tr>
+        <tr><td><code>BOOLEAN</code></td><td>TRUE, FALSE(와 NULL)</td><td>NULL을 허용하면 3값이 된다는 점을 기억한다.</td></tr>
+      </tbody>
+    </table></div>
+<pre class="codebox"><span class="c">-- PostgreSQL: 소수 리터럴은 NUMERIC이라 정확하다</span>
+<span class="k">SELECT</span> <span class="n">0.1</span> + <span class="n">0.2</span>;                                  <span class="c">-- 0.3</span>
+<span class="c">-- 이진 부동소수점으로 바꾸면 오차가 보인다</span>
+<span class="k">SELECT</span> <span class="n">0.1</span>::float8 + <span class="n">0.2</span>::float8;                  <span class="c">-- 0.30000000000000004</span></pre>
+    <p>이 책의 SQL 엔진은 브라우저의 JavaScript 수를 쓰므로 NUMERIC도 부동소수점처럼 계산한다. 그래서 엔진에서는 첫 줄도 0.30000000000000004가 나온다. 돈 계산의 정확성이 문제라면 실제 DBMS에서 NUMERIC을 쓰거나 원 단위 정수로 저장한다. 책다락의 가격이 정수(원)인 이유다.</p>
+
+    <div class="sim" id="sim-dml">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>데이터 바꾸기 실험실: WHERE를 빠뜨리면</h3></div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="dm-sql" spellcheck="false" rows="4" aria-label="SQL 입력">UPDATE books SET price = price + 1000
+WHERE category_id = 5
+RETURNING book_id, title, price</textarea>
+        <div class="sql-row"><button class="btn primary" id="dm-run">실행</button><button class="btn" id="dm-reset">처음 데이터로</button></div>
+        <div class="sql-row"><span class="hint">준비한 문장:</span><span id="dm-pre"></span></div>
+      </div>
+      <div class="sim-panel" id="dm-out"></div>
+      <div class="sim-panel"><div class="cap">처음 데이터와 비교한 변화</div><div class="diffs" id="dm-diff"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">실행한 문장</span><span class="v" id="dm-o1">0</span></div>
+        <div class="stat"><span class="k">처음과 달라진 행</span><span class="v" id="dm-o2">0</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 이 실험실의 데이터는 ‘처음 데이터로’를 누르기 전까지 이어진다. ① ‘WHERE 빠진 UPDATE’를 실행하고 변화 표에서 books가 몇 행 바뀌었는지 보자. ② 등급이 ‘VIP’인 회원 넣기, 주문이 있는 회원 지우기는 제약 위반으로 거부되고 변화가 없다. ③ 주문 101 지우기는 CASCADE로 order_items의 행까지 지운다. ④ <code>SELECT</code>를 실행해 바뀐 데이터를 직접 확인해도 된다. 변화는 기본 키가 같은 행끼리 값이 다르면 ‘바뀜’, 한쪽에만 있으면 ‘추가’·‘삭제’로 센다.</div>
+    </div>
+    <ol class="steps-box">
+      <li><b>먼저 SELECT로 본다.</b> 바꿀 UPDATE·DELETE의 WHERE를 그대로 붙인 <code>SELECT COUNT(*)</code>로 걸리는 행 수가 예상과 같은지 확인한다.</li>
+      <li><b>트랜잭션 안에서 바꾼다.</b> <code>BEGIN</code> 뒤에 바꾸고, <code>RETURNING</code>이나 SELECT로 결과를 확인한 다음 COMMIT한다. 이상하면 ROLLBACK한다.</li>
+      <li><b>기본 키로 좁힌다.</b> 한 행을 고칠 때는 이름이나 날짜가 아니라 기본 키로 고른다. 이름은 겹칠 수 있다.</li>
+      <li><b>제약을 믿고, 제약으로 지킨다.</b> 애플리케이션 코드의 검사는 우회될 수 있다. 꼭 지켜야 하는 규칙은 NOT NULL·CHECK·UNIQUE·외래 키로 데이터베이스에 둔다.</li>
+      <li><b>대량 변경은 나눠서 한다.</b> 수백만 행을 한 문장으로 바꾸면 잠금과 로그가 커진다(<a href="locking.html">16장</a>, <a href="recovery.html">18장</a>). 키 범위로 나눠 여러 번에 걸쳐 바꾼다.</li>
+    </ol>
+  </section>
+
+  <section id="practice">
+    <h2>결과표를 보고 SQL 쓰기</h2>
+    <p>SQL을 익히는 가장 빠른 길은 원하는 결과표를 먼저 정하고 그것을 만드는 질의를 쓰는 것이다. 질의를 쓸 때는 논리적 처리 순서를 따라 생각하면 길을 잃지 않는다.</p>
+    <ol class="steps-box">
+      <li><b>결과의 한 행이 무엇인지 정한다.</b> 책 한 권인가, 회원 한 명인가, 달 하나인가. 한 행이 무엇이냐가 GROUP BY를 정한다.</li>
+      <li><b>FROM:</b> 그 정보가 어느 테이블에 있는지 고른다. 이 장의 문제는 모두 테이블 하나로 풀린다.</li>
+      <li><b>WHERE:</b> 묶기 전에 버릴 행을 거른다. NULL인 행이 조건에서 어떻게 되는지 따져 본다.</li>
+      <li><b>GROUP BY·HAVING:</b> 한 행이 여러 원래 행을 대표하면 묶고, 그룹 단위 조건은 HAVING에 둔다.</li>
+      <li><b>SELECT:</b> 보여 줄 열과 식을 쓰고 별칭을 붙인다.</li>
+      <li><b>ORDER BY·LIMIT:</b> 순서가 결과의 일부일 때만 정렬하고, 동점을 깰 유일한 열을 덧붙인다.</li>
+    </ol>
+    <div class="sim" id="sim-write">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 결과표를 만드는 SQL을 써라</h3></div>
+      <div class="sim-panel">
+        <p class="prob" id="wr-prob"></p>
+        <div class="cap">만들어야 할 결과</div>
+        <div id="wr-target"></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="wr-sql" spellcheck="false" rows="5" aria-label="내 SQL">SELECT </textarea>
+        <div class="sql-row"><button class="btn primary" id="wr-check">채점 (Ctrl+Enter)</button><button class="btn" id="wr-hint">힌트</button><button class="btn" id="wr-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="wr-msg">결과표를 보고 SQL을 써 보자. 열 이름은 달라도 되고, 문제에 순서가 없으면 행 순서는 보지 않는다.</div>
+      <div class="sim-panel" id="wr-mine"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="wr-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="wr-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 내 질의의 결과를 정답 질의의 결과와 비교한다. 열의 개수와 행(중복 포함)이 같으면 정답이고, 문제에 “순서대로”가 있으면 행 순서까지 비교한다. SQL이 정답과 달라도 결과가 같으면 정답이다. 틀리면 무엇이 다른지(열 수, 행 수, 없는 행) 알려 준다. 힌트는 정답 질의 하나를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>SELECT 문은 FROM(어디서) → WHERE(어떤 행) → SELECT(어떤 열)로 읽는다. SQL 결과는 기본이 백 의미라 중복을 없애려면 DISTINCT를 쓰고, 순서가 필요하면 ORDER BY를 쓴다.</li>
+    <li>AND가 OR보다 먼저 묶인다. BETWEEN은 양 끝을 포함하고, LIKE의 %는 0글자 이상, _는 한 글자다.</li>
+    <li>NULL과의 비교는 UNKNOWN이고 WHERE는 TRUE인 행만 남긴다. <code>= NULL</code> 대신 IS NULL을 쓰고, <code>col &lt;&gt; 값</code>이 NULL인 행을 조용히 뺀다는 것을 기억한다.</li>
+    <li>PostgreSQL은 NULL을 가장 큰 값으로 정렬한다(DESC면 맨 앞). 정렬 키에 동점이 있으면 순서와 LIMIT 결과가 정해지지 않으므로 유일한 열을 덧붙인다.</li>
+    <li>논리적 처리 순서는 FROM → WHERE → GROUP BY → HAVING → SELECT → DISTINCT → ORDER BY → LIMIT이다. 그래서 WHERE에서는 별칭과 집계를 못 쓰고 ORDER BY에서는 별칭을 쓴다. 실제 실행 순서는 옵티마이저가 정한다.</li>
+    <li>COUNT(*)만 NULL을 센다. AVG는 NULL을 뺀 행으로 나누고, 빈 집합의 SUM·AVG·MAX는 0이 아니라 NULL이다.</li>
+    <li>WHERE는 묶기 전에 행을, HAVING은 묶은 뒤에 그룹을 거른다. GROUP BY 뒤의 SELECT에는 묶은 열과 집계만 쓸 수 있다.</li>
+    <li>UPDATE·DELETE는 같은 WHERE의 SELECT로 먼저 확인하고 트랜잭션 안에서 실행한다. 지켜야 할 규칙은 NOT NULL·CHECK·UNIQUE·외래 키 제약으로 데이터베이스에 둔다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>members 12명 중 email이 NULL인 회원은 2명이다. <code>SELECT COUNT(*) FROM members WHERE email &lt;&gt; 'haneul@example.com'</code>의 결과는? (haneul@example.com은 한 명의 이메일이다.)</p><div class="opts">
+      <button class="opt">11</button><button class="opt" data-correct>9</button><button class="opt">10</button><button class="opt">12</button>
+    </div><div class="quiz-exp">이메일이 haneul@example.com인 1명은 FALSE, 이메일이 NULL인 2명은 UNKNOWN이라 모두 빠진다. 12 − 1 − 2 = 9다. 11은 NULL을 잊은 답이고, 10은 NULL만 빼고 김하늘을 잊은 답이다.</div></div>
+    <div class="quiz-q"><p>다음 질의는 오류가 난다. 가장 알맞은 고침은? <code>SELECT member_id, COUNT(*) AS n FROM orders WHERE n &gt;= 3 GROUP BY member_id</code></p><div class="opts">
+      <button class="opt">GROUP BY를 WHERE 앞에 쓴다</button><button class="opt">WHERE n &gt;= 3을 WHERE COUNT(*) &gt;= 3으로 바꾼다</button><button class="opt">SELECT 목록에서 AS n을 지운다</button><button class="opt" data-correct>WHERE n &gt;= 3을 지우고 HAVING COUNT(*) &gt;= 3을 GROUP BY 뒤에 쓴다</button>
+    </div><div class="quiz-exp">WHERE는 GROUP BY와 SELECT보다 먼저 처리되므로 별칭 n도, 집계 COUNT(*)도 아직 없다. 그룹에 대한 조건은 묶은 뒤에 처리되는 HAVING에 쓴다. 절의 순서는 문법으로 정해져 있어 GROUP BY를 WHERE 앞에 쓸 수 없다.</div></div>
+    <div class="quiz-q"><p>PostgreSQL에서 <code>SELECT title FROM books ORDER BY price DESC LIMIT 1</code>이 가격이 NULL인 책을 돌려줬다. 가장 비싼 책을 얻으려면?</p><div class="opts">
+      <button class="opt" data-correct>ORDER BY price DESC NULLS LAST로 쓰거나 WHERE price IS NOT NULL을 더한다</button><button class="opt">ORDER BY price ASC로 바꾼다</button><button class="opt">LIMIT 1을 LIMIT 2로 바꾼다</button><button class="opt">ORDER BY MAX(price)로 바꾼다</button>
+    </div><div class="quiz-exp">PostgreSQL은 NULL을 가장 큰 값으로 보아 DESC에서 맨 앞에 둔다. NULLS LAST로 위치를 바꾸거나 NULL을 걸러야 한다. ASC로 바꾸면 가장 싼 책이 나오고, LIMIT 2는 NULL 책이 여전히 섞인다. ORDER BY에 집계를 쓰면 GROUP BY 없이 전체가 한 그룹이 되어 title을 쓸 수 없다.</div></div>
+    <div class="quiz-q"><p>books 16권 중 가격 NULL이 1권, 나머지 15권의 가격 합이 340000원이다. <code>SELECT AVG(price) FROM books</code>의 값은 어느 식과 같은가?</p><div class="opts">
+      <button class="opt">340000 / 16</button><button class="opt" data-correct>340000 / 15</button><button class="opt">NULL. 하나라도 NULL이면 결과가 NULL이다</button><button class="opt">0. NULL은 0으로 계산한다</button>
+    </div><div class="quiz-exp">집계 함수는 COUNT(*)를 빼고 NULL을 건너뛴다. AVG는 NULL이 아닌 15개 값의 평균이다. 산술식 price + 1처럼 행 하나 안에서는 NULL이 결과를 NULL로 만들지만, 집계는 NULL을 뺀다. 16으로 나누려면 AVG(COALESCE(price, 0))를 쓴다.</div></div>
+    <div class="quiz-q"><p>다음 중 논리적 처리 순서로 <b>가장 늦게</b> 처리되는 절은?</p><div class="opts">
+      <button class="opt">SELECT</button><button class="opt">HAVING</button><button class="opt" data-correct>ORDER BY</button><button class="opt">GROUP BY</button>
+    </div><div class="quiz-exp">순서는 FROM → WHERE → GROUP BY → HAVING → SELECT → DISTINCT → ORDER BY → LIMIT이다. 보기 중에서는 ORDER BY가 가장 늦다. 그래서 ORDER BY에서는 SELECT의 별칭을 쓸 수 있다. SELECT는 맨 앞에 쓰지만 HAVING 다음에 처리된다.</div></div>
+    <div class="quiz-q"><p>신입 개발자가 운영 DB에서 <code>UPDATE members SET grade = '골드'</code>를 실행해 “12행을 바꿨다”는 메시지를 받았다. 원래 의도는 회원 4번 한 명이었다. 이 사고를 막는 가장 효과적인 습관은?</p><div class="opts">
+      <button class="opt">UPDATE 대신 DELETE 후 INSERT를 쓴다</button><button class="opt">grade 열에 CHECK 제약을 건다</button><button class="opt">UPDATE 뒤에 ORDER BY를 붙인다</button><button class="opt" data-correct>같은 WHERE의 SELECT로 대상 행 수를 먼저 확인하고, 트랜잭션 안에서 실행해 결과를 본 뒤 COMMIT한다</button>
+    </div><div class="quiz-exp">WHERE가 빠진 UPDATE는 문법상 올바르므로 DBMS가 막지 않는다. ‘골드’는 CHECK가 허용하는 값이라 제약도 소용없다. 먼저 SELECT로 걸리는 행 수를 보고, BEGIN 안에서 실행한 뒤 이상하면 ROLLBACK하는 습관이 사고를 막는다.</div></div>
+    <div class="quiz-q"><p><code>SELECT CASE WHEN price &gt;= 20000 THEN 'A' WHEN price &gt;= 30000 THEN 'B' ELSE 'C' END FROM books WHERE book_id = 11</code>의 결과는? (책 11의 가격은 35000원이다.)</p><div class="opts">
+      <button class="opt" data-correct>'A'</button><button class="opt">'B'</button><button class="opt">'A'와 'B' 두 행</button><button class="opt">'C'</button>
+    </div><div class="quiz-exp">CASE는 위에서부터 처음으로 TRUE가 되는 갈래 하나만 고른다. 35000 ≥ 20000이 먼저 TRUE이므로 'A'이고, 둘째 갈래는 보지 않는다. 의도대로 나누려면 큰 기준(30000)을 먼저 써야 한다. CASE는 식이라 행 수를 늘리지 않는다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const onCtrlEnter = (el, f) => el.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); f(); } });
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 조건 cond를 행마다 TRUE·FALSE·UNKNOWN으로 판정한다. 판정은 SQL 엔진의 CASE로 계산한다.
+  function classify3(db, table, cols, cond) {
+    const c = String(cond || "").trim();
+    if (!c) return { ok: false, error: "조건이 비었다" };
+    const sql = `SELECT ${cols.join(", ")}, CASE WHEN (${c}) THEN 'TRUE' WHEN NOT (${c}) THEN 'FALSE' ELSE 'UNKNOWN' END AS 판정 FROM ${table}`;
+    const r = DB.sql(sql, db);
+    if (!r.ok) return { ok: false, error: r.error };
+    const labels = r.rows.map((row) => row[row.length - 1]);
+    const counts = { T: 0, F: 0, U: 0 };
+    labels.forEach((l) => { counts[l === "TRUE" ? "T" : l === "FALSE" ? "F" : "U"]++; });
+    return { ok: true, columns: r.columns, rows: r.rows, labels, counts };
+  }
+  // 정렬된 키 배열에서 OFFSET·LIMIT로 자를 때 경계 양쪽에 동점이 걸리는지
+  function boundaryTie(keys, offset, limit) {
+    const n = keys.length, a = Math.min(offset, n), b = Math.min(offset + limit, n);
+    const same = (i, j) => i >= 0 && j < n && i < n && j >= 0 && keys[i] === keys[j];
+    return { start: a > 0 && a < n && same(a - 1, a), end: b > a && b < n && same(b - 1, b) };
+  }
+  function sortSQL(key, dir, nulls, tiebreak) {
+    return `SELECT book_id, title, ${key === "price" ? "price" : key + ", price"} FROM books ORDER BY ${key} ${dir}${nulls ? " " + nulls : ""}${tiebreak ? ", book_id" : ""}`;
+  }
+  // 집계 시뮬레이터의 SQL
+  function aggSQL(table, col, isNum, where) {
+    const w = String(where || "").trim();
+    const list = [`COUNT(*) AS count_star`, `COUNT(${col}) AS count_col`, `COUNT(DISTINCT ${col}) AS count_distinct`]
+      .concat(isNum ? [`SUM(${col}) AS sum`, `AVG(${col}) AS avg`] : [], [`MIN(${col}) AS min`, `MAX(${col}) AS max`]);
+    return `SELECT ${list.join(", ")}\nFROM ${table}${w ? "\nWHERE " + w : ""}`;
+  }
+  // 기본 키 열 번호 pk로 두 행 집합을 비교한다
+  function tableDiff(before, after, pk) {
+    const key = (r) => pk.map((i) => JSON.stringify(r[i])).join("|");
+    const B = new Map(before.map((r) => [key(r), r])), A = new Map(after.map((r) => [key(r), r]));
+    let added = 0, removed = 0, changed = 0;
+    A.forEach((r, k) => { if (!B.has(k)) added++; else if (JSON.stringify(B.get(k)) !== JSON.stringify(r)) changed++; });
+    B.forEach((r, k) => { if (!A.has(k)) removed++; });
+    return { added, removed, changed };
+  }
+  // 직접 해보기 문제: [설명, 정답 SQL, 순서 비교 여부]
+  function practiceProblems() {
+    return [
+      ["부산에 사는 회원의 <b>이름과 등급</b>을 구하라.", "SELECT name, grade FROM members WHERE city = '부산'", false],
+      ["이메일을 등록하지 않은 회원의 <b>member_id와 이름</b>을 구하라.", "SELECT member_id, name FROM members WHERE email IS NULL", false],
+      ["가격이 20,000원 이상 30,000원 이하인 책의 <b>제목과 가격</b>을 <b>가격이 높은 순서대로</b>, 가격이 같으면 제목 순서대로 보여라.", "SELECT title, price FROM books WHERE price BETWEEN 20000 AND 30000 ORDER BY price DESC, title", true],
+      ["주문 상태(status)별 <b>주문 수</b>를 구하라.", "SELECT status, COUNT(*) FROM orders GROUP BY status", false],
+      ["취소되지 않은 주문이 <b>3건 이상</b>인 회원의 member_id와 그 주문 수를 구하라.", "SELECT member_id, COUNT(*) FROM orders WHERE status <> 'cancelled' GROUP BY member_id HAVING COUNT(*) >= 3", false],
+      ["분류(category_id)별로 <b>책 수와 가장 비싼 가격</b>을 구하라. 가격이 정해지지 않은 책도 책 수에는 센다.", "SELECT category_id, COUNT(*), MAX(price) FROM books GROUP BY category_id", false],
+      ["2025년 3월(3월 1일~31일)에 들어온 <b>주문 수</b> 하나를 구하라.", "SELECT COUNT(*) FROM orders WHERE ordered_at BETWEEN '2025-03-01' AND '2025-03-31'", false],
+      ["order_items에서 주문별 금액 합계(qty × unit_price)가 큰 <b>상위 3개 주문</b>의 order_id와 합계를 <b>합계가 큰 순서대로</b>, 같으면 order_id 순서대로 보여라.", "SELECT order_id, SUM(qty * unit_price) AS total FROM order_items GROUP BY order_id ORDER BY total DESC, order_id LIMIT 3", true],
+      ["책을 가격대로 나눠 <b>가격대별 권수</b>를 구하라. 가격대는 '3만 원 이상', '2만 원대', '2만 원 미만', 가격이 없으면 '미정'이다.", "SELECT CASE WHEN price >= 30000 THEN '3만 원 이상' WHEN price >= 20000 THEN '2만 원대' WHEN price < 20000 THEN '2만 원 미만' ELSE '미정' END AS band, COUNT(*) FROM books GROUP BY band", false],
+    ];
+  }
+  // 내 SQL의 결과를 정답 SQL의 결과와 비교한다(새 예제 데이터에서 각각 실행)
+  function judgeSQL(mine, answer, ordered) {
+    if (!String(mine || "").trim()) return { ok: false, reason: "SQL을 먼저 써야 한다" };
+    const a = DB.sql(mine, DB.sample()), b = DB.sql(answer, DB.sample());
+    if (a.ok && (!a.columns || !a.columns.length)) return { ok: false, reason: "결과표를 돌려주는 SELECT 문을 써야 한다" };
+    return DB.sameResult(a, b, { ordered: !!ordered });
+  }
+  // trace 단계 하나를 그릴 결과 객체로 바꾼다. GROUP BY 단계에는 그룹 번호 열을 앞에 붙인다.
+  function stageView(st) {
+    if (st.step === "GROUP BY" && st.groupOf) return { ok: true, columns: ["그룹"].concat(st.columns), rows: st.rows.map((r, i) => [st.groupOf[i] + 1].concat(r)), rowCount: st.rowCount };
+    return { ok: true, columns: st.columns, rows: st.rows, rowCount: st.rows.length };
+  }
+
+  /* ---------- SQL 놀이터 ---------- */
+  {
+    const TABLES = ["members", "books", "orders", "order_items", "publishers", "authors", "book_authors", "categories", "reviews", "employees", "warehouses", "stock"];
+    const base = DB.sample();
+    const chips = $("pl-tables"), info = $("pl-info"), ta = $("pl-sql");
+    chips.innerHTML = TABLES.map((t) => `<button class="btn" data-t="${t}">${t}</button>`).join("");
+    const showInfo = (t) => {
+      const I = DB.sampleInfo[t], T = base.tables[t];
+      [...chips.children].forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+      info.innerHTML = `<b>${t}</b> · ${esc(I.desc)} · ${T.rows.length}행<br>` + Object.keys(I.columns).map((c) => `<code>${c}</code> ${esc(I.columns[c])}`).join(" · ");
+    };
+    const run = () => {
+      const r = DB.sql(ta.value, DB.sample(), { maxRows: 200 });
+      $("pl-out").innerHTML = DB.renderResult(r, { maxRows: 30 });
+      ST.stat("pl-o1", r.ok ? (r.columns && r.columns.length ? r.rowCount + "행" : "—") : "—");
+      ST.stat("pl-o2", r.ok && r.stats ? r.stats.rowsScanned + "행" : "—");
+      ST.stat("pl-o3", r.ok ? "성공" : "오류");
+    };
+    chips.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; showInfo(b.dataset.t); ta.value = `SELECT *\nFROM ${b.dataset.t}\nLIMIT 10`; run(); });
+    const EX = { "pl-e1": "SELECT member_id, name, joined_at\nFROM members\nWHERE city = '서울'\nORDER BY joined_at", "pl-e2": "SELECT title, price\nFROM books\nWHERE price >= 20000 AND price < 30000\nORDER BY price", "pl-e3": "SELECT titel, price\nFROM book\nWHERE price > 20000" };
+    Object.keys(EX).forEach((id) => { $(id).onclick = () => { ta.value = EX[id]; run(); }; });
+    $("pl-run").onclick = run; onCtrlEnter(ta, run);
+    showInfo("members"); run();
+  }
+
+  /* ---------- 3값 판정 ---------- */
+  {
+    const COLS = { members: ["member_id", "name", "email", "phone", "city"], books: ["book_id", "title", "price"], employees: ["employee_id", "name", "manager_id", "salary"] };
+    const PRE = {
+      members: ["email = NULL", "email IS NULL", "phone <> '010-0000-0001'", "city = '서울' OR phone IS NULL"],
+      books: ["price > 20000", "NOT (price > 20000)", "price > 20000 OR price <= 20000", "price IN (22000, NULL)"],
+      employees: ["manager_id <> 1", "manager_id = manager_id", "salary > 5000 AND manager_id IS NOT NULL"],
+    };
+    const ta = $("tv-sql");
+    let t = "members";
+    const pre = () => { $("tv-pre").innerHTML = PRE[t].map((p, i) => `<button class="btn" data-i="${i}">${esc(p)}</button>`).join(" "); };
+    const run = () => {
+      const db = DB.sample(), res = classify3(db, t, COLS[t], ta.value);
+      if (!res.ok) { $("tv-out").innerHTML = `<div class="sql-error">${esc(res.error)}</div>`; ["tv-o1", "tv-o2", "tv-o3", "tv-o4"].forEach((id) => ST.stat(id, "—")); return; }
+      const hl = new Set(res.labels.map((l, i) => (l === "TRUE" ? i : -1)).filter((i) => i >= 0));
+      const html = DB.renderResult(res, { maxRows: 30, highlight: hl }).replace(/<td>(TRUE|FALSE|UNKNOWN)<\/td><\/tr>/g, (m, v) => `<td class="v-${v[0]}">${v}</td></tr>`);
+      $("tv-out").innerHTML = html;
+      const w = DB.sql(`SELECT COUNT(*) FROM ${t} WHERE ${ta.value}`, db), wn = DB.sql(`SELECT COUNT(*) FROM ${t} WHERE NOT (${ta.value})`, db);
+      const n = res.rows.length, a = w.ok ? w.rows[0][0] : 0, b = wn.ok ? wn.rows[0][0] : 0;
+      ST.stat("tv-o1", `${res.counts.T} / ${res.counts.F} / ${res.counts.U}`);
+      ST.stat("tv-o2", `${a}행`); ST.stat("tv-o3", `${b}행`);
+      ST.stat("tv-o4", `${n - a - b}행 (전체 ${n}행)`);
+    };
+    const seg = ST.seg("tv-t", (v) => { t = v; pre(); ta.value = PRE[t][t === "members" ? 2 : 0]; run(); });
+    $("tv-pre").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; ta.value = PRE[t][+b.dataset.i]; run(); });
+    $("tv-run").onclick = run; onCtrlEnter(ta, run);
+    pre(); run(); void seg;
+  }
+
+  /* ---------- 정렬과 LIMIT ---------- */
+  {
+    const out = $("so-out");
+    let key, dir, nulls, lim, off;
+    const draw = () => {
+      if (!lim) return;
+      const tb = $("so-tb").checked, sql = sortSQL(key(), dir(), nulls(), tb), L = lim(), O = off();
+      $("so-sql").textContent = sql + `\nLIMIT ${L}${O ? ` OFFSET ${O}` : ""}`;
+      const r = DB.sql(sql, DB.sample());
+      if (!r.ok) { out.innerHTML = DB.renderResult(r); return; }
+      const ki = r.columns.indexOf(key()), keys = r.rows.map((row) => (tb ? JSON.stringify([row[ki], row[0]]) : JSON.stringify(row[ki])));
+      const tie = boundaryTie(keys, O, L), n = r.rows.length, a = Math.min(O, n), b = Math.min(O + L, n);
+      const mark = (i) => [i >= a && i < b ? "결과" : "", (tie.start && (i === a - 1 || i === a) && keys[i] === keys[a]) || (tie.end && (i === b - 1 || i === b) && keys[i] === keys[b - 1]) ? "경계 동점" : ""].filter(Boolean).join(" · ");
+      const view = { ok: true, columns: ["순위"].concat(r.columns, ["표시"]), rows: r.rows.map((row, i) => [i + 1].concat(row, [mark(i)])), rowCount: n };
+      const hl = new Set(); for (let i = a; i < b; i++) hl.add(i);
+      out.innerHTML = DB.renderResult(view, { maxRows: 20, highlight: hl });
+      ST.stat("so-o1", `${b - a}행`);
+      ST.stat("so-o2", tie.start || tie.end ? `<span style="color:var(--warn)">있음 · ${tie.start ? "시작" : ""}${tie.start && tie.end ? "·" : ""}${tie.end ? "끝" : ""} 경계</span>` : "없음 · 결과가 하나로 정해진다");
+    };
+    key = ST.seg("so-k", draw); dir = ST.seg("so-d", draw); nulls = ST.seg("so-n", draw);
+    lim = ST.range("so-l", (v) => String(v), draw); off = ST.range("so-o", (v) => String(v), draw);
+    $("so-tb").addEventListener("change", draw);
+    draw();
+  }
+
+  /* ---------- 논리적 처리 순서 ---------- */
+  {
+    const ORDER = ["FROM", "WHERE", "GROUP BY", "HAVING", "SELECT", "DISTINCT", "ORDER BY", "LIMIT"];
+    const WRITTEN = { SELECT: 1, DISTINCT: 1, FROM: 2, WHERE: 3, "GROUP BY": 4, HAVING: 5, "ORDER BY": 6, LIMIT: 7 };
+    const ta = $("sg-sql"), view = $("sg-view");
+    let res = null, sp = null;
+    const lines = [...$("sg-code").querySelectorAll(".ln")];
+    const show = (k) => {
+      if (!res || !res.ok || !res.stages) {
+        lines.forEach((el) => el.classList.remove("on"));
+        view.innerHTML = res && !res.ok ? DB.renderResult(res) : `<div class="sql-msg">${esc((res && res.traceNote) || "SELECT 한 블록만 단계로 나눠 볼 수 있다")}</div>`;
+        $("sg-vars").innerHTML = ""; ["sg-o1", "sg-o2", "sg-o3"].forEach((id) => ST.stat(id, "—"));
+        return;
+      }
+      const st = res.stages[Math.min(k, res.stages.length - 1)], idx = ORDER.indexOf(st.step);
+      lines.forEach((el, i) => { el.classList.toggle("on", i === idx); el.style.opacity = res.stages[i] && res.stages[i].skipped ? ".45" : ""; });
+      const v = stageView(st), hl = new Set();
+      if (st.groupOf) st.groupOf.forEach((g, i) => { if (g % 2 === 0) hl.add(i); });
+      view.innerHTML = st.skipped ? `<div class="sql-msg">${esc(st.note)}</div>` + DB.renderResult(v, { maxRows: 12 }) : DB.renderResult(v, { maxRows: 12, highlight: hl });
+      $("sg-vars").innerHTML = `<span>단계 <b>${idx + 1}. ${st.step}</b></span><span>${esc(st.note)}</span>`;
+      ST.stat("sg-o1", st.step === "GROUP BY" && st.groups ? `${st.groups.length}개 그룹 (${st.rowCount}행)` : st.step === "HAVING" && st.kept != null ? `${st.rowCount}개 그룹` : `${st.rowCount}행`);
+      ST.stat("sg-o2", `${st.step}: 쓰기 ${WRITTEN[st.step]}번째 · 처리 ${idx + 1}번째`);
+      ST.stat("sg-o3", `${res.rowCount}행`);
+    };
+    const record = () => { res = DB.sql(ta.value, DB.sample(), { trace: true }); if (sp) { sp.reset(); show(0); } };
+    record();
+    sp = ST.stepper("sg-step", { total: () => (res && res.ok && res.stages ? res.stages.length - 1 : 0), onStep: show, speed: 1 });
+    const EX = {
+      "sg-e1": "SELECT category_id, COUNT(*) AS n, ROUND(AVG(price)) AS avg_price\nFROM books\nWHERE pub_date >= '2022-01-01'\nGROUP BY category_id\nHAVING COUNT(*)가 2 이상인 4개 그룹",
+      "sg-e2": "SELECT DISTINCT city\nFROM members\nWHERE grade <> '일반'\nORDER BY city",
+      "sg-e3": "SELECT member_id, COUNT(*) AS n\nFROM orders\nWHERE status <> 'cancelled'\nGROUP BY member_id\nHAVING COUNT(*) >= 3\nORDER BY n DESC, member_id",
+    };
+    Object.keys(EX).forEach((id) => { $(id).onclick = () => { ta.value = EX[id]; record(); }; });
+    $("sg-run").onclick = record; onCtrlEnter(ta, record);
+  }
+
+  /* ---------- 집계와 NULL ---------- */
+  {
+    const NUM = { "books.price": true, "members.email": false, "members.phone": false, "employees.manager_id": true, "reviews.rating": true };
+    const w = $("ag-w");
+    let col;
+    const run = () => {
+      if (!col) return;
+      const [t, c] = col().split("."), sql = aggSQL(t, c, NUM[col()], w.value), r = DB.sql(sql, DB.sample());
+      $("ag-sql").textContent = sql;
+      $("ag-out").innerHTML = DB.renderResult(r);
+      if (!r.ok) { ST.stat("ag-o1", "—"); ST.stat("ag-o2", "—"); return; }
+      const row = r.rows[0];
+      ST.stat("ag-o1", `${row[0] - row[1]}행 (COUNT(*) ${row[0]} − COUNT(${c}) ${row[1]})`);
+      if (NUM[col()]) {
+        const sum = row[3], avg = row[4];
+        ST.stat("ag-o2", row[0] === 0 ? "행이 없어 AVG는 NULL" : `${avg == null ? "NULL" : ST.num(avg, 2)} vs ${sum == null ? "NULL" : ST.num(sum / row[0], 2)}`);
+      } else ST.stat("ag-o2", "글자 열이라 계산하지 않는다");
+    };
+    col = ST.seg("ag-c", () => { w.value = ""; run(); });
+    $("ag-none").onclick = () => { w.value = ""; run(); };
+    $("ag-empty").onclick = () => { w.value = "1 = 0"; run(); };
+    $("ag-run").onclick = run; onCtrlEnter(w, run);
+    run();
+  }
+
+  /* ---------- 데이터 바꾸기 실험실 ---------- */
+  {
+    const ORIG = DB.sample();
+    let db = DB.cloneDB(ORIG), count = 0;
+    const ta = $("dm-sql");
+    const PRE = [
+      ["WHERE 빠진 UPDATE", "UPDATE books SET price = 0"],
+      ["VIP 회원 넣기", "INSERT INTO members VALUES (13, '김VIP', NULL, NULL, '서울', '2025-07-01', 'VIP')"],
+      ["주문이 있는 회원 지우기", "DELETE FROM members WHERE member_id = 1"],
+      ["주문 101 지우기", "DELETE FROM orders WHERE order_id = 101"],
+      ["확인: 남은 주문 상품 수", "SELECT COUNT(*) FROM order_items"],
+      ["트랜잭션으로 되돌리기", "BEGIN;\nDELETE FROM reviews;\nROLLBACK;\nSELECT COUNT(*) FROM reviews"],
+    ];
+    $("dm-pre").innerHTML = PRE.map((p, i) => `<button class="btn" data-i="${i}">${p[0]}</button>`).join(" ");
+    const diff = () => {
+      let total = 0;
+      const lines = Object.keys(db.tables).map((t) => {
+        const after = db.tables[t], before = ORIG.tables[t];
+        if (!before) { total += after.rows.length; return `<div><b>${t}</b> <span class="add">새 표 · ${after.rows.length}행</span></div>`; }
+        const pk = (after.pk && after.pk.length ? after.pk : after.columns.map((c) => c.name)).map((c) => after.columns.findIndex((x) => x.name === c));
+        const d = tableDiff(before.rows, after.rows, pk);
+        if (!d.added && !d.removed && !d.changed) return "";
+        total += d.added + d.removed + d.changed;
+        return `<div><b>${t}</b> ${before.rows.length}행 → ${after.rows.length}행 · <span class="add">추가 ${d.added}</span> · <span class="del">삭제 ${d.removed}</span> · <span class="chg">바뀜 ${d.changed}</span></div>`;
+      }).join("");
+      $("dm-diff").innerHTML = lines || "<div>처음 데이터와 같다</div>";
+      ST.stat("dm-o2", `${total}행`);
+    };
+    const run = () => {
+      const r = DB.sql(ta.value, db, { maxRows: 100 });
+      count++;
+      $("dm-out").innerHTML = DB.renderResult(r, { maxRows: 20 });
+      ST.stat("dm-o1", `${count}번`);
+      diff();
+    };
+    $("dm-pre").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; ta.value = PRE[+b.dataset.i][1]; run(); });
+    $("dm-run").onclick = run; onCtrlEnter(ta, run);
+    $("dm-reset").onclick = () => { db = DB.cloneDB(ORIG); count = 0; $("dm-out").innerHTML = '<div class="sql-msg">처음 데이터로 되돌렸다</div>'; ST.stat("dm-o1", "0번"); diff(); };
+    diff();
+  }
+
+  /* ---------- 직접 해보기: 결과표 만들기 ---------- */
+  {
+    const P = practiceProblems(), ta = $("wr-sql"), msg = $("wr-msg");
+    let cur = 0, right = 0, tries = 0, solved = false;
+    const load = (i) => {
+      cur = (i + P.length) % P.length; solved = false;
+      const [desc, ans, ord] = P[cur];
+      $("wr-prob").innerHTML = `${cur + 1}. ${desc}${ord ? " (행 순서도 맞아야 한다)" : ""}`;
+      $("wr-target").innerHTML = DB.renderResult(DB.sql(ans, DB.sample()), { maxRows: 20 });
+      ta.value = "SELECT "; $("wr-mine").innerHTML = "";
+      msg.className = "practice-msg"; msg.textContent = "결과표를 보고 SQL을 써 보자. 열 이름은 달라도 된다.";
+      ST.stat("wr-o2", `${cur + 1} / ${P.length}`);
+    };
+    const check = () => {
+      const [, ans, ord] = P[cur], j = judgeSQL(ta.value, ans, ord);
+      tries++;
+      const mine = DB.sql(ta.value, DB.sample(), { maxRows: 50 });
+      $("wr-mine").innerHTML = `<div class="cap">내 결과</div>` + DB.renderResult(mine, { maxRows: 20 });
+      if (j.ok) { if (!solved) right++; solved = true; msg.className = "practice-msg ok"; msg.textContent = "정답이다. " + j.reason + ". ‘새 문제’로 넘어가자."; }
+      else { msg.className = "practice-msg bad"; msg.textContent = "아직 다르다. " + j.reason + "."; }
+      ST.stat("wr-o1", `${right} / ${tries}`);
+    };
+    $("wr-check").onclick = check; onCtrlEnter(ta, check);
+    $("wr-hint").onclick = () => { msg.className = "practice-msg"; msg.innerHTML = "정답 질의 하나: <code>" + esc(P[cur][1]) + "</code>"; };
+    $("wr-new").onclick = () => load(cur + 1);
+    load(0);
+  }
+})();
+</script>
+</body>
+</html>

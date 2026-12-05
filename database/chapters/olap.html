@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>분석용 데이터베이스 · DatabaseBook</title>
+<meta name="description" content="수천만 행을 훑어 집계하는 분석 질의를 위해 열 저장, 열 압축, 존 맵, 벡터화 실행, 스타 스키마와 ROLLUP·CUBE, 구체화 뷰를 직접 계산하며 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .zcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); }
+  .zcard { font: inherit; text-align: left; padding: 8px 10px; border-radius: 8px; border: 2px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; font-size: 13px; line-height: 1.45; }
+  .zcard b { display: block; font-size: 13px; }
+  .zcard .mono { font-size: 12px; color: var(--text-dim); }
+  .zcard.read { border-color: var(--accent); background: var(--accent-soft); }
+  .zcard.right { box-shadow: 0 0 0 2px var(--ok) inset; }
+  .zcard.wrong { box-shadow: 0 0 0 2px var(--bad) inset; }
+  .zcard.hint { border-style: dashed; }
+  .zpred { padding: 8px 14px; font-family: var(--mono); font-size: 13px; border-top: 1px solid var(--border); }
+  .encrow { display: flex; flex-wrap: wrap; gap: 3px; padding: 6px 14px; font-family: var(--mono); font-size: 12px; align-items: center; }
+  .encrow .k { font-family: var(--font); color: var(--text-dim); min-width: 92px; }
+  .encrow .cell { min-width: 34px; padding: 2px 4px; }
+  .mv-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .mv-two h4 { margin: 4px 0; font-size: 13px; color: var(--text-dim); font-weight: 600; }
+  @media (max-width: 560px) { .mv-two { grid-template-columns: 1fr; } }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="olap">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 21</div>
+    <h1>분석용 데이터베이스</h1>
+    <p class="lead">월요일 아침, 책다락 기획팀이 묻는다. “지난 2년 동안 분류별·월별 매출이 어떻게 변했나?” 주문 화면을 빠르게 띄우던 그 데이터베이스에 이 질문을 던지면 몇 분 동안 디스크가 돌고, 그동안 주문 처리도 느려진다. 주문 화면은 행 몇 개를 통째로 읽지만, 이 질문은 4,800만 행을 모두 훑으면서 열은 서너 개만 쓴다. 모양이 정반대인 질문에는 저장 방식도 실행 방식도 달라야 한다. 이 장에서는 같은 데이터를 열 단위로 저장하고, 압축하고, 읽지 않아도 되는 블록을 건너뛰고, 값을 묶음으로 처리하면 읽는 양과 시간이 얼마나 줄어드는지 직접 계산해 본다.</p>
+    <ul class="objectives">
+      <li>OLTP와 OLAP 질의의 모양을 구별하고, 행 저장과 열 저장이 읽는 페이지 수를 계산한다.</li>
+      <li>사전·런 길이·비트 패킹·델타 인코딩의 크기를 계산하고, 정렬이 압축률을 바꾸는 이유를 설명한다.</li>
+      <li>존 맵이 어떤 블록을 건너뛸 수 있는지 판정하고, 데이터의 정렬 상태가 효과를 좌우함을 보인다.</li>
+      <li>한 행씩 처리하는 실행과 벡터화 실행의 비용을 단순한 모형으로 비교한다.</li>
+      <li>스타 스키마로 분석 질의를 쓰고 GROUP BY ROLLUP·CUBE의 결과 행을 예측한다.</li>
+      <li>구체화 뷰의 갱신 방식에 따른 비용과 낡음을 따져 언제 만들지 판단한다.</li>
+    </ul>
+  </header>
+
+  <section id="oltp-olap">
+    <h2>OLTP와 OLAP: 모양이 다른 두 질문</h2>
+    <p>책다락(1장에서 소개한 가상의 온라인 서점)의 주문 테이블에 하루 약 30,000건이 쌓이고, 피크 때는 초당 주문 40건이 들어온다. 회원이 “내 주문 보기”를 누르면 데이터베이스는 기본 키 인덱스로 주문 한 건과 주문 상품 몇 행을 찾아 모든 열을 돌려준다. 결제 버튼은 재고를 줄이고 주문을 넣는 짧은 트랜잭션이다. 이렇게 <b>짧은 읽기·쓰기를 아주 많이, 동시에</b> 처리하는 일을 <span class="term">온라인 트랜잭션 처리</span><span class="en">(OLTP, online transaction processing)</span>라고 한다. 지금까지 이 책이 다룬 B+트리 인덱스(<a href="btree.html">10장</a>), 잠금과 MVCC(<a href="locking.html">16장</a>, <a href="mvcc.html">17장</a>)는 주로 이 일을 위한 장치다.</p>
+    <p>기획팀의 질문은 다르다. 누적 주문 24,000,000건과 주문 상품 48,000,000행을 <b>모두</b> 읽어 월과 분류로 묶고 금액을 더한다. 쓰는 열은 주문일, 분류, 수량, 단가 정도이고, 회원 이메일이나 배송 메모는 필요 없다. 결과는 수십 행이다. 이렇게 <b>많은 행을 훑어 집계하는 읽기 위주의 질의</b>를 처리하는 일을 <span class="term">온라인 분석 처리</span><span class="en">(OLAP, online analytical processing)</span>라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:560px" role="img" aria-label="OLTP는 행 두 개의 모든 열을, OLAP는 모든 행의 열 세 개를 읽는다는 것을 격자로 비교한 그림"><text x="170" y="24" text-anchor="middle" class="t" style="font-weight:700;font-size:15px">OLTP: 주문 한 건 보기</text><text x="170" y="44" text-anchor="middle" class="t-dim" style="font-size:12px">행 몇 개 × 모든 열</text><rect x="25" y="60" width="28" height="12" class="f-surface s-line"/><rect x="55" y="60" width="28" height="12" class="f-surface s-line"/><rect x="85" y="60" width="28" height="12" class="f-surface s-line"/><rect x="115" y="60" width="28" height="12" class="f-surface s-line"/><rect x="145" y="60" width="28" height="12" class="f-surface s-line"/><rect x="175" y="60" width="28" height="12" class="f-surface s-line"/><rect x="205" y="60" width="28" height="12" class="f-surface s-line"/><rect x="235" y="60" width="28" height="12" class="f-surface s-line"/><rect x="265" y="60" width="28" height="12" class="f-surface s-line"/><rect x="295" y="60" width="28" height="12" class="f-surface s-line"/><rect x="25" y="74" width="28" height="12" class="f-surface s-line"/><rect x="55" y="74" width="28" height="12" class="f-surface s-line"/><rect x="85" y="74" width="28" height="12" class="f-surface s-line"/><rect x="115" y="74" width="28" height="12" class="f-surface s-line"/><rect x="145" y="74" width="28" height="12" class="f-surface s-line"/><rect x="175" y="74" width="28" height="12" class="f-surface s-line"/><rect x="205" y="74" width="28" height="12" class="f-surface s-line"/><rect x="235" y="74" width="28" height="12" class="f-surface s-line"/><rect x="265" y="74" width="28" height="12" class="f-surface s-line"/><rect x="295" y="74" width="28" height="12" class="f-surface s-line"/><rect x="25" y="88" width="28" height="12" class="f-surface s-line"/><rect x="55" y="88" width="28" height="12" class="f-surface s-line"/><rect x="85" y="88" width="28" height="12" class="f-surface s-line"/><rect x="115" y="88" width="28" height="12" class="f-surface s-line"/><rect x="145" y="88" width="28" height="12" class="f-surface s-line"/><rect x="175" y="88" width="28" height="12" class="f-surface s-line"/><rect x="205" y="88" width="28" height="12" class="f-surface s-line"/><rect x="235" y="88" width="28" height="12" class="f-surface s-line"/><rect x="265" y="88" width="28" height="12" class="f-surface s-line"/><rect x="295" y="88" width="28" height="12" class="f-surface s-line"/><rect x="25" y="102" width="28" height="12" class="f-surface s-line"/><rect x="55" y="102" width="28" height="12" class="f-surface s-line"/><rect x="85" y="102" width="28" height="12" class="f-surface s-line"/><rect x="115" y="102" width="28" height="12" class="f-surface s-line"/><rect x="145" y="102" width="28" height="12" class="f-surface s-line"/><rect x="175" y="102" width="28" height="12" class="f-surface s-line"/><rect x="205" y="102" width="28" height="12" class="f-surface s-line"/><rect x="235" y="102" width="28" height="12" class="f-surface s-line"/><rect x="265" y="102" width="28" height="12" class="f-surface s-line"/><rect x="295" y="102" width="28" height="12" class="f-surface s-line"/><rect x="25" y="116" width="28" height="12" class="f-acc"/><rect x="55" y="116" width="28" height="12" class="f-acc"/><rect x="85" y="116" width="28" height="12" class="f-acc"/><rect x="115" y="116" width="28" height="12" class="f-acc"/><rect x="145" y="116" width="28" height="12" class="f-acc"/><rect x="175" y="116" width="28" height="12" class="f-acc"/><rect x="205" y="116" width="28" height="12" class="f-acc"/><rect x="235" y="116" width="28" height="12" class="f-acc"/><rect x="265" y="116" width="28" height="12" class="f-acc"/><rect x="295" y="116" width="28" height="12" class="f-acc"/><rect x="25" y="130" width="28" height="12" class="f-acc"/><rect x="55" y="130" width="28" height="12" class="f-acc"/><rect x="85" y="130" width="28" height="12" class="f-acc"/><rect x="115" y="130" width="28" height="12" class="f-acc"/><rect x="145" y="130" width="28" height="12" class="f-acc"/><rect x="175" y="130" width="28" height="12" class="f-acc"/><rect x="205" y="130" width="28" height="12" class="f-acc"/><rect x="235" y="130" width="28" height="12" class="f-acc"/><rect x="265" y="130" width="28" height="12" class="f-acc"/><rect x="295" y="130" width="28" height="12" class="f-acc"/><rect x="25" y="144" width="28" height="12" class="f-surface s-line"/><rect x="55" y="144" width="28" height="12" class="f-surface s-line"/><rect x="85" y="144" width="28" height="12" class="f-surface s-line"/><rect x="115" y="144" width="28" height="12" class="f-surface s-line"/><rect x="145" y="144" width="28" height="12" class="f-surface s-line"/><rect x="175" y="144" width="28" height="12" class="f-surface s-line"/><rect x="205" y="144" width="28" height="12" class="f-surface s-line"/><rect x="235" y="144" width="28" height="12" class="f-surface s-line"/><rect x="265" y="144" width="28" height="12" class="f-surface s-line"/><rect x="295" y="144" width="28" height="12" class="f-surface s-line"/><rect x="25" y="158" width="28" height="12" class="f-surface s-line"/><rect x="55" y="158" width="28" height="12" class="f-surface s-line"/><rect x="85" y="158" width="28" height="12" class="f-surface s-line"/><rect x="115" y="158" width="28" height="12" class="f-surface s-line"/><rect x="145" y="158" width="28" height="12" class="f-surface s-line"/><rect x="175" y="158" width="28" height="12" class="f-surface s-line"/><rect x="205" y="158" width="28" height="12" class="f-surface s-line"/><rect x="235" y="158" width="28" height="12" class="f-surface s-line"/><rect x="265" y="158" width="28" height="12" class="f-surface s-line"/><rect x="295" y="158" width="28" height="12" class="f-surface s-line"/><rect x="25" y="172" width="28" height="12" class="f-surface s-line"/><rect x="55" y="172" width="28" height="12" class="f-surface s-line"/><rect x="85" y="172" width="28" height="12" class="f-surface s-line"/><rect x="115" y="172" width="28" height="12" class="f-surface s-line"/><rect x="145" y="172" width="28" height="12" class="f-surface s-line"/><rect x="175" y="172" width="28" height="12" class="f-surface s-line"/><rect x="205" y="172" width="28" height="12" class="f-surface s-line"/><rect x="235" y="172" width="28" height="12" class="f-surface s-line"/><rect x="265" y="172" width="28" height="12" class="f-surface s-line"/><rect x="295" y="172" width="28" height="12" class="f-surface s-line"/><rect x="25" y="186" width="28" height="12" class="f-surface s-line"/><rect x="55" y="186" width="28" height="12" class="f-surface s-line"/><rect x="85" y="186" width="28" height="12" class="f-surface s-line"/><rect x="115" y="186" width="28" height="12" class="f-surface s-line"/><rect x="145" y="186" width="28" height="12" class="f-surface s-line"/><rect x="175" y="186" width="28" height="12" class="f-surface s-line"/><rect x="205" y="186" width="28" height="12" class="f-surface s-line"/><rect x="235" y="186" width="28" height="12" class="f-surface s-line"/><rect x="265" y="186" width="28" height="12" class="f-surface s-line"/><rect x="295" y="186" width="28" height="12" class="f-surface s-line"/><rect x="25" y="200" width="28" height="12" class="f-surface s-line"/><rect x="55" y="200" width="28" height="12" class="f-surface s-line"/><rect x="85" y="200" width="28" height="12" class="f-surface s-line"/><rect x="115" y="200" width="28" height="12" class="f-surface s-line"/><rect x="145" y="200" width="28" height="12" class="f-surface s-line"/><rect x="175" y="200" width="28" height="12" class="f-surface s-line"/><rect x="205" y="200" width="28" height="12" class="f-surface s-line"/><rect x="235" y="200" width="28" height="12" class="f-surface s-line"/><rect x="265" y="200" width="28" height="12" class="f-surface s-line"/><rect x="295" y="200" width="28" height="12" class="f-surface s-line"/><rect x="25" y="214" width="28" height="12" class="f-surface s-line"/><rect x="55" y="214" width="28" height="12" class="f-surface s-line"/><rect x="85" y="214" width="28" height="12" class="f-surface s-line"/><rect x="115" y="214" width="28" height="12" class="f-surface s-line"/><rect x="145" y="214" width="28" height="12" class="f-surface s-line"/><rect x="175" y="214" width="28" height="12" class="f-surface s-line"/><rect x="205" y="214" width="28" height="12" class="f-surface s-line"/><rect x="235" y="214" width="28" height="12" class="f-surface s-line"/><rect x="265" y="214" width="28" height="12" class="f-surface s-line"/><rect x="295" y="214" width="28" height="12" class="f-surface s-line"/><text x="29" y="246" text-anchor="start" class="t-dim" style="font-size:11px">열 10개 →  행은 수천만 개 ↓</text><text x="580" y="24" text-anchor="middle" class="t" style="font-weight:700;font-size:15px">OLAP: 월별·분류별 매출</text><text x="580" y="44" text-anchor="middle" class="t-dim" style="font-size:12px">모든 행 × 열 몇 개</text><rect x="435" y="60" width="28" height="12" class="f-surface s-line"/><rect x="465" y="60" width="28" height="12" class="f-acc"/><rect x="495" y="60" width="28" height="12" class="f-surface s-line"/><rect x="525" y="60" width="28" height="12" class="f-acc"/><rect x="555" y="60" width="28" height="12" class="f-surface s-line"/><rect x="585" y="60" width="28" height="12" class="f-surface s-line"/><rect x="615" y="60" width="28" height="12" class="f-surface s-line"/><rect x="645" y="60" width="28" height="12" class="f-acc"/><rect x="675" y="60" width="28" height="12" class="f-surface s-line"/><rect x="705" y="60" width="28" height="12" class="f-surface s-line"/><rect x="435" y="74" width="28" height="12" class="f-surface s-line"/><rect x="465" y="74" width="28" height="12" class="f-acc"/><rect x="495" y="74" width="28" height="12" class="f-surface s-line"/><rect x="525" y="74" width="28" height="12" class="f-acc"/><rect x="555" y="74" width="28" height="12" class="f-surface s-line"/><rect x="585" y="74" width="28" height="12" class="f-surface s-line"/><rect x="615" y="74" width="28" height="12" class="f-surface s-line"/><rect x="645" y="74" width="28" height="12" class="f-acc"/><rect x="675" y="74" width="28" height="12" class="f-surface s-line"/><rect x="705" y="74" width="28" height="12" class="f-surface s-line"/><rect x="435" y="88" width="28" height="12" class="f-surface s-line"/><rect x="465" y="88" width="28" height="12" class="f-acc"/><rect x="495" y="88" width="28" height="12" class="f-surface s-line"/><rect x="525" y="88" width="28" height="12" class="f-acc"/><rect x="555" y="88" width="28" height="12" class="f-surface s-line"/><rect x="585" y="88" width="28" height="12" class="f-surface s-line"/><rect x="615" y="88" width="28" height="12" class="f-surface s-line"/><rect x="645" y="88" width="28" height="12" class="f-acc"/><rect x="675" y="88" width="28" height="12" class="f-surface s-line"/><rect x="705" y="88" width="28" height="12" class="f-surface s-line"/><rect x="435" y="102" width="28" height="12" class="f-surface s-line"/><rect x="465" y="102" width="28" height="12" class="f-acc"/><rect x="495" y="102" width="28" height="12" class="f-surface s-line"/><rect x="525" y="102" width="28" height="12" class="f-acc"/><rect x="555" y="102" width="28" height="12" class="f-surface s-line"/><rect x="585" y="102" width="28" height="12" class="f-surface s-line"/><rect x="615" y="102" width="28" height="12" class="f-surface s-line"/><rect x="645" y="102" width="28" height="12" class="f-acc"/><rect x="675" y="102" width="28" height="12" class="f-surface s-line"/><rect x="705" y="102" width="28" height="12" class="f-surface s-line"/><rect x="435" y="116" width="28" height="12" class="f-surface s-line"/><rect x="465" y="116" width="28" height="12" class="f-acc"/><rect x="495" y="116" width="28" height="12" class="f-surface s-line"/><rect x="525" y="116" width="28" height="12" class="f-acc"/><rect x="555" y="116" width="28" height="12" class="f-surface s-line"/><rect x="585" y="116" width="28" height="12" class="f-surface s-line"/><rect x="615" y="116" width="28" height="12" class="f-surface s-line"/><rect x="645" y="116" width="28" height="12" class="f-acc"/><rect x="675" y="116" width="28" height="12" class="f-surface s-line"/><rect x="705" y="116" width="28" height="12" class="f-surface s-line"/><rect x="435" y="130" width="28" height="12" class="f-surface s-line"/><rect x="465" y="130" width="28" height="12" class="f-acc"/><rect x="495" y="130" width="28" height="12" class="f-surface s-line"/><rect x="525" y="130" width="28" height="12" class="f-acc"/><rect x="555" y="130" width="28" height="12" class="f-surface s-line"/><rect x="585" y="130" width="28" height="12" class="f-surface s-line"/><rect x="615" y="130" width="28" height="12" class="f-surface s-line"/><rect x="645" y="130" width="28" height="12" class="f-acc"/><rect x="675" y="130" width="28" height="12" class="f-surface s-line"/><rect x="705" y="130" width="28" height="12" class="f-surface s-line"/><rect x="435" y="144" width="28" height="12" class="f-surface s-line"/><rect x="465" y="144" width="28" height="12" class="f-acc"/><rect x="495" y="144" width="28" height="12" class="f-surface s-line"/><rect x="525" y="144" width="28" height="12" class="f-acc"/><rect x="555" y="144" width="28" height="12" class="f-surface s-line"/><rect x="585" y="144" width="28" height="12" class="f-surface s-line"/><rect x="615" y="144" width="28" height="12" class="f-surface s-line"/><rect x="645" y="144" width="28" height="12" class="f-acc"/><rect x="675" y="144" width="28" height="12" class="f-surface s-line"/><rect x="705" y="144" width="28" height="12" class="f-surface s-line"/><rect x="435" y="158" width="28" height="12" class="f-surface s-line"/><rect x="465" y="158" width="28" height="12" class="f-acc"/><rect x="495" y="158" width="28" height="12" class="f-surface s-line"/><rect x="525" y="158" width="28" height="12" class="f-acc"/><rect x="555" y="158" width="28" height="12" class="f-surface s-line"/><rect x="585" y="158" width="28" height="12" class="f-surface s-line"/><rect x="615" y="158" width="28" height="12" class="f-surface s-line"/><rect x="645" y="158" width="28" height="12" class="f-acc"/><rect x="675" y="158" width="28" height="12" class="f-surface s-line"/><rect x="705" y="158" width="28" height="12" class="f-surface s-line"/><rect x="435" y="172" width="28" height="12" class="f-surface s-line"/><rect x="465" y="172" width="28" height="12" class="f-acc"/><rect x="495" y="172" width="28" height="12" class="f-surface s-line"/><rect x="525" y="172" width="28" height="12" class="f-acc"/><rect x="555" y="172" width="28" height="12" class="f-surface s-line"/><rect x="585" y="172" width="28" height="12" class="f-surface s-line"/><rect x="615" y="172" width="28" height="12" class="f-surface s-line"/><rect x="645" y="172" width="28" height="12" class="f-acc"/><rect x="675" y="172" width="28" height="12" class="f-surface s-line"/><rect x="705" y="172" width="28" height="12" class="f-surface s-line"/><rect x="435" y="186" width="28" height="12" class="f-surface s-line"/><rect x="465" y="186" width="28" height="12" class="f-acc"/><rect x="495" y="186" width="28" height="12" class="f-surface s-line"/><rect x="525" y="186" width="28" height="12" class="f-acc"/><rect x="555" y="186" width="28" height="12" class="f-surface s-line"/><rect x="585" y="186" width="28" height="12" class="f-surface s-line"/><rect x="615" y="186" width="28" height="12" class="f-surface s-line"/><rect x="645" y="186" width="28" height="12" class="f-acc"/><rect x="675" y="186" width="28" height="12" class="f-surface s-line"/><rect x="705" y="186" width="28" height="12" class="f-surface s-line"/><rect x="435" y="200" width="28" height="12" class="f-surface s-line"/><rect x="465" y="200" width="28" height="12" class="f-acc"/><rect x="495" y="200" width="28" height="12" class="f-surface s-line"/><rect x="525" y="200" width="28" height="12" class="f-acc"/><rect x="555" y="200" width="28" height="12" class="f-surface s-line"/><rect x="585" y="200" width="28" height="12" class="f-surface s-line"/><rect x="615" y="200" width="28" height="12" class="f-surface s-line"/><rect x="645" y="200" width="28" height="12" class="f-acc"/><rect x="675" y="200" width="28" height="12" class="f-surface s-line"/><rect x="705" y="200" width="28" height="12" class="f-surface s-line"/><rect x="435" y="214" width="28" height="12" class="f-surface s-line"/><rect x="465" y="214" width="28" height="12" class="f-acc"/><rect x="495" y="214" width="28" height="12" class="f-surface s-line"/><rect x="525" y="214" width="28" height="12" class="f-acc"/><rect x="555" y="214" width="28" height="12" class="f-surface s-line"/><rect x="585" y="214" width="28" height="12" class="f-surface s-line"/><rect x="615" y="214" width="28" height="12" class="f-surface s-line"/><rect x="645" y="214" width="28" height="12" class="f-acc"/><rect x="675" y="214" width="28" height="12" class="f-surface s-line"/><rect x="705" y="214" width="28" height="12" class="f-surface s-line"/><text x="439" y="246" text-anchor="start" class="t-dim" style="font-size:11px">열 10개 →  행은 수천만 개 ↓</text><line x1="400" y1="16" x2="400" y2="250" class="s-axis" stroke-dasharray="4 4"/></svg></div>
+      <figcaption><b>그림 21-1.</b> 같은 테이블에 던지는 두 질문의 모양. OLTP는 행 몇 개를 통째로(가로 띠), OLAP는 모든 행의 열 몇 개를(세로 띠) 읽는다. 저장 방식이 어느 띠를 한 덩어리로 두느냐가 읽는 양을 정한다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>OLTP</th><th>OLAP</th></tr></thead>
+      <tbody>
+        <tr><td>대표 질의</td><td>주문 한 건 보기, 주문 넣기, 재고 줄이기</td><td>월별·분류별 매출, 재구매율, 코호트 분석</td></tr>
+        <tr><td>한 질의가 건드리는 행</td><td>몇 개~수백 개(인덱스로 찾음)</td><td>수백만~수십억 개(대부분 훑음)</td></tr>
+        <tr><td>쓰는 열</td><td>한 행의 거의 모든 열</td><td>수십~수백 열 중 몇 개</td></tr>
+        <tr><td>쓰기</td><td>작은 쓰기가 계속 들어온다</td><td>대량 적재(시간·일 단위), 갱신은 드물다</td></tr>
+        <tr><td>중요한 지표</td><td>응답 시간(ms)과 초당 트랜잭션</td><td>질의 하나의 처리 시간(초~분)과 읽은 바이트</td></tr>
+        <tr><td>스키마</td><td>정규화(<a href="normal.html">8장</a>)</td><td>스타 스키마(이 장 뒤쪽), 일부러 비정규화</td></tr>
+      </tbody>
+    </table></div>
+    <p>두 일을 한 데이터베이스에서 같이 하면 서로 방해한다. 분석 질의가 버퍼 풀(<a href="storage.html">9장</a>)을 차가운 페이지로 채워 주문 처리의 캐시 적중률이 떨어지고, 긴 읽기 트랜잭션은 MVCC의 오래된 버전 청소를 늦춘다. 그래서 보통은 운영 데이터베이스의 데이터를 주기적으로 복사해 분석 전용 저장소에 모은다. 이 저장소를 <span class="term">데이터 웨어하우스</span><span class="en">(data warehouse)</span>라고 한다. 원본에서 데이터를 뽑아(Extract) 모양을 바꾸고(Transform) 웨어하우스에 싣는(Load) 과정을 <span class="term">ETL</span>이라고 하고, 먼저 싣고 웨어하우스 안에서 SQL로 바꾸는 순서를 ELT라고 한다. 가공하지 않은 파일(로그, CSV, Parquet 같은 열 형식 파일)을 객체 저장소에 그대로 쌓아 두고 필요할 때 읽는 곳은 <span class="term">데이터 레이크</span><span class="en">(data lake)</span>라고 부른다. 이 장은 이런 분석 저장소의 안쪽, 즉 같은 SQL을 수십 배 빠르게 돌리는 저장과 실행 기법을 다룬다.</p>
+  </section>
+
+  <section id="column">
+    <h2>행 저장과 열 저장</h2>
+    <p>9장에서 본 슬롯 페이지는 한 행의 모든 열을 이어 붙여 한 페이지에 담는다. 이것이 <span class="term">행 저장</span><span class="en">(row store, N-ary storage)</span>이다. 반대로 열마다 값만 모아 따로 페이지에 담는 방식을 <span class="term">열 저장</span><span class="en">(column store)</span>이라고 한다. 행의 i번째 값들은 각 열 파일의 i번째 자리에 있으므로, 여러 열의 값을 위치로 다시 맞춰 행을 복원한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:560px" role="img" aria-label="주문 네 건을 행 저장은 한 페이지에 행 단위로, 열 저장은 열마다 다른 페이지에 담는 모습"><text x="20" y="24" text-anchor="start" class="t" style="font-weight:700">행 저장: 한 페이지에 행을 통째로 이어 담는다</text><rect x="14" y="34" width="772" height="66" rx="6" class="f-elev s-line"/><text x="24" y="52" text-anchor="start" class="t-dim" style="font-size:11px">페이지 1</text><rect x="24" y="62" width="32" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="40" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">101</text><rect x="58" y="62" width="40" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="78" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-05</text><rect x="100" y="62" width="60" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="130" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="162" y="62" width="42" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="183" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">35000</text><rect x="216" y="62" width="32" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="232" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">102</text><rect x="250" y="62" width="40" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="270" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-09</text><rect x="292" y="62" width="60" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="322" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="354" y="62" width="42" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="375" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">78000</text><rect x="408" y="62" width="32" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="424" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">103</text><rect x="442" y="62" width="40" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="462" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-14</text><rect x="484" y="62" width="60" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="514" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="546" y="62" width="42" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="567" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">60000</text><rect x="600" y="62" width="32" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="616" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">104</text><rect x="634" y="62" width="40" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="654" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-22</text><rect x="676" y="62" width="60" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="706" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">cancelled</text><rect x="738" y="62" width="42" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="759" y="78" text-anchor="middle" class="t-mono" style="font-size:10.5px">22000</text><text x="20" y="130" text-anchor="start" class="t" style="font-weight:700">열 저장: 열마다 따로 페이지에 담는다</text><rect x="14" y="142" width="185" height="96" rx="6" class="f-elev s-line"/><text x="24" y="160" text-anchor="start" class="t-dim" style="font-size:11px">order_id 페이지</text><rect x="24" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="64" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">101</text><rect x="108" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="148" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">102</text><rect x="24" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="64" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">103</text><rect x="108" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c1);stroke-width:2"/><text x="148" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">104</text><rect x="209" y="142" width="185" height="96" rx="6" class="f-elev s-line"/><text x="219" y="160" text-anchor="start" class="t-dim" style="font-size:11px">ordered_at 페이지</text><rect x="219" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="259" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-05</text><rect x="303" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="343" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-09</text><rect x="219" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="259" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-14</text><rect x="303" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c2);stroke-width:2"/><text x="343" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-22</text><rect x="404" y="142" width="185" height="96" rx="6" class="f-elev s-line"/><text x="414" y="160" text-anchor="start" class="t-dim" style="font-size:11px">status 페이지</text><rect x="414" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="454" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="498" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="538" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="414" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="454" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="498" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c3);stroke-width:2"/><text x="538" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">cancelled</text><rect x="599" y="142" width="185" height="96" rx="6" class="f-elev s-line"/><text x="609" y="160" text-anchor="start" class="t-dim" style="font-size:11px">amount 페이지</text><rect x="609" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="649" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">35000</text><rect x="693" y="172" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="733" y="188" text-anchor="middle" class="t-mono" style="font-size:10.5px">78000</text><rect x="609" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="649" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">60000</text><rect x="693" y="202" width="80" height="24" rx="3" class="f-surface" style="stroke:var(--c4);stroke-width:2"/><text x="733" y="218" text-anchor="middle" class="t-mono" style="font-size:10.5px">22000</text><text x="400" y="266" text-anchor="middle" class="t-acc" style="font-size:12px">SUM(amount) … WHERE ordered_at …는 열 저장에서 두 열의 페이지만 읽는다</text></svg></div>
+      <figcaption><b>그림 21-2.</b> 책다락 미니의 주문 101~104(금액은 주문 상품의 수량 × 단가 합)를 두 방식으로 담은 모습. 색은 열을 뜻한다. 행 저장은 한 페이지에 네 열이 섞여 있고, 열 저장은 한 페이지에 한 열만 있다.</figcaption>
+    </figure>
+    <p>읽는 양을 계산해 보자. 분석용으로 넓게 펼친 판매 테이블이 4,800만 행이고, 열이 20개이며 열마다 8바이트라고 가정한다(행 머리와 슬롯 배열은 무시한다). 한 행은 160바이트이고, 8 KB(8,192바이트) 페이지에 행이 ⌊8,192 / 160⌋ = 51개 들어간다.</p>
+    <div class="formula">\[ \text{행 저장 페이지} = \left\lceil \frac{N}{\lfloor P / (C \cdot w) \rfloor} \right\rceil, \qquad \text{열 저장 페이지} = k \cdot \left\lceil \frac{N}{\lfloor P / w \rfloor} \right\rceil \]<div class="where">N은 행 수, C는 열 수, w는 열 하나의 바이트, P는 페이지 크기, k는 질의가 쓰는 열 수다. 행 저장은 k와 상관없이 모든 페이지를 읽는다.</div></div>
+    <p>열 3개만 쓰는 집계라면 행 저장은 941,177페이지(약 7.7 GB)를 읽는다. 열 저장은 열 하나가 페이지마다 1,024개 값을 담아 46,875페이지이므로 3열이면 140,625페이지(약 1.15 GB)다. 약 6.7배 적다. 순차 읽기 1 GB/s(이 책의 SSD 가정)라면 7.7초와 1.15초다. 비율은 대략 C / k = 20 / 3이고, 테이블이 넓고 질의가 쓰는 열이 적을수록 커진다. 분석용 테이블은 열이 수백 개인 경우도 흔해서 차이가 수십 배로 벌어진다.</p>
+    <p>반대 방향의 대가도 있다. 주문 한 건의 모든 열을 읽으려면 행 저장은 인덱스로 찾은 페이지 1개면 되지만, 열 저장은 열 20개의 파일에서 한 페이지씩 20페이지를 읽어야 한다. SSD 임의 읽기 0.1 ms를 가정하면 0.1 ms와 2 ms다. 한 행을 넣을 때도 열 20개의 파일을 모두 건드린다. 그래서 열 저장 시스템은 새 행을 먼저 행 형태의 작은 버퍼에 모아 두었다가 한꺼번에 열 형태로 바꿔 쓰는 경우가 많다. LSM 트리(<a href="lsm.html">12장</a>)가 쓰기를 멤테이블에 모았다가 정렬된 파일로 내보내는 것과 같은 생각이다.</p>
+    <div class="callout deep"><strong>행과 열 사이</strong><p>한 페이지 안에서만 열별로 모아 두는 PAX 같은 혼합 배치도 있다. 페이지 단위 I/O는 행 저장과 같지만 페이지 안에서 한 열의 값이 붙어 있어 CPU 캐시를 잘 쓴다. Parquet이나 ORC 같은 열 형식 파일도 행을 수만~수십만 개씩 묶은 덩어리(행 그룹) 안에서 열별로 저장하는 같은 생각을 쓴다.</p></div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">열 20개짜리 테이블에서 열 1개만 더하는 질의(SUM(amount))라면, 열 저장은 행 저장이 읽는 페이지의 몇 분의 1쯤을 읽을까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘쓰는 열 k’를 1로 내려 보자.</p><div class="opts">
+      <button class="opt">절반쯤. 열 저장도 행을 다시 맞춰야 한다</button><button class="opt" data-correct>20분의 1쯤. 쓰는 열의 페이지만 읽는다</button><button class="opt">400분의 1쯤. 열 수의 제곱만큼 줄어든다</button>
+    </div><div class="quiz-exp">행 저장은 941,177페이지를 읽고, 열 저장은 amount 열의 46,875페이지만 읽는다. 941,177 / 46,875 ≈ 20.1로 열 수 C = 20과 거의 같다(행 저장은 한 페이지에 51행만 담아 남는 자리가 조금 생긴다). 열을 하나만 쓰면 행을 맞출 필요도 없다.</div></div>
+
+    <div class="sim" id="sim-rowcol">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>행 저장과 열 저장이 읽는 페이지</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-rc"></canvas></div>
+        <div class="sim-controls">
+          <div class="ctrl"><span>질의</span><div class="seg" id="rc-mode"><button data-value="scan" class="on">분석: 열 k개 훑기</button><button data-value="point">주문 한 건의 모든 열</button></div></div>
+          <label class="ctrl"><span>쓰는 열 k <output id="rc-k-out"></output></span><input type="range" id="rc-k" min="1" max="20" value="3"></label>
+          <label class="ctrl"><span>테이블의 열 수 C <output id="rc-c-out"></output></span><input type="range" id="rc-c" min="2" max="200" value="20"></label>
+          <label class="ctrl"><span>행 수 N <output id="rc-n-out"></output></span><input type="range" id="rc-n" min="0" max="6" value="3"></label>
+        </div>
+      </div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>행 저장</span><span><i style="background:var(--c2)"></i>열 저장</span></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">행 저장 페이지</span><span class="v" id="rc-o1">—</span></div>
+        <div class="stat"><span class="k">열 저장 페이지</span><span class="v" id="rc-o2">—</span></div>
+        <div class="stat"><span class="k">시간 어림(행 / 열)</span><span class="v" id="rc-o3">—</span></div>
+        <div class="stat"><span class="k">행 저장 ÷ 열 저장</span><span class="v" id="rc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① k를 1에서 C까지 올리면 열 저장의 이점이 사라진다. 모든 열을 쓰면 두 방식이 거의 같은 양을 읽는다. ② C를 200으로 늘리면 행 저장은 페이지에 행이 5개밖에 안 들어가 읽는 양이 크게 는다. ③ ‘주문 한 건’으로 바꾸면 순위가 뒤집힌다. <b>모형:</b> 열마다 8바이트, 페이지 8 KB, 압축 없음, 분석 질의는 순차 읽기 1 GB/s, 한 건 조회는 인덱스를 거친 뒤 페이지마다 SSD 임의 읽기 0.1 ms(인덱스 탐색 비용은 두 방식이 같다고 보고 뺐다).</div>
+    </div>
+  </section>
+
+  <section id="compress">
+    <h2>열 압축</h2>
+    <p>열 저장의 두 번째 이점은 압축이 잘 된다는 것이다. 한 페이지에 같은 열의 값만 있으니 값들이 서로 닮았다. 주문 상태는 세 가지뿐이고, 수량은 대부분 1이고, 주문일은 거의 정렬되어 있다. 행 저장 페이지에서는 이 값들 사이에 이름, 주소, 금액이 끼어 있어 이런 규칙을 쓰기 어렵다. 분석 시스템이 쓰는 대표적인 인코딩 네 가지를 보자.</p>
+    <ul>
+      <li><span class="term">사전 인코딩</span><span class="en">(dictionary encoding)</span>: 서로 다른 값 d개에 번호를 붙이고 값 대신 번호를 저장한다. 번호 하나는 ⌈log₂ d⌉비트면 된다. 문자열 열에 특히 효과가 크다.</li>
+      <li><span class="term">런 길이 인코딩</span><span class="en">(RLE, run-length encoding)</span>: 같은 값이 연달아 나오는 구간(런)을 (값, 길이) 한 쌍으로 저장한다. 런이 길수록, 즉 데이터가 그 열로 정렬되어 있을수록 효과가 크다.</li>
+      <li><span class="term">비트 패킹</span><span class="en">(bit packing)</span>: 정수를 32비트나 64비트 칸이 아니라 꼭 필요한 비트 수로 빽빽이 담는다. 블록의 최솟값(기준값)을 빼고 담으면 범위가 좁은 값은 몇 비트로 충분하다. 이 변형을 프레임 오브 레퍼런스(FOR)라고 한다.</li>
+      <li><span class="term">델타 인코딩</span><span class="en">(delta encoding)</span>: 앞 값과의 차이를 저장한다. 주문 번호나 시각처럼 거의 정렬된 열은 차이가 작아서, 차이를 다시 비트 패킹하면 값마다 몇 비트만 남는다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 370" style="min-width:600px" role="img" aria-label="책다락 미니의 status, unit_price, ordered_at 열을 사전, 런 길이, 비트 패킹, 델타 인코딩으로 바꾼 모습"><text x="14" y="18" text-anchor="start" class="t" style="font-weight:700">① 사전 인코딩 + ② 런 길이 인코딩: status(주문 117~128, 12개)</text><rect x="150" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="175" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="202" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="227" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="254" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="279" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">cancel…</text><rect x="306" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="331" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="358" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="383" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="410" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="435" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="462" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="487" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="514" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="539" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="566" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="591" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="618" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="643" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">shipped</text><rect x="670" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="695" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">paid</text><rect x="722" y="28" width="50" height="22" rx="3" class="f-surface s-line"/><text x="747" y="43" text-anchor="middle" class="t-mono" style="font-size:10.5px">paid</text><text x="140" y="43" text-anchor="end" class="t-dim" style="font-size:11px">원래 값</text><rect x="150" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="175" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="202" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="227" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="254" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="279" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">0</text><rect x="306" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="331" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="358" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="383" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="410" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="435" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="462" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="487" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="514" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="539" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="566" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="591" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="618" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="643" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">2</text><rect x="670" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="695" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">1</text><rect x="722" y="54" width="50" height="22" rx="3" class="f-acc-soft s-acc"/><text x="747" y="69" text-anchor="middle" class="t-mono" style="font-size:10.5px">1</text><text x="140" y="69" text-anchor="end" class="t-dim" style="font-size:11px">사전 코드(2비트)</text><text x="150" y="96" text-anchor="start" class="t-dim" style="font-size:11px">사전 0 = cancelled, 1 = paid, 2 = shipped  →  12 × 2비트 = 24비트 = 3바이트</text><rect x="150" y="104" width="50" height="22" rx="3" class="f-acc2-soft s-acc2"/><text x="175" y="119" text-anchor="middle" class="t-mono" style="font-size:10.5px">(2, 2)</text><rect x="202" y="104" width="50" height="22" rx="3" class="f-acc2-soft s-acc2"/><text x="227" y="119" text-anchor="middle" class="t-mono" style="font-size:10.5px">(0, 1)</text><rect x="254" y="104" width="50" height="22" rx="3" class="f-acc2-soft s-acc2"/><text x="279" y="119" text-anchor="middle" class="t-mono" style="font-size:10.5px">(2, 7)</text><rect x="306" y="104" width="50" height="22" rx="3" class="f-acc2-soft s-acc2"/><text x="331" y="119" text-anchor="middle" class="t-mono" style="font-size:10.5px">(1, 2)</text><text x="140" y="119" text-anchor="end" class="t-dim" style="font-size:11px">런(값, 길이)</text><text x="370" y="119" text-anchor="start" class="t-dim" style="font-size:11px">런 4개</text><rect x="150" y="130" width="50" height="22" rx="3" class="f-ok-soft s-line"/><text x="175" y="145" text-anchor="middle" class="t-mono" style="font-size:10.5px">(0, 1)</text><rect x="202" y="130" width="50" height="22" rx="3" class="f-ok-soft s-line"/><text x="227" y="145" text-anchor="middle" class="t-mono" style="font-size:10.5px">(1, 2)</text><rect x="254" y="130" width="50" height="22" rx="3" class="f-ok-soft s-line"/><text x="279" y="145" text-anchor="middle" class="t-mono" style="font-size:10.5px">(2, 9)</text><text x="140" y="145" text-anchor="end" class="t-dim" style="font-size:11px">정렬하면</text><text x="320" y="145" text-anchor="start" class="t-dim" style="font-size:11px">런 3개</text><text x="14" y="178" text-anchor="start" class="t" style="font-weight:700">③ 비트 패킹(기준값 빼기): unit_price(주문 상품 앞 8행)</text><rect x="150" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="181" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">20000</text><rect x="214" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="245" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">15000</text><rect x="278" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="309" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">28000</text><rect x="342" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="373" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">28000</text><rect x="406" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="437" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">32000</text><rect x="470" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="501" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">22000</text><rect x="534" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="565" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">20000</text><rect x="598" y="188" width="62" height="22" rx="3" class="f-surface s-line"/><text x="629" y="203" text-anchor="middle" class="t-mono" style="font-size:10.5px">35000</text><text x="140" y="203" text-anchor="end" class="t-dim" style="font-size:11px">원래 값(32비트)</text><rect x="150" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="181" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">5000</text><rect x="214" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="245" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">0</text><rect x="278" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="309" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">13000</text><rect x="342" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="373" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">13000</text><rect x="406" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="437" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">17000</text><rect x="470" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="501" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">7000</text><rect x="534" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="565" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">5000</text><rect x="598" y="214" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="629" y="229" text-anchor="middle" class="t-mono" style="font-size:10.5px">20000</text><text x="140" y="229" text-anchor="end" class="t-dim" style="font-size:11px">기준 15000 뺀 값</text><text x="150" y="254" text-anchor="start" class="t-dim" style="font-size:11px">가장 큰 차이 20000 → 15비트면 충분하다: 8 × 15 = 120비트 = 15바이트 (원래 32바이트)</text><text x="14" y="282" text-anchor="start" class="t" style="font-weight:700">④ 델타 인코딩: ordered_at(주문 101~108)</text><rect x="150" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="181" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-05</text><rect x="214" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="245" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-09</text><rect x="278" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="309" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-14</text><rect x="342" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="373" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-22</text><rect x="406" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="437" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">01-28</text><rect x="470" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="501" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">02-03</text><rect x="534" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="565" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">02-07</text><rect x="598" y="292" width="62" height="22" rx="3" class="f-surface s-line"/><text x="629" y="307" text-anchor="middle" class="t-mono" style="font-size:10.5px">02-14</text><text x="140" y="307" text-anchor="end" class="t-dim" style="font-size:11px">날짜(2025-)</text><rect x="150" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="181" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">첫 값</text><rect x="214" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="245" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">4</text><rect x="278" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="309" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">5</text><rect x="342" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="373" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">8</text><rect x="406" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="437" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">6</text><rect x="470" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="501" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">6</text><rect x="534" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="565" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">4</text><rect x="598" y="318" width="62" height="22" rx="3" class="f-acc-soft s-acc"/><text x="629" y="333" text-anchor="middle" class="t-mono" style="font-size:10.5px">7</text><text x="140" y="333" text-anchor="end" class="t-dim" style="font-size:11px">앞 값과의 차이</text><text x="150" y="358" text-anchor="start" class="t-dim" style="font-size:11px">차이 4, 5, 8, 6, 6, 4, 7에서 최솟값 4을 빼면 0, 1, 4, 2, 2, 0, 3 → 3비트씩</text></svg></div>
+      <figcaption><b>그림 21-3.</b> 책다락 미니의 실제 값으로 본 네 가지 인코딩. status 12개는 2비트 코드로 3바이트가 되고, 런은 4개(정렬하면 3개)다. unit_price 8개는 기준값 15000을 빼면 가장 큰 값이 20000이라 15비트씩, 모두 15바이트로 줄어든다. ordered_at은 앞 날짜와의 차이가 4~8일이라 최솟값 4를 빼면 3비트씩이다.</figcaption>
+    </figure>
+    <p>숫자로 따져 보자. 주문 1,000,000건의 status 열에 shipped(7바이트)가 85%, paid(4바이트)가 10%, cancelled(9바이트)가 5%라면 문자열 그대로는 평균 6.8바이트, 모두 6,800,000바이트다. 사전 인코딩은 값이 3개라 2비트면 되므로 1,000,000 × 2 / 8 = 250,000바이트에 사전 20바이트가 붙는다. 약 27배 작다.</p>
+    <p>런 길이 인코딩은 정렬 여부에 따라 극과 극이다. 테이블을 status로 정렬해 두면 런이 3개뿐이라, 런마다 사전 코드 1바이트와 길이 4바이트를 쓰면 15바이트에 사전 20바이트를 더해 35바이트로 끝난다. 정렬하지 않으면 이웃한 두 행의 값이 다를 확률이 1 − (0.85² + 0.10² + 0.05²) = 0.265이므로 런이 약 265,000개 생기고, 5바이트씩 약 1,325,000바이트다. 사전 인코딩보다 다섯 배 넘게 크다. 그래서 분석 시스템은 테이블을 어떤 열로 정렬해 저장할지(정렬 키)를 중요하게 고르고, 한 블록 안에서도 인코딩을 열마다 따로 고른다.</p>
+<pre class="codebox"><span class="c"># 런 길이 인코딩과 기준값 비트 패킹(설명용 파이썬)</span>
+<span class="k">def</span> rle(vals):
+    runs = []
+    <span class="k">for</span> v <span class="k">in</span> vals:
+        <span class="k">if</span> runs <span class="k">and</span> runs[-<span class="n">1</span>][<span class="n">0</span>] == v:
+            runs[-<span class="n">1</span>][<span class="n">1</span>] += <span class="n">1</span>
+        <span class="k">else</span>:
+            runs.append([v, <span class="n">1</span>])
+    <span class="k">return</span> runs
+
+<span class="k">def</span> for_bits(vals):                    <span class="c"># 기준값을 뺀 뒤 필요한 비트 수</span>
+    base = min(vals)
+    <span class="k">return</span> base, (max(vals) - base).bit_length()
+
+print(rle([<span class="s">"s"</span>, <span class="s">"s"</span>, <span class="s">"c"</span>, <span class="s">"s"</span>]))           <span class="c"># [['s', 2], ['c', 1], ['s', 1]]</span>
+print(for_bits([<span class="n">20000</span>, <span class="n">15000</span>, <span class="n">35000</span>]))    <span class="c"># (15000, 15)</span></pre>
+    <p>압축은 I/O만 줄이는 것이 아니다. 사전 코드나 비트 패킹된 값은 풀지 않고도 비교할 수 있다. <code>status = 'paid'</code>는 사전에서 paid의 코드 1을 한 번 찾은 뒤 2비트 코드끼리 비교하면 되고, 런 길이 인코딩된 열의 COUNT는 런마다 길이를 더하기만 하면 된다. 앞 절의 3열 집계에서 열들이 평균 4배로 압축된다고 가정하면 140,625페이지가 약 35,157페이지로 줄어 1 GB/s에서 약 0.29초다.</p>
+
+    <div class="sim" id="sim-comp">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>열마다 인코딩을 바꿔 크기 재기</h3></div>
+      <div class="sim-view"><canvas id="cv-comp"></canvas></div>
+      <div class="encrow" id="comp-raw"></div>
+      <div class="encrow" id="comp-enc"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>열</span><div class="seg" id="comp-col"><button data-value="status" class="on">status</button><button data-value="category">category_id</button><button data-value="qty">qty</button><button data-value="price">unit_price</button><button data-value="date">ordered_at</button><button data-value="orderid">order_id</button></div></div>
+        <div class="ctrl"><span>아래 줄에 보일 인코딩</span><div class="seg" id="comp-view"><button data-value="dict" class="on">사전</button><button data-value="rle">런 길이</button><button data-value="for">비트 패킹</button><button data-value="delta">델타</button></div></div>
+        <label class="ctrl"><span>행 수 <output id="comp-n-out"></output></span><input type="range" id="comp-n" min="0" max="3" value="2"></label>
+        <label class="check"><input type="checkbox" id="comp-sort"> 이 열로 정렬해서 저장</label>
+        <div class="btn-row"><button class="btn" id="comp-new">데이터 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">서로 다른 값 / 런</span><span class="v" id="comp-o1">—</span></div>
+        <div class="stat"><span class="k">원래 크기</span><span class="v" id="comp-o2">—</span></div>
+        <div class="stat"><span class="k">가장 작은 인코딩</span><span class="v" id="comp-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① status에서 ‘정렬해서 저장’을 켜고 끄며 런 길이 막대를 보자. 런 수가 수만 개에서 3개로 바뀐다. ② order_id는 차이가 늘 1이라 델타 인코딩의 비트 수가 0이다. 기준 차이 1만 저장하면 나머지는 저절로 정해진다. ③ unit_price는 값이 31가지라 사전(5비트)과 비트 패킹(15비트)의 차이를 비교해 보자. <b>모형:</b> 정수 원래 너비 4바이트(order_id는 8바이트), 문자열은 글자 수만큼, 런 하나는 값(문자열이면 사전 코드 1바이트) + 길이 4바이트, 사전과 기준값도 크기에 넣는다. 막대는 로그 축이다.</div>
+    </div>
+  </section>
+
+  <section id="zonemap">
+    <h2>존 맵: 읽지 않을 블록 고르기</h2>
+    <p>열 저장과 압축으로 한 열을 훑는 비용을 줄였다. 다음 질문은 “애초에 훑지 않아도 되는 부분이 있는가”이다. 최근 한 달 매출만 묻는 질의라면 2년 치 데이터의 대부분은 볼 필요가 없다. B+트리 인덱스를 만들 수도 있지만, 수천만 행을 훑는 질의에는 인덱스의 임의 읽기가 오히려 느리고(<a href="indexdesign.html">11장</a>), 열마다 인덱스를 두면 적재가 느려진다.</p>
+    <p>분석 시스템은 훨씬 가벼운 장치를 쓴다. 블록(행 수천~수만 개 묶음)마다 열의 <b>최솟값과 최댓값</b>만 적어 둔다. 이 작은 표를 <span class="term">존 맵</span><span class="en">(zone map)</span> 또는 최소·최대 인덱스라고 한다. 조건 <code>ordered_at BETWEEN '2025-06-01' AND '2025-06-30'</code>을 받으면, 블록의 [최솟값, 최댓값] 구간이 조건 구간과 겹치지 않는 블록은 읽지 않는다. 겹치는 블록만 읽어 행마다 조건을 다시 검사한다. 판정 규칙은 다음과 같다.</p>
+    <div class="formula">\[ \text{블록을 건너뛴다} \iff \max \lt \text{lo} \ \lor\ \min \gt \text{hi} \]<div class="where">조건이 lo ≤ x ≤ hi이고, 블록 안 x의 최솟값이 min, 최댓값이 max다. 겹치면 반드시 읽는다. 겹쳐도 실제로 맞는 행이 없을 수 있다(헛읽기). 건너뛴 블록에는 맞는 행이 절대 없다.</div></div>
+    <p>존 맵은 <b>틀린 답을 내지 않는다.</b> 건너뛴 블록의 모든 값은 최솟값 이상 최댓값 이하인데, 그 구간 전체가 조건 밖이기 때문이다. 대신 효과는 데이터가 놓인 순서에 달려 있다. 4,800만 행을 블록 하나에 10,000행씩 담으면 블록이 4,800개다. 주문일 순서로 적재되어 있다면 24개월 중 한 달은 약 200개 블록에 모여 있어 나머지 약 4,600개를 건너뛴다. 같은 데이터를 무작위 순서로 넣었다면 블록마다 최솟값은 2년 전, 최댓값은 어제 근처라 4,800개 블록을 모두 읽는다. 앞 절의 런 길이 인코딩처럼, 정렬 키가 효과를 결정한다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">주문일 순서로 쌓이던 데이터에 늦게 도착한 주문(행의 10%)이 여기저기 섞여 들어갔다. 한 달 범위 질의가 읽는 블록은?</p><p class="wi-hint">아래 시뮬레이터에서 ‘거의 정렬(10% 뒤섞임)’을 골라 보자.</p><div class="opts">
+      <button class="opt">정렬된 경우와 거의 같다. 90%는 제자리다</button><button class="opt">정확히 10% 늘어난다</button><button class="opt" data-correct>거의 모든 블록을 읽는다. 블록마다 끼어든 값 몇 개가 구간을 넓힌다</button>
+    </div><div class="quiz-exp">블록 하나에 행이 250개이고 그중 약 10%인 25개가 아무 날짜나 가져왔다면, 그 25개 중 하나라도 이른 날짜와 늦은 날짜에 걸쳐 최솟값·최댓값을 양 끝까지 넓힌다. 존 맵은 블록의 구간만 보므로 값 하나가 섞여도 블록 전체를 읽어야 한다. 정렬 상태는 비율이 아니라 블록마다의 최악값이 결정한다. 그래서 시스템은 주기적으로 다시 정렬해 쓰거나(재클러스터링) 늦게 온 데이터를 따로 모은다.</div></div>
+
+    <div class="sim" id="sim-zone">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>존 맵이 건너뛰는 블록</h3></div>
+      <div class="sim-view"><canvas id="cv-zone"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>읽음, 맞는 행 있음</span><span><i style="background:var(--warn)"></i>읽었지만 맞는 행 없음(헛읽기)</span><span><i style="background:var(--text-faint)"></i>건너뜀</span><span><i style="background:var(--accent)"></i>질의 구간</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>적재 순서</span><div class="seg" id="zone-mode"><button data-value="sorted" class="on">주문일 순</button><button data-value="mostly">거의 정렬(10% 뒤섞임)</button><button data-value="random">무작위</button></div></div>
+        <label class="ctrl"><span>시작 월 <output id="zone-a-out"></output></span><input type="range" id="zone-a" min="1" max="24" value="18"></label>
+        <label class="ctrl"><span>기간(개월) <output id="zone-l-out"></output></span><input type="range" id="zone-l" min="1" max="24" value="1"></label>
+        <div class="btn-row"><button class="btn" id="zone-new">데이터 다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">읽은 블록 / 전체</span><span class="v" id="zone-o1">—</span></div>
+        <div class="stat"><span class="k">맞는 행이 있는 블록</span><span class="v" id="zone-o2">—</span></div>
+        <div class="stat"><span class="k">읽은 행 / 맞는 행</span><span class="v" id="zone-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 세로 막대 하나가 블록 하나의 [최솟값, 최댓값]이다. ① 주문일 순서에서는 한 달 질의가 48블록 중 2~4블록만 읽는다. ② ‘거의 정렬’에서는 블록마다 끼어든 값이 막대를 위아래로 늘려 대부분 읽게 된다. ③ 기간을 24개월로 늘리면 어느 순서든 모두 읽는다. 존 맵은 선택도가 낮은(많이 고르는) 조건에는 도움이 안 된다. <b>모형:</b> 2년(730일) 동안의 주문 12,000행, 블록 하나에 250행, 한 달은 30.4일로 나눈 날짜 구간이다.</div>
+    </div>
+
+    <p>존 맵은 조건이 여러 열에 걸려도 쓸 수 있다. AND로 이어진 조건이면 <b>모든</b> 조건이 블록 구간과 겹쳐야 읽고, 하나라도 겹치지 않으면 건너뛴다. 아래에서 직접 판정해 보자.</p>
+    <div class="sim" id="sim-zprac">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 블록은 건너뛸 수 있는가</h3></div>
+      <div class="zpred" id="zp-pred"></div>
+      <div class="zcards" id="zp-cards"></div>
+      <div class="practice-msg" id="zp-msg">읽어야 하는 블록을 눌러 표시한 뒤 ‘채점’을 누르자.</div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn primary" id="zp-check">채점</button><button class="btn" id="zp-hint">힌트</button><button class="btn" id="zp-new">새 문제</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="zp-o1">—</span></div>
+        <div class="stat"><span class="k">고른 블록</span><span class="v" id="zp-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 카드 하나가 블록 하나이고, 존 맵에 적힌 ordered_at과 unit_price의 최솟값~최댓값을 보여 준다. 위의 WHERE 조건을 만족하는 행이 <b>있을 수도 있는</b> 블록은 모두 읽어야 하고, 확실히 없는 블록만 건너뛴다. 카드를 누르면 ‘읽음’(파란 테두리)과 ‘건너뜀’이 바뀐다. 채점하면 맞은 카드는 초록, 틀린 카드는 빨강으로 표시하고 첫 번째 틀린 카드의 이유를 알려 준다. 힌트는 읽어야 할 카드를 점선으로 표시한다.</div>
+    </div>
+  </section>
+
+  <section id="vector">
+    <h2>벡터화 실행</h2>
+    <p>디스크에서 읽는 양을 줄이고 나면 병목은 CPU로 옮겨 간다. 13장의 <a href="exec.html">반복자 모델</a>에서 연산자는 <code>next()</code>를 부를 때마다 한 행을 돌려준다. 스캔 → 필터 → 계산 → 집계의 네 연산자가 있으면 행 하나마다 함수 호출이 네 번 일어나고, 호출마다 어떤 연산자인지 확인하고, 행의 값을 꺼내고, 자료형에 따라 갈라지는 일이 반복된다. 실제로 더하는 일은 덧셈 한 번인데, 그 주변 일이 몇 배 더 든다.</p>
+    <p><span class="term">벡터화 실행</span><span class="en">(vectorized execution)</span>은 <code>next()</code>가 행 하나가 아니라 한 열의 값 수백~수천 개짜리 배열(벡터)을 돌려주게 바꾼다. 호출과 분기의 비용을 그 묶음 전체가 나눠 내고, 안쪽 루프는 같은 자료형의 배열을 도는 단순한 반복이 되어 컴파일러가 SIMD 명령으로 바꾸기 쉽다.</p>
+<pre class="codebox"><span class="c"># 한 행씩: 행마다 호출과 분기</span>
+<span class="k">while</span> (row := child.next()) <span class="k">is not</span> <span class="k">None</span>:
+    <span class="k">if</span> row[<span class="s">"status"</span>] != <span class="s">"cancelled"</span>:
+        total += row[<span class="s">"qty"</span>] * row[<span class="s">"unit_price"</span>]
+
+<span class="c"># 벡터화: 묶음마다 한 번 호출, 안쪽은 배열 연산</span>
+<span class="k">while</span> (batch := child.next_batch(<span class="n">1024</span>)) <span class="k">is not</span> <span class="k">None</span>:
+    keep = batch.status != CANCELLED_CODE      <span class="c"># 사전 코드끼리 비교해 참·거짓 배열</span>
+    total += (batch.qty[keep] * batch.unit_price[keep]).sum()</pre>
+    <p>효과를 단순한 모형으로 어림해 보자. 연산자 하나가 호출 한 번에 드는 고정 비용을 10 ns, 값 하나를 처리하는 실제 일을 1 ns라고 <b>가정한다</b>(실제 값은 CPU와 구현에 따라 자릿수가 다를 수 있다). 묶음 크기가 B이고 연산자가 m개이면 행 하나의 비용은 다음과 같다.</p>
+    <div class="formula">\[ \text{행당 비용} = m \left( \frac{c_{\text{호출}}}{B} + c_{\text{일}} \right) + (\text{묶음이 캐시를 넘치면 } m \cdot c_{\text{메모리}}) \]<div class="where">B = 1이 한 행씩 처리하는 반복자 모델이다. 묶음 하나의 크기(B × 쓰는 열 수 × 8바이트)가 CPU 캐시보다 커지면 값을 메모리에서 다시 읽어야 하므로 값마다 c_메모리가 더 든다고 본다.</div></div>
+    <p>4,800만 행, 연산자 4개라면 한 행씩은 4 × (10 + 1) = 44 ns, 모두 약 2.1초다. B = 1,024이면 행당 약 4.04 ns로 약 0.19초, 약 11배 빠르다. 호출 비용이 묶음 전체로 나뉘어 거의 사라지고 남는 것은 실제 일뿐이다. 그렇다고 B를 한없이 키우면 안 된다. 캐시를 1 MB, 쓰는 열을 3개로 잡으면 묶음 하나가 B × 24바이트이므로 B가 43,690을 넘으면 묶음이 캐시를 넘친다. 그래서 실제 시스템은 묶음을 수백~수천 행으로 둔다. 질의를 기계어로 컴파일해 연산자 경계를 없애는 방법(컴파일 실행)도 같은 문제를 다른 길로 푸는 것이다.</p>
+
+    <div class="sim" id="sim-vec">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>묶음 크기와 행당 비용</h3></div>
+      <div class="sim-body side">
+        <div class="sim-view"><canvas id="cv-vec"></canvas></div>
+        <div class="sim-controls">
+          <label class="ctrl"><span>묶음 크기 B <output id="vec-b-out"></output></span><input type="range" id="vec-b" min="0" max="17" value="10"></label>
+          <label class="ctrl"><span>연산자 수 m <output id="vec-m-out"></output></span><input type="range" id="vec-m" min="1" max="8" value="4"></label>
+          <label class="ctrl"><span>쓰는 열 수 <output id="vec-c-out"></output></span><input type="range" id="vec-c" min="1" max="16" value="3"></label>
+          <label class="ctrl"><span>호출 비용 c_호출 <output id="vec-k-out"></output></span><input type="range" id="vec-k" min="1" max="50" value="10"></label>
+        </div>
+      </div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>벡터화(묶음 B)</span><span><i style="background:var(--c1)"></i>한 행씩(B = 1)</span><span><i style="background:var(--accent)"></i>지금 고른 B</span></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">행당 비용</span><span class="v" id="vec-o1">—</span></div>
+        <div class="stat"><span class="k">4,800만 행 시간</span><span class="v" id="vec-o2">—</span></div>
+        <div class="stat"><span class="k">next() 호출 수</span><span class="v" id="vec-o3">—</span></div>
+        <div class="stat"><span class="k">묶음 크기 / 캐시</span><span class="v" id="vec-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① B를 1에서 16, 256으로 올리면 행당 비용이 빠르게 줄다가 1 ns × m 근처에서 평평해진다. ② B를 65,536 이상으로 올리면 캐시를 넘쳐 다시 비싸진다. 쓰는 열을 늘리면 넘치는 지점이 앞당겨진다. ③ 호출 비용을 50 ns로 올리면 한 행씩 처리할 때의 손해가 더 커진다. <b>모형:</b> 값 하나의 일 1 ns, 캐시 1 MB, 캐시를 넘친 묶음은 값마다 2 ns 추가라고 가정한 단순한 식이다. 실제 측정이 아니다.</div>
+    </div>
+  </section>
+
+  <section id="star">
+    <h2>스타 스키마와 ROLLUP·CUBE</h2>
+    <p>분석 질의는 “무엇을 셀 것인가”와 “무엇으로 나눠 볼 것인가”로 이루어진다. 매출 금액과 수량처럼 더하고 세는 숫자를 <span class="term">측정값</span><span class="en">(measure)</span>, 날짜·책·회원·창고처럼 묶는 기준을 <span class="term">차원</span><span class="en">(dimension)</span>이라고 한다. 분석용 스키마는 이 구분을 그대로 테이블로 만든다. 사건 하나(주문 상품 한 줄)마다 한 행을 두고 측정값과 차원 키만 담는 테이블이 <span class="term">사실 테이블</span><span class="en">(fact table)</span>이고, 차원의 설명(책 제목, 분류, 출판사, 회원 도시, 날짜의 월·분기)을 담는 테이블이 <span class="term">차원 테이블</span><span class="en">(dimension table)</span>이다. 사실 테이블을 가운데 두고 차원 테이블이 둘러싼 모양을 <span class="term">스타 스키마</span><span class="en">(star schema)</span>라고 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="sales_fact 사실 테이블을 가운데 두고 날짜, 책, 회원, 창고 차원 테이블이 둘러싼 스타 스키마와, 책 차원에서 분류 차원을 떼어 낸 눈송이 스키마"><line x1="300" y1="150" x2="190" y2="85" class="s-line" stroke-width="1.6"/><line x1="500" y1="150" x2="540" y2="85" class="s-line" stroke-width="1.6"/><line x1="300" y1="200" x2="190" y2="255" class="s-line" stroke-width="1.6"/><line x1="500" y1="200" x2="540" y2="255" class="s-line" stroke-width="1.6"/><rect x="300" y="100" width="200" height="140" rx="6" class="f-acc-soft s-acc"/><rect x="300" y="100" width="200" height="24" rx="6" class="f-acc"/><text x="400" y="117" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:13px">sales_fact (사실)</text><text x="310" y="142" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">date_key</text><text x="310" y="160" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">book_key</text><text x="310" y="178" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">member_key</text><text x="310" y="196" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">warehouse_key</text><text x="310" y="214" text-anchor="start" class="t-mono" style="font-size:11.5px">qty</text><text x="310" y="232" text-anchor="start" class="t-mono" style="font-size:11.5px">amount</text><rect x="20" y="20" width="170" height="122" rx="6" class="f-surface s-line"/><rect x="20" y="20" width="170" height="24" rx="6" class="f-acc"/><text x="105" y="37" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:13px">dim_date</text><text x="30" y="62" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">date_key</text><text x="30" y="80" text-anchor="start" class="t-mono" style="font-size:11.5px">date</text><text x="30" y="98" text-anchor="start" class="t-mono" style="font-size:11.5px">month</text><text x="30" y="116" text-anchor="start" class="t-mono" style="font-size:11.5px">quarter</text><text x="30" y="134" text-anchor="start" class="t-mono" style="font-size:11.5px">year</text><rect x="540" y="20" width="145" height="104" rx="6" class="f-surface s-line"/><rect x="540" y="20" width="145" height="24" rx="6" class="f-acc"/><text x="612.5" y="37" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:13px">dim_book</text><text x="550" y="62" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">book_key</text><text x="550" y="80" text-anchor="start" class="t-mono" style="font-size:11.5px">title</text><text x="550" y="98" text-anchor="start" class="t-mono" style="font-size:11.5px">category_key</text><text x="550" y="116" text-anchor="start" class="t-mono" style="font-size:11.5px">publisher</text><rect x="20" y="200" width="170" height="104" rx="6" class="f-surface s-line"/><rect x="20" y="200" width="170" height="24" rx="6" class="f-acc"/><text x="105" y="217" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:13px">dim_member</text><text x="30" y="242" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">member_key</text><text x="30" y="260" text-anchor="start" class="t-mono" style="font-size:11.5px">city</text><text x="30" y="278" text-anchor="start" class="t-mono" style="font-size:11.5px">grade</text><text x="30" y="296" text-anchor="start" class="t-mono" style="font-size:11.5px">joined_year</text><rect x="540" y="200" width="145" height="86" rx="6" class="f-surface s-line"/><rect x="540" y="200" width="145" height="24" rx="6" class="f-acc"/><text x="612.5" y="217" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:13px">dim_warehouse</text><text x="550" y="242" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">warehouse_key</text><text x="550" y="260" text-anchor="start" class="t-mono" style="font-size:11.5px">name</text><text x="550" y="278" text-anchor="start" class="t-mono" style="font-size:11.5px">region</text><line x1="685" y1="80" x2="700" y2="80" class="s-line" stroke-dasharray="4 3" stroke-width="1.6"/><rect x="700" y="40" width="96" height="86" rx="6" class="f-surface s-line"/><rect x="700" y="40" width="96" height="24" rx="6" class="f-acc2"/><text x="748" y="57" text-anchor="middle" class="t" style="font-weight:700;fill:var(--on-accent);font-size:11px">dim_category</text><text x="710" y="82" text-anchor="start" class="t-mono" style="font-size:11.5px;font-weight:700">category_key</text><text x="710" y="100" text-anchor="start" class="t-mono" style="font-size:11.5px">name</text><text x="710" y="118" text-anchor="start" class="t-mono" style="font-size:11.5px">parent</text><text x="400" y="318" text-anchor="middle" class="t-dim" style="font-size:12px">실선: 스타 스키마(차원이 사실 테이블과 한 번에 이어진다) · 점선: 눈송이 스키마(차원을 더 정규화)</text></svg></div>
+      <figcaption><b>그림 21-4.</b> 책다락 판매 분석의 스타 스키마. 사실 테이블은 수천만 행이고 차원 테이블은 수천~수백만 행이다. 날짜 차원은 날짜마다 한 행을 미리 만들어 월·분기·요일 같은 속성을 담아 두므로 날짜 함수를 쓰지 않고 조인으로 묶는다. 분류처럼 차원을 다시 나누면 눈송이 스키마가 된다.</figcaption>
+    </figure>
+    <p>스타 스키마는 일부러 정규화를 덜 한다. dim_book에 출판사 이름을 바로 넣어 두면 3NF를 어기지만(<a href="normal.html">8장</a>), 분석 질의는 사실 테이블과 차원 하나만 조인하면 된다. 차원은 작고 거의 바뀌지 않으므로 갱신 이상의 위험도 작다. 분류를 dim_category로 다시 떼어 내 계층을 표현하면 <span class="term">눈송이 스키마</span><span class="en">(snowflake schema)</span>가 된다. 저장 공간은 줄지만 조인이 하나 더 는다. 사실 테이블과 작은 차원의 조인은 해시 조인(<a href="exec.html">13장</a>)으로 차원 쪽을 메모리에 올려 두고 사실 테이블을 한 번 훑으면 된다.</p>
+    <h3>소계와 총계를 한 번에: ROLLUP, CUBE, GROUPING SETS</h3>
+    <p>분기별·등급별 매출표를 만들면 보고서에는 보통 분기 소계와 전체 총계도 필요하다. GROUP BY를 세 번 돌려 UNION ALL로 붙일 수도 있지만, 표준 SQL의 <code>GROUP BY ROLLUP</code>을 쓰면 한 번에 된다. <code>ROLLUP(a, b)</code>는 (a, b), (a), () 세 가지 묶음을, <code>CUBE(a, b)</code>는 (a, b), (a), (b), () 네 가지를 모두 계산한다. 원하는 묶음만 고르려면 <code>GROUPING SETS</code>를 쓴다. 소계 행에서 묶지 않은 열은 NULL로 나오는데, 원래 NULL인 값과 구별하려면 <code>GROUPING(열)</code>을 쓴다. 묶지 않은 열이면 1, 묶은 열이면 0이다.</p>
+<pre class="codebox"><span class="k">SELECT</span> <span class="k">EXTRACT</span>(QUARTER <span class="k">FROM</span> o.ordered_at) <span class="k">AS</span> q, m.grade,
+       <span class="k">SUM</span>(oi.qty * oi.unit_price) <span class="k">AS</span> sales, <span class="k">GROUPING</span>(m.grade) <span class="k">AS</span> g
+<span class="k">FROM</span> order_items oi
+<span class="k">JOIN</span> orders o <span class="k">ON</span> o.order_id = oi.order_id
+<span class="k">JOIN</span> members m <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">WHERE</span> o.status &lt;&gt; <span class="s">'cancelled'</span>
+<span class="k">GROUP BY</span> <span class="k">ROLLUP</span>(q, m.grade)
+<span class="k">ORDER BY</span> q, m.grade;</pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>q</th><th>grade</th><th>sales</th><th>g</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td>골드</td><td class="num">395000</td><td class="num">0</td></tr>
+        <tr><td class="num">1</td><td>실버</td><td class="num">131500</td><td class="num">0</td></tr>
+        <tr><td class="num">1</td><td>일반</td><td class="num">147500</td><td class="num">0</td></tr>
+        <tr><td class="num">1</td><td>NULL</td><td class="num">674000</td><td class="num">1</td></tr>
+        <tr><td class="num">2</td><td>골드</td><td class="num">375000</td><td class="num">0</td></tr>
+        <tr><td class="num">2</td><td>실버</td><td class="num">179000</td><td class="num">0</td></tr>
+        <tr><td class="num">2</td><td>일반</td><td class="num">130000</td><td class="num">0</td></tr>
+        <tr><td class="num">2</td><td>NULL</td><td class="num">684000</td><td class="num">1</td></tr>
+        <tr><td>NULL</td><td>NULL</td><td class="num">1358000</td><td class="num">1</td></tr>
+      </tbody>
+    </table></div>
+    <p>책다락 미니에서 취소되지 않은 주문은 1~2분기에 걸쳐 있고 등급은 세 가지라, 보통의 GROUP BY는 6행, ROLLUP은 분기 소계 2행과 총계 1행을 더해 9행, CUBE는 등급 소계 3행(골드 770000, 실버 310500, 일반 277500)까지 더해 12행이다. 묶는 열이 k개이면 ROLLUP은 묶음 집합 k + 1개, CUBE는 2ᵏ개를 만든다. 열 셋을 CUBE로 묶으면 묶음 집합이 8개다. 데이터 큐브라는 이름은 차원 k개의 모든 조합을 미리 계산한 k차원 표에서 왔다. 큐브의 한 축을 따라 더 자세히 내려가는 것을 드릴다운, 위로 합치는 것을 롤업이라고 한다. 이 엔진은 PostgreSQL 의미를 따르며, PostgreSQL은 9.5부터 ROLLUP·CUBE·GROUPING SETS를 지원한다. MySQL은 <code>GROUP BY a, b WITH ROLLUP</code>이라는 다른 문법을 쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">위 질의의 ROLLUP(q, m.grade)를 CUBE(q, m.grade)로 바꾸면 결과는 몇 행일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘CUBE’를 눌러 확인하자.</p><div class="opts">
+      <button class="opt">9행. ROLLUP과 같다</button><button class="opt">11행</button><button class="opt" data-correct>12행</button><button class="opt">24행</button>
+    </div><div class="quiz-exp">CUBE는 (q, grade) 6행, (q) 2행, (grade) 3행, () 1행을 모두 만든다. 6 + 2 + 3 + 1 = 12행이다. ROLLUP은 오른쪽 열부터 하나씩 떼어 내므로 (grade)만으로 묶은 등급 소계 3행이 없다.</div></div>
+
+    <div class="sim" id="sim-cube">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>ROLLUP·CUBE를 책다락 미니에 돌리기</h3></div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="cube-sql" spellcheck="false" rows="8"></textarea>
+      </div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>묶는 방법</span><div class="seg" id="cube-kind"><button data-value="plain">GROUP BY</button><button data-value="rollup" class="on">ROLLUP</button><button data-value="cube">CUBE</button><button data-value="sets">GROUPING SETS</button></div></div>
+        <div class="ctrl"><span>차원</span><div class="seg" id="cube-dim"><button data-value="qg" class="on">분기 × 등급</button><button data-value="mc">월 × 도시</button><button data-value="qgc">분기 × 등급 × 상태</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="cube-run">실행</button></div>
+      </div>
+      <div class="sim-panel" id="cube-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="cube-o1">—</span></div>
+        <div class="stat"><span class="k">묶음 집합 수</span><span class="v" id="cube-o2">—</span></div>
+        <div class="stat"><span class="k">기본 테이블에서 읽은 행</span><span class="v" id="cube-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 묶는 방법을 바꾸며 결과 행 수를 예측해 보자. 강조한 행은 소계·총계 행(GROUPING 값이 1인 행)이다. ② 차원을 셋으로 늘리고 CUBE를 고르면 묶음 집합이 2³ = 8개가 된다. ③ SQL을 직접 고쳐도 된다. 마지막 GROUPING(…) 열이 있으면 그 값으로 강조한다. 읽은 행 수는 묶는 방법과 상관없이 같다. 이 엔진은 한 번 훑은 결과로 모든 묶음을 계산한다.</div>
+    </div>
+  </section>
+
+  <section id="mview">
+    <h2>구체화 뷰와 갱신</h2>
+    <p>대시보드가 월별 매출을 5분마다 다시 그린다면, 그때마다 4,800만 행을 훑을 이유가 없다. 결과는 수십 행이고 지난달 숫자는 바뀌지도 않는다. 뷰(<a href="join.html">5장</a>)는 질의를 이름으로 저장할 뿐이라 부를 때마다 다시 계산한다. 결과 자체를 테이블처럼 저장해 두는 것이 <span class="term">구체화 뷰</span><span class="en">(materialized view)</span>다. PostgreSQL에서는 <code>CREATE MATERIALIZED VIEW</code>로 만들고 <code>REFRESH MATERIALIZED VIEW</code>로 다시 계산한다.</p>
+<pre class="codebox"><span class="k">CREATE MATERIALIZED VIEW</span> monthly_sales <span class="k">AS</span>
+<span class="k">SELECT</span> <span class="k">EXTRACT</span>(MONTH <span class="k">FROM</span> o.ordered_at) <span class="k">AS</span> month,
+       <span class="k">COUNT</span>(<span class="k">DISTINCT</span> o.order_id) <span class="k">AS</span> orders, <span class="k">SUM</span>(oi.qty * oi.unit_price) <span class="k">AS</span> sales
+<span class="k">FROM</span> orders o <span class="k">JOIN</span> order_items oi <span class="k">ON</span> oi.order_id = o.order_id
+<span class="k">WHERE</span> o.status &lt;&gt; <span class="s">'cancelled'</span>
+<span class="k">GROUP BY</span> <span class="k">EXTRACT</span>(MONTH <span class="k">FROM</span> o.ordered_at);
+
+<span class="k">REFRESH MATERIALIZED VIEW</span> monthly_sales;   <span class="c">-- 정의 질의를 다시 돌려 통째로 바꾼다</span></pre>
+    <p>공짜는 아니다. 원본이 바뀌어도 구체화 뷰는 갱신하기 전까지 옛 값을 보여 준다. 이 차이를 <b>낡음</b>(staleness)이라고 하자. 갱신 방식은 크게 둘이다. <b>전체 갱신</b>은 정의 질의를 처음부터 다시 돌린다. 단순하지만 매번 전체를 훑는다. <b>증분 갱신</b>은 바뀐 행만 반영한다. 새 주문 한 건이 들어오면 해당 월의 orders에 1, sales에 금액을 더하면 된다. SUM·COUNT처럼 차이만으로 고칠 수 있는 집계는 쉽지만, MIN·MAX는 최솟값이 지워지면 다시 찾아야 하고 COUNT(DISTINCT)는 어떤 값이 몇 번 나왔는지 따로 들고 있어야 한다. PostgreSQL의 REFRESH는 전체 갱신이고, 증분 갱신은 시스템에 따라 지원 범위가 다르다.</p>
+    <p>비용을 단순한 모형으로 비교해 보자. 대시보드 질의가 시간당 120번 들어오고, 원본을 훑어 집계하는 데 2초, 구체화 뷰를 읽는 데 0.01초가 든다고 가정한다. 하루 주문 30,000건은 시간당 1,250건이고, 증분 갱신은 한 건에 0.002초가 든다고 하자. 매번 원본에서 계산하면 시간당 120 × 2 = 240초의 일을 한다. 15분마다 전체 갱신하면 4 × 2 + 120 × 0.01 = 9.2초이고, 대신 결과가 평균 7.5분, 최대 15분 낡는다. 증분 갱신은 1,250 × 0.002 + 1.2 = 3.7초에 낡음이 거의 없지만, 쓰기마다 일이 붙고 구현이 어렵다.</p>
+
+    <div class="sim" id="sim-mv">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>구체화 뷰가 낡는 순간과 갱신 비용</h3></div>
+      <div class="sim-panel"><div class="mv-two"><div><h4>보통 뷰(부를 때마다 계산)</h4><div id="mv-view"></div></div><div><h4>구체화 뷰(저장한 결과)</h4><div id="mv-mat"></div></div></div></div>
+      <div class="practice-msg" id="mv-msg">새 주문을 넣고 두 결과를 비교해 보자.</div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="mv-add">6월 주문 한 건 넣기</button><button class="btn primary" id="mv-refresh">REFRESH</button><button class="btn" id="mv-reset">처음으로</button></div>
+      </div>
+      <div class="sim-view"><canvas id="cv-mv"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>전체 갱신 주기 T <output id="mv-t-out"></output></span><input type="range" id="mv-t" min="1" max="240" value="15"></label>
+        <label class="ctrl"><span>시간당 대시보드 질의 <output id="mv-q-out"></output></span><input type="range" id="mv-q" min="1" max="2000" value="120"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">낡은 행(월)</span><span class="v" id="mv-o1">—</span></div>
+        <div class="stat"><span class="k">읽은 행: 뷰 / 구체화 뷰</span><span class="v" id="mv-o2">—</span></div>
+        <div class="stat"><span class="k">전체 갱신의 낡음(평균 / 최대)</span><span class="v" id="mv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 주문을 넣으면 보통 뷰의 6월 행은 곧바로 바뀌고 구체화 뷰는 그대로다. REFRESH를 누르면 같아진다. 위 표는 책다락 미니에 <code>DB.sql</code>을 실제로 돌린 결과다(구체화 뷰는 CREATE TABLE … AS로 흉내 냈다). ② 아래 그림은 시간당 일의 양(초, 로그 축)이다. 질의가 드물면(시간당 몇 번) 매번 계산해도 충분하고, T를 줄일수록 전체 갱신이 비싸진다. <b>모형:</b> 원본 집계 2초, 구체화 뷰 읽기 0.01초, 시간당 주문 1,250건, 증분 갱신 한 건 0.002초로 가정했다.</div>
+    </div>
+
+    <p>지금까지의 기법을 모아 분석 질의가 느릴 때 따져 볼 순서를 정리하면 다음과 같다.</p>
+    <ol class="steps-box">
+      <li><b>운영 데이터베이스에서 떼어 낼지 정한다.</b> 분석 질의가 주문 처리의 응답 시간을 흔들면 읽기 전용 복제본(<a href="replication.html">19장</a>)이나 웨어하우스로 옮긴다.</li>
+      <li><b>읽는 바이트를 센다.</b> 쓰는 열이 전체의 일부라면 열 저장이 먼저다. EXPLAIN ANALYZE(<a href="optimizer.html">14장</a>)와 시스템의 “읽은 바이트” 지표를 본다.</li>
+      <li><b>정렬 키를 자주 거는 조건에 맞춘다.</b> 날짜 범위 질의가 많으면 날짜로 정렬해 적재해야 존 맵과 런 길이 인코딩이 함께 산다.</li>
+      <li><b>스키마를 질문에 맞춘다.</b> 사실과 차원을 나누고, 날짜 차원처럼 자주 묶는 속성을 미리 펼쳐 둔다.</li>
+      <li><b>같은 집계를 자주 묻는다면 구체화 뷰를 만든다.</b> 얼마나 낡아도 되는지 먼저 정하고, 그에 맞게 갱신 주기나 증분 갱신을 고른다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>OLTP는 행 몇 개의 모든 열을, OLAP는 수많은 행의 열 몇 개를 읽는다. 둘은 저장·실행·스키마가 다른 시스템으로 나뉘는 경우가 많다.</li>
+    <li>열 저장은 쓰는 열의 페이지만 읽는다. 열 20개 중 3개를 쓰는 4,800만 행 집계에서 941,177페이지가 140,625페이지로 약 6.7배 줄지만, 한 행 전체를 읽거나 넣는 일은 열 수만큼 비싸진다.</li>
+    <li>같은 열의 값은 닮아서 사전·런 길이·비트 패킹·델타 인코딩으로 크게 줄어든다. 런 길이 인코딩은 정렬된 열에서만 효과가 있다.</li>
+    <li>존 맵은 블록의 최솟값·최댓값으로 조건과 겹치지 않는 블록을 건너뛴다. 결과는 늘 정확하지만, 효과는 데이터가 그 열로 정렬된 정도에 달렸다.</li>
+    <li>벡터화 실행은 값 묶음 단위로 처리해 호출·분기 비용을 묶음 전체가 나눠 내게 한다. 묶음은 캐시에 들어갈 만큼, 보통 수백~수천 행이다.</li>
+    <li>스타 스키마는 측정값을 담은 사실 테이블과 묶는 기준을 담은 차원 테이블로 나누며, 일부러 덜 정규화한다.</li>
+    <li>ROLLUP(k열)은 k + 1개, CUBE(k열)는 2ᵏ개의 묶음 집합을 한 번에 계산하고, GROUPING()으로 소계 행을 구별한다.</li>
+    <li>구체화 뷰는 계산을 미리 해 두는 대신 낡음을 받아들인다. 전체 갱신은 단순하고 비싸며, 증분 갱신은 싸지만 집계 종류에 따라 어렵다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>열 40개(열마다 8바이트)인 테이블에서 열 4개만 쓰는 집계를 한다. 압축이 없을 때 열 저장이 읽는 양은 행 저장의 대략 몇 분의 1인가?</p><div class="opts">
+      <button class="opt">4분의 1</button><button class="opt" data-correct>10분의 1</button><button class="opt">40분의 1</button><button class="opt">160분의 1</button>
+    </div><div class="quiz-exp">행 저장은 모든 열을 읽고 열 저장은 쓰는 열만 읽으므로 비율은 대략 C / k = 40 / 4 = 10이다. 4분의 1은 k만 본 것이고, 40분의 1은 열 하나만 쓸 때의 비율이다. 페이지에 행이 딱 맞지 않아 생기는 빈자리 때문에 실제 비율은 10보다 조금 크다.</div></div>
+    <div class="quiz-q"><p>status 열(값 3가지)을 압축하려 한다. 테이블은 주문 번호 순서로 저장되어 있고 status는 뒤섞여 있다. 가장 알맞은 선택은?</p><div class="opts">
+      <button class="opt">런 길이 인코딩. 값 종류가 적으니 런이 길다</button><button class="opt">델타 인코딩. 이웃한 값의 차이를 저장한다</button><button class="opt" data-correct>사전 인코딩 후 2비트로 비트 패킹</button><button class="opt">압축하지 않는다. 문자열은 압축되지 않는다</button>
+    </div><div class="quiz-exp">값이 3가지면 사전 코드는 2비트다. 뒤섞인 열에서는 이웃한 값이 자주 바뀌어 런이 짧으므로 런 길이 인코딩이 오히려 커질 수 있다(본문의 예에서 약 265,000개 런). 델타는 순서가 있는 수에 맞고, 문자열도 사전으로 얼마든지 줄일 수 있다.</div></div>
+    <div class="quiz-q"><p>블록 다섯 개의 price 존 맵이 [10000, 18000], [15000, 30000], [31000, 42000], [5000, 9000], [20000, 25000]이다. <code>WHERE price BETWEEN 26000 AND 30000</code>에서 읽어야 하는 블록은 몇 개인가?</p><div class="opts">
+      <button class="opt" data-correct>1개</button><button class="opt">2개</button><button class="opt">3개</button><button class="opt">5개</button>
+    </div><div class="quiz-exp">구간 [26000, 30000]과 겹치는 블록은 [15000, 30000] 하나뿐이다. [31000, 42000]은 최솟값이 30000보다 크고, [20000, 25000]은 최댓값이 26000보다 작아 건너뛴다. 겹치는 블록에도 실제로 맞는 행이 없을 수 있지만, 그것은 읽어 봐야 안다.</div></div>
+    <div class="quiz-q"><p>벡터화 실행에서 묶음 크기를 1,024에서 1,000,000으로 올렸더니 오히려 느려졌다. 가장 그럴듯한 이유는?</p><div class="opts">
+      <button class="opt">호출 횟수가 늘었다</button><button class="opt">SIMD 명령을 쓸 수 없게 되었다</button><button class="opt">디스크에서 읽는 양이 늘었다</button><button class="opt" data-correct>묶음이 CPU 캐시를 넘쳐 값을 메모리에서 다시 읽는다</button>
+    </div><div class="quiz-exp">묶음이 커지면 호출 횟수는 오히려 준다. 읽는 데이터 양도 같다. 문제는 연산자 사이를 오가는 묶음 하나가 캐시보다 커져서, 다음 연산자가 그 값을 캐시가 아니라 메모리에서 다시 읽게 된다는 점이다. 그래서 묶음은 수백~수천 행으로 둔다.</div></div>
+    <div class="quiz-q"><p><code>GROUP BY ROLLUP(year, quarter, month)</code>가 만드는 묶음 집합은 몇 개인가?</p><div class="opts">
+      <button class="opt">3개</button><button class="opt" data-correct>4개</button><button class="opt">7개</button><button class="opt">8개</button>
+    </div><div class="quiz-exp">ROLLUP은 오른쪽부터 하나씩 떼어 (year, quarter, month), (year, quarter), (year), () 네 개를 만든다. 열 k개면 k + 1개다. 8개는 같은 열을 CUBE로 묶었을 때(2³)이고, 7개는 CUBE에서 총계를 뺀 수다.</div></div>
+    <div class="quiz-q"><p>스타 스키마의 dim_book에 출판사 이름을 그대로 넣었다. 이 설계에 대한 설명으로 옳은 것은?</p><div class="opts">
+      <button class="opt">3NF를 어기므로 분석 시스템에서도 피해야 한다</button><button class="opt">출판사 이름은 사실 테이블에 넣어야 한다</button><button class="opt" data-correct>일부러 비정규화한 것으로, 조인을 줄이는 대신 출판사 이름이 바뀌면 여러 행을 고쳐야 한다</button><button class="opt">눈송이 스키마의 특징이다</button>
+    </div><div class="quiz-exp">차원 테이블은 작고 드물게 바뀌므로 조인을 줄이려고 일부러 비정규화하는 것이 보통이다. 대가는 이름이 바뀔 때 고칠 행이 여럿이라는 점이다. 수천만 행인 사실 테이블에 설명 글자를 넣으면 크기가 크게 늘어난다. 출판사를 따로 떼면 눈송이 스키마가 된다.</div></div>
+    <div class="quiz-q"><p>월별 매출 구체화 뷰를 매일 새벽 3시에 전체 갱신한다. 오후 2시에 대시보드에서 본 오늘 매출 숫자에 대한 설명으로 옳은 것은?</p><div class="opts">
+      <button class="opt">항상 최신이다. 구체화 뷰는 원본이 바뀔 때 함께 바뀐다</button><button class="opt">0이다. 오늘 행은 저장되어 있지 않다</button><button class="opt">오류가 난다. 갱신 전에는 읽을 수 없다</button><button class="opt" data-correct>새벽 3시까지의 주문만 반영되어 11시간 낡았다</button>
+    </div><div class="quiz-exp">전체 갱신 방식의 구체화 뷰는 마지막 갱신 시점의 결과를 그대로 들고 있다. 새벽 3시 이후의 주문은 다음 갱신 때 들어간다. 오늘 행이 0일 수는 있지만(3시 전 주문이 없다면) 일반적으로는 3시까지의 값이다. 갱신 전에도 이전 결과를 읽을 수 있다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const bytesText = (b) => (b >= 1e9 ? ST.fmt(b / 1e9, 3) + " GB" : b >= 1e6 ? ST.fmt(b / 1e6, 3) + " MB" : b >= 1e3 ? ST.fmt(b / 1e3, 3) + " kB" : ST.num(b) + " B");
+  const secText = (s) => (s >= 1 ? ST.fmt(s, 3) + " s" : s >= 1e-3 ? ST.fmt(s * 1e3, 3) + " ms" : ST.fmt(s * 1e6, 3) + " µs");
+
+  // 가로 막대(로그 축 가능): items = [{label, v, color, note}]
+  function hbars(ctx, w, h, items, o) {
+    const P = ST.palette(), left = w < 480 ? 84 : 120, right = w < 480 ? 70 : 110, top = 10, rowH = (h - top - 26) / Math.max(1, items.length);
+    const vals = items.map((it) => it.v).filter((v) => v != null && v > 0), vmax = vals.length ? Math.max(...vals) : 1, vmin = o.log ? Math.max(1e-6, Math.min(...vals, vmax) / 4) : 0;
+    const X = (v) => (o.log ? left + (Math.log10(Math.max(v, vmin)) - Math.log10(vmin)) / (Math.log10(vmax * 1.05) - Math.log10(vmin) || 1) * (w - left - right) : left + (v / (vmax * 1.05 || 1)) * (w - left - right));
+    items.forEach((it, i) => {
+      const y = top + i * rowH, bh = Math.min(26, rowH * 0.62);
+      ST.text(ctx, it.label, left - 8, y + rowH / 2, { align: "right", size: w < 480 ? 11 : 12.5, color: P.text });
+      if (it.v == null) { ST.text(ctx, it.note || "해당 없음", left + 6, y + rowH / 2, { size: 12, color: P.faint }); return; }
+      const x1 = Math.max(left + 1.5, X(it.v));
+      ctx.fillStyle = it.color; ctx.fillRect(left, y + (rowH - bh) / 2, x1 - left, bh);
+      ST.text(ctx, it.note || "", x1 + 6, y + rowH / 2, { size: w < 480 ? 10.5 : 12, mono: true, color: P.text });
+    });
+    ctx.strokeStyle = P.axis; ctx.beginPath(); ctx.moveTo(left, top); ctx.lineTo(left, h - 24); ctx.stroke();
+    ST.text(ctx, o.axis || "", left, h - 10, { size: 11, color: P.dim });
+  }
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function scanCost(N, C, k, w, page) {
+    const rpp = Math.max(1, Math.floor(page / (C * w))), vpp = Math.max(1, Math.floor(page / w));
+    const rowPages = Math.ceil(N / rpp), perCol = Math.ceil(N / vpp), colPages = k * perCol;
+    return { rpp, vpp, rowPages, perCol, colPages, rowBytes: rowPages * page, colBytes: colPages * page, pointRow: 1, pointCol: C };
+  }
+  function genColumn(kind, n, seed) {
+    const r = DB.rng(seed), vals = [];
+    const pick = (vs, ws) => { const t = ws.reduce((a, b) => a + b, 0); let x = r() * t; for (let i = 0; i < vs.length; i++) { x -= ws[i]; if (x < 0) return vs[i]; } return vs[vs.length - 1]; };
+    for (let i = 0; i < n; i++) {
+      if (kind === "status") vals.push(pick(["shipped", "paid", "cancelled"], [85, 10, 5]));
+      else if (kind === "category") vals.push(pick([3, 4, 5, 6, 7, 8, 9, 10], [8, 10, 14, 6, 10, 18, 6, 10]));
+      else if (kind === "qty") vals.push(pick([1, 2, 3], [85, 12, 3]));
+      else if (kind === "price") vals.push(10000 + r.int(31) * 1000);
+      else if (kind === "date") vals.push(Math.floor((730 * i) / n));
+      else vals.push(100001 + i);
+    }
+    return { vals, str: kind === "status", width: kind === "orderid" ? 8 : 4 };
+  }
+  function rleRuns(vals) {
+    let runs = 0;
+    for (let i = 0; i < vals.length; i++) if (i === 0 || vals[i] !== vals[i - 1]) runs++;
+    return runs;
+  }
+  function bitsFor(range) {
+    return range <= 0 ? 0 : Math.ceil(Math.log2(range + 1));
+  }
+  function encodeSizes(vals, o) {
+    const n = vals.length, w = o.width || 4, len = (v) => (o.str ? String(v).length : w);
+    const distinct = [...new Set(vals)], d = distinct.length, dictBytes = distinct.reduce((a, v) => a + len(v), 0);
+    const raw = vals.reduce((a, v) => a + len(v), 0), dictBits = bitsFor(d - 1), dict = Math.ceil((n * dictBits) / 8) + dictBytes;
+    const runs = rleRuns(vals), rle = runs * ((o.str ? 1 : w) + 4) + (o.str ? dictBytes : 0);
+    let forBits = null, fo = null, deltaBits = null, delta = null;
+    if (!o.str && n) {
+      let mn = Infinity, mx = -Infinity;
+      for (const v of vals) { if (v < mn) mn = v; if (v > mx) mx = v; }
+      forBits = bitsFor(mx - mn); fo = w + Math.ceil((n * forBits) / 8);
+      if (n === 1) { deltaBits = 0; delta = w; } else {
+        let a = Infinity, b = -Infinity;
+        for (let i = 1; i < n; i++) { const dd = vals[i] - vals[i - 1]; if (dd < a) a = dd; if (dd > b) b = dd; }
+        deltaBits = bitsFor(b - a); delta = 2 * w + Math.ceil(((n - 1) * deltaBits) / 8);
+      }
+    }
+    return { n, raw, distinct: d, dictBits, dictBytes, dict, runs, rle, forBits, for: fo, deltaBits, delta };
+  }
+  function genDates(n, mode, seed) {
+    const r = DB.rng(seed), a = [];
+    for (let i = 0; i < n; i++) a.push(Math.floor((730 * i) / n));
+    if (mode === "mostly") { for (let i = 0; i < n; i++) if (r() < 0.1) { const j = r.int(n), t = a[i]; a[i] = a[j]; a[j] = t; } }
+    else if (mode === "random") { for (let i = n - 1; i > 0; i--) { const j = r.int(i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }
+    return a;
+  }
+  function zoneMaps(vals, bs) {
+    const z = [];
+    for (let s = 0; s < vals.length; s += bs) {
+      let mn = Infinity, mx = -Infinity;
+      for (let i = s; i < Math.min(vals.length, s + bs); i++) { if (vals[i] < mn) mn = vals[i]; if (vals[i] > mx) mx = vals[i]; }
+      z.push({ min: mn, max: mx, from: s, to: Math.min(vals.length, s + bs) });
+    }
+    return z;
+  }
+  function zoneScan(vals, bs, lo, hi) {
+    const zones = zoneMaps(vals, bs), state = [];
+    let read = 0, hit = 0, rowsRead = 0, matches = 0;
+    zones.forEach((b) => {
+      const overlap = b.max >= lo && b.min <= hi;
+      let m = 0;
+      if (overlap) { read++; rowsRead += b.to - b.from; for (let i = b.from; i < b.to; i++) if (vals[i] >= lo && vals[i] <= hi) m++; }
+      if (m) hit++;
+      matches += m; state.push(overlap ? (m ? "hit" : "waste") : "skip");
+    });
+    return { zones, blocks: zones.length, read, skipped: zones.length - read, hit, rowsRead, matches, state };
+  }
+  function zoneMustRead(z, preds) {
+    return preds.every((p) => {
+      const [mn, mx] = z[p.col];
+      if (p.op === ">=") return mx >= p.v;
+      if (p.op === "<") return mn < p.v;
+      if (p.op === "between") return mx >= p.v && mn <= p.v2;
+      return mn <= p.v && p.v <= mx;
+    });
+  }
+  function zoneProblem(seed) {
+    const r = DB.rng(seed);
+    for (let tries = 0; ; tries++) {
+      const zones = [];
+      for (let i = 0; i < 8; i++) {
+        const d0 = Math.max(1, 1 + Math.floor((i * 365) / 8) - r.int(20)), d1 = Math.min(365, d0 + 40 + r.int(30));
+        const p0 = 10000 + r.int(16) * 1000, p1 = Math.min(45000, p0 + 3000 + r.int(20) * 1000);
+        zones.push({ d: [d0, d1], p: [p0, p1] });
+      }
+      const preds = [], kind = r.int(3);
+      if (kind !== 1) { const a = 30 + r.int(280); preds.push(r.bern(0.5) ? { col: "d", op: ">=", v: a } : { col: "d", op: "between", v: a, v2: Math.min(365, a + 30 + r.int(60)) }); }
+      if (kind !== 0) { const p = 15000 + r.int(20) * 1000; preds.push(r.bern(0.5) ? { col: "p", op: ">=", v: p } : { col: "p", op: "<", v: p }); }
+      const need = zones.filter((z) => zoneMustRead(z, preds)).length;
+      if ((need >= 2 && need <= 6) || tries > 50) return { zones, preds };
+    }
+  }
+  function judgeZone(prob, picks) {
+    const want = prob.zones.map((z) => zoneMustRead(z, prob.preds)), wrong = [];
+    want.forEach((w, i) => { if (w !== !!picks[i]) wrong.push(i); });
+    return { ok: wrong.length === 0, want, wrong };
+  }
+  function vecCost(o) {
+    const B = Math.max(1, o.batch), bytes = B * o.cols * o.w, spill = bytes > o.cache;
+    const perRow = o.ops * (o.call / B + o.work + (spill ? o.miss : 0));
+    return { perRow, total: (perRow * o.N) / 1e9, calls: o.ops * Math.ceil(o.N / B), bytes, spill };
+  }
+  function groupingSets(kind, k) {
+    return kind === "plain" ? 1 : kind === "rollup" ? k + 1 : kind === "cube" ? Math.pow(2, k) : k + 1;
+  }
+  function mvCost(o) {
+    const reads = o.qph * o.small;
+    return { onRead: o.qph * o.scan, full: (60 / o.T) * o.scan + reads, incr: o.uph * o.delta + reads, staleAvg: o.T / 2, staleMax: o.T };
+  }
+
+  /* ---------- 행 저장 vs 열 저장 ---------- */
+  {
+    const NS = [1e5, 1e6, 1e7, 48e6, 1e8, 1e9, 1e10];
+    let view = null;
+    const mode = ST.seg("rc-mode", () => upd());
+    const cc = ST.range("rc-c", (v) => v + "개", () => { kk.el.max = String(cc()); if (kk() > cc()) kk.set(cc()); upd(); });
+    const kk = ST.range("rc-k", (v) => v + "개", () => upd());
+    const nn = ST.range("rc-n", (v) => ST.kn(NS[v]) + "행", () => upd());
+    const calc = () => scanCost(NS[nn()], cc(), Math.min(kk(), cc()), 8, 8192);
+    const upd = () => {
+      const r = calc(), pt = mode() === "point";
+      if (pt) {
+        ST.stat("rc-o1", "1"); ST.stat("rc-o2", ST.num(r.pointCol));
+        ST.stat("rc-o3", `${secText(1e-4)} / ${secText(r.pointCol * 1e-4)}`); ST.stat("rc-o4", ST.fmt(1 / r.pointCol, 3) + "배");
+      } else {
+        ST.stat("rc-o1", ST.num(r.rowPages)); ST.stat("rc-o2", ST.num(r.colPages));
+        ST.stat("rc-o3", `${secText(r.rowBytes / 1e9)} / ${secText(r.colBytes / 1e9)}`); ST.stat("rc-o4", r.colPages ? ST.fmt(r.rowPages / r.colPages, 3) + "배" : "—");
+      }
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-rc", (ctx, w, h) => {
+      const P = ST.palette(), r = calc(), pt = mode() === "point";
+      const items = pt ? [{ label: "행 저장", v: 1, color: P.c1, note: "1페이지" }, { label: "열 저장", v: r.pointCol, color: P.c2, note: ST.num(r.pointCol) + "페이지" }]
+        : [{ label: "행 저장", v: r.rowPages, color: P.c1, note: ST.kn(r.rowPages) + "페이지 · " + bytesText(r.rowBytes) }, { label: "열 저장", v: r.colPages, color: P.c2, note: ST.kn(r.colPages) + "페이지 · " + bytesText(r.colBytes) }];
+      hbars(ctx, w, h, items, { axis: pt ? "읽는 페이지 수(임의 읽기)" : `읽는 페이지 수(순차) · 행 저장은 페이지당 ${r.rpp}행, 열 저장은 열 하나가 페이지당 ${r.vpp}값` });
+    }, { aspect: 0.42, minHeight: 170, maxHeight: 230 });
+    upd();
+  }
+
+  /* ---------- 열 압축 ---------- */
+  {
+    const NS = [1000, 10000, 100000, 1000000];
+    let seed = 1, view = null, cur = null;
+    const col = ST.seg("comp-col", () => regen()), vw = ST.seg("comp-view", () => show());
+    const nn = ST.range("comp-n", (v) => ST.num(NS[v]) + "행", () => regen());
+    const DICT = { status: ["cancelled", "paid", "shipped"] };
+    const regen = () => {
+      const g = genColumn(col(), NS[nn()], seed);
+      if ($("comp-sort").checked) g.vals.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      cur = { g, s: encodeSizes(g.vals, g) };
+      show();
+    };
+    const cells = (arr, cls) => arr.map((v) => `<span class="cell${cls ? " " + cls : ""}">${esc(v)}</span>`).join("");
+    const show = () => {
+      if (!cur) return;
+      const { g, s } = cur, head = g.vals.slice(0, 14), P = vw();
+      $("comp-raw").innerHTML = `<span class="k">앞 14개 값</span>` + cells(head);
+      let enc = "";
+      if (P === "dict") {
+        const dict = g.str ? DICT.status : [...new Set(g.vals)].sort((a, b) => a - b);
+        enc = `<span class="k">사전 코드(${s.dictBits}비트)</span>` + cells(head.map((v) => dict.indexOf(v)), "hot2");
+      } else if (P === "rle") {
+        const runs = []; for (const v of head) { if (runs.length && runs[runs.length - 1][0] === v) runs[runs.length - 1][1]++; else runs.push([v, 1]); }
+        enc = `<span class="k">런(값, 길이)</span>` + cells(runs.map(([v, c]) => `(${v}, ${c})`), "hot2");
+      } else if (g.str) enc = `<span class="k">문자열 열</span><span class="k">비트 패킹·델타는 정수 열에 쓴다. 사전 코드에 적용하면 사전 인코딩과 같다.</span>`;
+      else if (P === "for") { const mn = Math.min(...g.vals); enc = `<span class="k">기준 ${mn} 뺀 값(${s.forBits}비트)</span>` + cells(head.map((v) => v - mn), "hot2"); }
+      else { const ds = head.slice(1).map((v, i) => v - head[i]); enc = `<span class="k">앞 값과의 차이</span>` + cells(["첫 값 " + head[0]].concat(ds), "hot2"); }
+      $("comp-enc").innerHTML = enc;
+      const sizes = [["사전", s.dict], ["런 길이", s.rle], ["비트 패킹", s.for], ["델타", s.delta]].filter((x) => x[1] != null), best = sizes.reduce((a, b) => (b[1] < a[1] ? b : a));
+      ST.stat("comp-o1", `${ST.num(s.distinct)} / ${ST.num(s.runs)}`); ST.stat("comp-o2", bytesText(s.raw));
+      ST.stat("comp-o3", `${best[0]} ${bytesText(best[1])} (${ST.fmt(s.raw / best[1], 3)}배)`);
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-comp", (ctx, w, h) => {
+      if (!cur) return;
+      const P = ST.palette(), s = cur.s, note = (v, extra) => `${bytesText(v)} · ${ST.fmt(s.raw / v, 3)}배${extra ? " · " + extra : ""}`;
+      hbars(ctx, w, h, [
+        { label: "원래 값", v: s.raw, color: P.faint, note: bytesText(s.raw) },
+        { label: "사전", v: s.dict, color: P.c1, note: note(s.dict, s.dictBits + "비트") },
+        { label: "런 길이", v: s.rle, color: P.c2, note: note(s.rle, "런 " + ST.num(s.runs) + "개") },
+        { label: "비트 패킹", v: s.for, color: P.c3, note: s.for == null ? "" : note(s.for, s.forBits + "비트") },
+        { label: "델타", v: s.delta, color: P.c4, note: s.delta == null ? "" : note(s.delta, s.deltaBits + "비트") },
+      ], { log: true, axis: "크기(바이트, 로그 축) · 오른쪽 숫자는 원래 크기 ÷ 인코딩 크기" });
+    }, { aspect: 0.42, minHeight: 210, maxHeight: 260 });
+    $("comp-sort").addEventListener("change", regen);
+    $("comp-new").onclick = () => { seed++; regen(); };
+    regen();
+  }
+
+  /* ---------- 존 맵 ---------- */
+  {
+    const N = 12000, BS = 250, DPM = 730 / 24;
+    let seed = 3, vals = null, view = null;
+    const mode = ST.seg("zone-mode", () => { vals = genDates(N, mode(), seed); upd(); });
+    const aa = ST.range("zone-a", (v) => `${2024 + Math.floor((v - 1) / 12)}년 ${((v - 1) % 12) + 1}월`, () => upd());
+    const ll = ST.range("zone-l", (v) => v + "개월", () => upd());
+    const range = () => { const a = aa(), l = Math.min(ll(), 25 - a); return [Math.round((a - 1) * DPM), Math.round((a - 1 + l) * DPM) - 1]; };
+    const upd = () => {
+      const [lo, hi] = range(), r = zoneScan(vals, BS, lo, hi);
+      ST.stat("zone-o1", `${r.read} / ${r.blocks}`); ST.stat("zone-o2", `${r.hit}`);
+      ST.stat("zone-o3", `${ST.num(r.rowsRead)} / ${ST.num(r.matches)}`);
+      if (view) view.redraw();
+    };
+    vals = genDates(N, mode(), seed);
+    view = ST.canvas("#cv-zone", (ctx, w, h) => {
+      const P = ST.palette(), [lo, hi] = range(), r = zoneScan(vals, BS, lo, hi);
+      const ch = ST.chart(ctx, { x: 58, y: 14, w: w - 58 - 14, h: h - 14 - 46 }, { x: [0, r.blocks], y: [0, 730], xLabel: "블록 번호(적재 순서)", yLabel: "주문일(일)", yTicks: [0, 182, 365, 547, 730], yFmt: (v) => (v === 0 ? "24-01" : v === 365 ? "25-01" : v === 730 ? "26-01" : v === 182 ? "24-07" : "25-07"), xTicks: [0, 12, 24, 36, 48] });
+      ctx.fillStyle = P.accent; ctx.globalAlpha = 0.16; ctx.fillRect(ch.box.x, ch.Y(hi + 1), ch.box.w, ch.Y(lo) - ch.Y(hi + 1)); ctx.globalAlpha = 1;
+      const bw = ch.box.w / r.blocks;
+      r.zones.forEach((z, i) => {
+        const st = r.state[i];
+        ctx.fillStyle = st === "hit" ? P.ok : st === "waste" ? P.warn : P.faint;
+        ctx.fillRect(ch.X(i) + bw * 0.18, ch.Y(z.max + 1), Math.max(1, bw * 0.64), Math.max(2, ch.Y(z.min) - ch.Y(z.max + 1)));
+      });
+      ctx.strokeStyle = P.accent; ctx.lineWidth = 1.5;
+      [lo, hi + 1].forEach((v) => { ctx.beginPath(); ctx.moveTo(ch.box.x, ch.Y(v)); ctx.lineTo(ch.box.x + ch.box.w, ch.Y(v)); ctx.stroke(); });
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 340 });
+    $("zone-new").onclick = () => { seed++; vals = genDates(N, mode(), seed); upd(); };
+    upd();
+  }
+
+  /* ---------- 직접 해보기: 존 맵 판정 ---------- */
+  {
+    let seed = 1, prob = null, picks = [], hint = false, graded = null, right = 0, tries = 0;
+    const MD = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const dstr = (d) => { let m = 0; while (d > MD[m]) { d -= MD[m]; m++; } return `2025-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`; };
+    const pstr = (p) => (p.col === "d" ? (p.op === "between" ? `ordered_at BETWEEN '${dstr(p.v)}' AND '${dstr(p.v2)}'` : `ordered_at ${p.op} '${dstr(p.v)}'`) : `unit_price ${p.op} ${p.v}`);
+    const msg = (t, cls) => { const el = $("zp-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const draw = () => {
+      $("zp-pred").innerHTML = "WHERE " + prob.preds.map((p) => esc(pstr(p))).join(" AND ");
+      const want = judgeZone(prob, picks).want;
+      $("zp-cards").innerHTML = prob.zones.map((z, i) => `<button class="zcard${picks[i] ? " read" : ""}${graded ? (graded.wrong.includes(i) ? " wrong" : " right") : ""}${hint && want[i] ? " hint" : ""}" data-i="${i}"><b>블록 ${i + 1} · ${picks[i] ? "읽음" : "건너뜀"}</b><span class="mono">ordered_at ${dstr(z.d[0]).slice(5)} ~ ${dstr(z.d[1]).slice(5)}</span><br><span class="mono">unit_price ${z.p[0]} ~ ${z.p[1]}</span></button>`).join("");
+      $("zp-cards").querySelectorAll(".zcard").forEach((b) => { b.onclick = () => { const i = +b.dataset.i; picks[i] = !picks[i]; graded = null; draw(); }; });
+      ST.stat("zp-o1", `${right} / ${tries}`); ST.stat("zp-o2", `${picks.filter(Boolean).length}개 읽음`);
+    };
+    const fresh = () => { prob = zoneProblem(seed); picks = prob.zones.map(() => false); hint = false; graded = null; msg("읽어야 하는 블록을 눌러 표시한 뒤 ‘채점’을 누르자."); draw(); };
+    $("zp-check").onclick = () => {
+      tries++; graded = judgeZone(prob, picks);
+      if (graded.ok) { right++; msg(`정답. ${graded.want.filter(Boolean).length}개 블록만 읽고 ${graded.want.filter((x) => !x).length}개를 건너뛴다.`, "ok"); }
+      else {
+        const i = graded.wrong[0], z = prob.zones[i];
+        if (graded.want[i]) msg(`블록 ${i + 1}은 건너뛸 수 없다. 모든 조건이 블록의 구간과 겹치므로 맞는 행이 있을 수 있다.`, "bad");
+        else { const p = prob.preds.find((q) => !zoneMustRead(z, [q])); msg(`블록 ${i + 1}은 건너뛰어도 된다. ${p.col === "d" ? "ordered_at" : "unit_price"} 구간 ${p.col === "d" ? dstr(z.d[0]) + " ~ " + dstr(z.d[1]) : z.p[0] + " ~ " + z.p[1]}이 조건 ${pstr(p)}와 겹치지 않는다.`, "bad"); }
+      }
+      draw();
+    };
+    $("zp-hint").onclick = () => { hint = true; msg("점선 카드가 읽어야 하는 블록이다. 나머지는 조건 하나 이상과 구간이 겹치지 않는다."); draw(); };
+    $("zp-new").onclick = () => { seed++; fresh(); };
+    fresh();
+  }
+
+  /* ---------- 벡터화 ---------- */
+  {
+    let view = null;
+    const bb = ST.range("vec-b", (v) => ST.num(Math.pow(2, v)), () => upd());
+    const mm = ST.range("vec-m", (v) => v + "개", () => upd());
+    const cc = ST.range("vec-c", (v) => v + "개", () => upd());
+    const kk = ST.range("vec-k", (v) => v + " ns", () => upd());
+    const opt = (B) => ({ N: 48e6, ops: mm(), batch: B, call: kk(), work: 1, cols: cc(), w: 8, cache: 1048576, miss: 2 });
+    const upd = () => {
+      const r = vecCost(opt(Math.pow(2, bb())));
+      ST.stat("vec-o1", ST.fmt(r.perRow, 3) + " ns"); ST.stat("vec-o2", secText(r.total));
+      ST.stat("vec-o3", ST.kn(r.calls) + "번"); ST.stat("vec-o4", `${bytesText(r.bytes)} / 1 MB${r.spill ? " (넘침)" : ""}`);
+      if (view) view.redraw();
+    };
+    view = ST.canvas("#cv-vec", (ctx, w, h) => {
+      const P = ST.palette(), data = [];
+      for (let e = 0; e <= 17; e += 0.25) { const B = Math.round(Math.pow(2, e)); data.push([B, vecCost(opt(B)).perRow]); }
+      const one = vecCost(opt(1)).perRow, cur = Math.pow(2, bb()), ymax = Math.max(one, ...data.map((d) => d[1])) * 1.1;
+      ST.chart(ctx, null, { x: [1, 131072], y: [0, ymax], logX: true, xTicks: [1, 16, 256, 4096, 65536], xFmt: (v) => ST.num(v), xLabel: "묶음 크기 B(로그 축)", yLabel: "행당 비용(ns)",
+        series: [{ data, color: P.c2, width: 2.5 }], hlines: [{ y: one, color: P.c1, label: "한 행씩" }], vlines: [{ x: cur, color: P.accent, label: "B = " + ST.num(cur) }], points: [{ x: cur, y: vecCost(opt(cur)).perRow, color: P.accent, r: 5 }] });
+    }, { aspect: 0.6, minHeight: 240, maxHeight: 330 });
+    upd();
+  }
+
+  /* ---------- ROLLUP·CUBE ---------- */
+  {
+    const db = DB.sample();
+    const QE = "EXTRACT(QUARTER FROM o.ordered_at)", ME = "EXTRACT(MONTH FROM o.ordered_at)", J = "JOIN members m ON m.member_id = o.member_id";
+    const DIMS = {
+      qg: { cols: [[QE, "q"], ["m.grade", "grade"]], from: J + "\nWHERE o.status <> 'cancelled'" },
+      mc: { cols: [[ME, "month"], ["m.city", "city"]], from: J + "\nWHERE o.status <> 'cancelled'" },
+      qgc: { cols: [[QE, "q"], ["m.grade", "grade"], ["o.status", "status"]], from: J },
+    };
+    const kind = ST.seg("cube-kind", () => build()), dim = ST.seg("cube-dim", () => build());
+    const build = () => {
+      const d = DIMS[dim()], k = kind(), ex = d.cols.map((c) => c[0]), keys = ex.join(", ");
+      const gb = k === "plain" ? keys : k === "rollup" ? `ROLLUP(${keys})` : k === "cube" ? `CUBE(${keys})` : `GROUPING SETS (${ex.map((x) => "(" + x + ")").join(", ")}, ())`;
+      $("cube-sql").value = `SELECT ${d.cols.map(([e, a]) => (e === "m." + a || e === "o." + a ? e : e + " AS " + a)).join(", ")},\n       SUM(oi.qty * oi.unit_price) AS sales,\n       GROUPING(${keys}) AS g\nFROM order_items oi\nJOIN orders o ON o.order_id = oi.order_id\n${d.from}\nGROUP BY ${gb}\nORDER BY ${d.cols.map((c) => c[1]).join(", ")};`;
+      ST.stat("cube-o2", String(groupingSets(k, d.cols.length)));
+      run();
+    };
+    const run = () => {
+      const r = DB.sql($("cube-sql").value, db), hl = new Set();
+      if (r.ok && r.columns.length && /^g$|grouping/i.test(r.columns[r.columns.length - 1])) r.rows.forEach((row, i) => { if (row[row.length - 1]) hl.add(i); });
+      $("cube-out").innerHTML = DB.renderResult(r, { maxRows: 60, highlight: hl });
+      ST.stat("cube-o1", r.ok ? ST.num(r.rowCount) + "행" : "오류");
+      ST.stat("cube-o3", r.ok && r.stats ? ST.num(r.stats.rowsScanned) + "행" : "—");
+    };
+    $("cube-run").onclick = () => { ST.stat("cube-o2", "—"); run(); };
+    build();
+  }
+
+  /* ---------- 구체화 뷰 ---------- */
+  {
+    const DEF = "SELECT EXTRACT(MONTH FROM o.ordered_at) AS month, COUNT(DISTINCT o.order_id) AS orders, SUM(oi.qty * oi.unit_price) AS sales FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status <> 'cancelled' GROUP BY EXTRACT(MONTH FROM o.ordered_at)";
+    let db = null, next = 133, seed = 5, view = null, rng = null;
+    const msg = (t, cls) => { const el = $("mv-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const reset = () => {
+      db = DB.sample(); next = 133; rng = DB.rng(seed);
+      DB.sql("CREATE VIEW v_monthly AS " + DEF + "; CREATE TABLE mv_monthly AS " + DEF, db);
+      msg("새 주문을 넣고 두 결과를 비교해 보자."); show();
+    };
+    const show = () => {
+      const a = DB.sql("SELECT * FROM v_monthly ORDER BY month", db), b = DB.sql("SELECT * FROM mv_monthly ORDER BY month", db);
+      const stale = new Set();
+      if (a.ok && b.ok) a.rows.forEach((row, i) => { const m = b.rows.find((x) => x[0] === row[0]); if (!m || m[1] !== row[1] || m[2] !== row[2]) stale.add(i); });
+      $("mv-view").innerHTML = DB.renderResult(a, { highlight: stale });
+      $("mv-mat").innerHTML = DB.renderResult(b, { highlight: new Set([...stale].map((i) => (a.ok && b.ok ? b.rows.findIndex((x) => x[0] === a.rows[i][0]) : -1)).filter((i) => i >= 0)) });
+      ST.stat("mv-o1", stale.size ? `${stale.size}행 (${[...stale].map((i) => a.rows[i][0] + "월").join(", ")})` : "없음");
+      ST.stat("mv-o2", `${a.ok ? ST.num(a.stats.rowsScanned) : "—"} / ${b.ok ? ST.num(b.stats.rowsScanned) : "—"}`);
+    };
+    $("mv-add").onclick = () => {
+      const mem = 1 + rng.int(12), book = 1 + rng.int(15), id = next++;
+      const r = DB.sql(`INSERT INTO orders VALUES (${id}, ${mem}, '2025-06-30', 'paid'); INSERT INTO order_items SELECT ${id}, book_id, 1, price FROM books WHERE book_id = ${book}`, db);
+      msg(r.ok ? `주문 ${id}(회원 ${mem}, 책 ${book})을 넣었다. 보통 뷰의 6월 행만 바뀌었다.` : r.error, r.ok ? "" : "bad"); show();
+    };
+    $("mv-refresh").onclick = () => { const r = DB.sql("DELETE FROM mv_monthly; INSERT INTO mv_monthly " + DEF, db); msg(r.ok ? "REFRESH: 정의 질의를 다시 돌려 구체화 뷰를 통째로 바꿨다." : r.error, r.ok ? "ok" : "bad"); show(); };
+    $("mv-reset").onclick = reset;
+    const tt = ST.range("mv-t", (v) => v + "분", () => upd()), qq = ST.range("mv-q", (v) => ST.num(v) + "번", () => upd());
+    const model = () => mvCost({ qph: qq(), uph: 1250, T: tt(), scan: 2, small: 0.01, delta: 0.002 });
+    const upd = () => { const m = model(); ST.stat("mv-o3", `${ST.fmt(m.staleAvg, 3)}분 / ${m.staleMax}분`); if (view) view.redraw(); };
+    view = ST.canvas("#cv-mv", (ctx, w, h) => {
+      const P = ST.palette(), m = model(), sec = (v) => ST.fmt(v, 3) + "초/시간";
+      hbars(ctx, w, h, [{ label: "매번 계산", v: m.onRead, color: P.c1, note: sec(m.onRead) }, { label: "전체 갱신", v: m.full, color: P.c2, note: sec(m.full) + " · 낡음 ≤ " + m.staleMax + "분" }, { label: "증분 갱신", v: m.incr, color: P.c3, note: sec(m.incr) }],
+        { log: true, axis: "시간당 일의 양(초, 로그 축)" });
+    }, { aspect: 0.32, minHeight: 150, maxHeight: 190 });
+    reset(); upd();
+  }
+})();
+</script>
+</body>
+</html>

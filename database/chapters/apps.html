@@ -1,0 +1,966 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>애플리케이션과 데이터베이스 · DatabaseBook</title>
+<meta name="description" content="커넥션 풀의 크기, N+1 질의와 왕복 횟수, OFFSET과 키셋 페이지네이션, SQL 인젝션, 재시도와 멱등성 키, 느린 쿼리 진단, 캐시 무효화, 온라인 스키마 변경을 직접 돌려 보며 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .ctab td, .ctab th { text-align: center; font-family: var(--mono); font-size: 13px; }
+  .ctab td:first-child, .ctab th:first-child { text-align: left; font-family: var(--font); }
+  .ctab td.best { background: color-mix(in srgb, var(--ok) 22%, transparent); font-weight: 700; }
+  .ctab tr.hot td { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+  .sqlsent { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 12.5px; }
+  .pagegrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .pagegrid h4 { margin: 0 0 4px; font-size: 13px; }
+  .pagegrid .table-wrap { margin: 0; }
+  @media (max-width: 720px) { .pagegrid { grid-template-columns: minmax(0, 1fr); } }
+  .pnote { font-size: 13px; color: var(--text-dim); margin: 6px 0 0; }
+  .injin { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+  .injin input { flex: 1; min-width: 0; font: inherit; font-family: var(--mono); font-size: 13.5px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+  .att { display: grid; grid-template-columns: 74px minmax(0, 1fr) 92px; gap: 8px; align-items: center; font-size: 12.5px; padding: 3px 0; }
+  .att .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .att .chip { padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border); font-size: 11.5px; white-space: nowrap; }
+  .att .chip.ok { background: color-mix(in srgb, var(--ok) 20%, transparent); }
+  .att .chip.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); }
+  .att .chip.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); }
+  .att .res { font-family: var(--mono); font-size: 12px; }
+  .att .res.bad { color: var(--bad); font-weight: 700; } .att .res.warn { color: var(--warn); }
+  .bugcode { display: grid; gap: 2px; padding: 10px 14px; border-top: 1px solid var(--border); overflow-x: auto; }
+  .bugcode button { all: unset; box-sizing: border-box; display: block; white-space: pre; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; padding: 1px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+  .bugcode button:hover, .bugcode button:focus-visible { border-color: var(--accent); }
+  .bugcode button.pick-bad { background: color-mix(in srgb, var(--bad) 16%, transparent); }
+  .bugcode button.pick-ok { background: color-mix(in srgb, var(--ok) 24%, transparent); font-weight: 700; }
+  .bugcode .ln-no { display: inline-block; width: 2.2em; color: var(--text-dim); user-select: none; }
+  .bugtask { padding: 10px 14px; font-size: 14px; }
+  .bugfix { margin: 0 14px 10px; }
+  .trimsg { padding: 10px 14px; font-size: 14px; border-top: 1px solid var(--border); }
+  .tripre { margin: 0; font-size: 12px; white-space: pre; overflow-x: auto; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="apps">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 23</div>
+    <h1>애플리케이션과 데이터베이스</h1>
+    <p class="lead">책다락의 주문 목록 화면은 개발자 노트북에서 30 ms 만에 떴다. 운영 서버에 올리자 2초가 걸렸고, 할인 행사 날에는 데이터베이스가 커넥션을 더 받지 못한다는 오류를 냈다. 질의는 하나도 틀리지 않았다. 문제는 질의를 <b>몇 번</b>, <b>어떤 순서로</b>, <b>몇 개의 연결로</b> 보내느냐에 있었다. 앞 장들이 데이터베이스 안을 들여다보았다면, 이 장은 그 바깥에서 애플리케이션 코드가 데이터베이스를 부르는 방식을 다룬다. 커넥션 풀, 왕복 횟수, 페이지 넘기기, 인젝션, 재시도, 느린 쿼리 진단, 캐시, 스키마 변경을 차례로 직접 돌려 본다.</p>
+    <ul class="objectives">
+      <li>커넥션을 맺는 비용을 알고, 대기 줄 시뮬레이션으로 커넥션 풀의 알맞은 크기를 어림한다.</li>
+      <li>N+1 질의를 알아보고, JOIN이나 IN으로 묶었을 때 줄어드는 왕복 수와 시간을 계산한다.</li>
+      <li>OFFSET 페이지네이션이 깊은 쪽에서 비싸지고 행을 빠뜨리는 이유를 보이고, 키셋 페이지네이션으로 바꾼다.</li>
+      <li>SQL 인젝션이 일어나는 원리를 보이고, 매개변수 바인딩과 식별자 허용 목록으로 막는다.</li>
+      <li>재시도가 중복을 만드는 경우를 계산하고, 멱등성 키로 한 번만 반영되게 한다.</li>
+      <li>느린 쿼리를 로그 → EXPLAIN → 인덱스 → 질의 고치기 순서로 진단하고, 캐시와 스키마 변경의 함정을 피한다.</li>
+    </ul>
+  </header>
+
+  <section id="pool">
+    <h2>커넥션과 커넥션 풀</h2>
+    <p>애플리케이션이 질의를 보내려면 먼저 데이터베이스 서버와 <b>연결</b>을 맺어야 한다. 연결 하나를 새로 맺는 데는 TCP 연결을 여는 왕복, 암호화(TLS)를 쓰면 그 협상 왕복, 사용자 인증 왕복이 든다. PostgreSQL은 연결마다 서버에 백엔드 프로세스를 하나씩 새로 만들고, 그 프로세스가 연결이 끊길 때까지 그 연결의 질의만 처리한다. 그래서 요청마다 연결을 새로 맺고 끊으면, 1 ms짜리 질의 하나를 위해 그보다 몇 배 긴 준비 시간을 쓰게 된다. 이 장에서는 새 연결에 5 ms가 든다고 가정한다(실제 값은 네트워크와 설정에 따라 자릿수가 다를 수 있다). 그러면 1 ms짜리 질의 하나를 보내는 요청 시간 6 ms 가운데 83%가 연결 준비다.</p>
+    <p>해결책은 연결을 미리 열어 두고 빌려 쓰는 것이다. <span class="term">커넥션 풀</span><span class="en">(connection pool)</span>은 열린 연결 몇 개를 들고 있다가 요청이 오면 하나를 빌려주고, 요청이 끝나면 돌려받는다. 연결 비용은 처음 한 번만 들고, 풀 크기가 데이터베이스에 동시에 들어가는 일의 상한이 된다. 풀이 모두 빌려 나가 있으면 새 요청은 애플리케이션 안의 대기 줄에서 기다린다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 270" style="min-width:600px" role="img" aria-label="애플리케이션의 요청 여섯 개 가운데 넷이 커넥션 풀의 커넥션 네 개를 빌려 데이터베이스의 백엔드 프로세스 넷과 이어져 있고, 둘은 풀에서 기다리는 모습"><text x="110" y="22" text-anchor="middle" class="t" style="font-weight:700">애플리케이션 서버</text><rect x="40" y="36" width="140" height="22" rx="4" class="f-acc-soft s-acc"/><text x="110" y="51" text-anchor="middle" class="t" style="font-size:11px">요청 1 · 커넥션 사용 중</text><rect x="40" y="66" width="140" height="22" rx="4" class="f-acc-soft s-acc"/><text x="110" y="81" text-anchor="middle" class="t" style="font-size:11px">요청 2 · 커넥션 사용 중</text><rect x="40" y="96" width="140" height="22" rx="4" class="f-acc-soft s-acc"/><text x="110" y="111" text-anchor="middle" class="t" style="font-size:11px">요청 3 · 커넥션 사용 중</text><rect x="40" y="126" width="140" height="22" rx="4" class="f-acc-soft s-acc"/><text x="110" y="141" text-anchor="middle" class="t" style="font-size:11px">요청 4 · 커넥션 사용 중</text><rect x="40" y="156" width="140" height="22" rx="4" class="f-warn-soft s-line"/><text x="110" y="171" text-anchor="middle" class="t" style="font-size:11px">요청 5 · 풀에서 대기</text><rect x="40" y="186" width="140" height="22" rx="4" class="f-warn-soft s-line"/><text x="110" y="201" text-anchor="middle" class="t" style="font-size:11px">요청 6 · 풀에서 대기</text><text x="380" y="22" text-anchor="middle" class="t" style="font-weight:700">커넥션 풀(크기 4)</text><rect x="300" y="34" width="160" height="176" rx="8" class="f-elev s-line"/><rect x="316" y="46" width="128" height="28" rx="6" class="f-acc"/><text x="380" y="64" text-anchor="middle" class="t" style="font-size:12px;fill:var(--on-accent)">커넥션 1</text><line x1="182" y1="47" x2="306.0" y2="59.2" class="s-acc" stroke-width="1.5"/><polygon points="314,60 305.6,63.2 306.4,55.2" style="fill:var(--accent)"/><rect x="316" y="86" width="128" height="28" rx="6" class="f-acc"/><text x="380" y="104" text-anchor="middle" class="t" style="font-size:12px;fill:var(--on-accent)">커넥션 2</text><line x1="182" y1="77" x2="306.1" y2="98.6" class="s-acc" stroke-width="1.5"/><polygon points="314,100 305.4,102.6 306.8,94.7" style="fill:var(--accent)"/><rect x="316" y="126" width="128" height="28" rx="6" class="f-acc"/><text x="380" y="144" text-anchor="middle" class="t" style="font-size:12px;fill:var(--on-accent)">커넥션 3</text><line x1="182" y1="107" x2="306.2" y2="138.1" class="s-acc" stroke-width="1.5"/><polygon points="314,140 305.3,141.9 307.2,134.2" style="fill:var(--accent)"/><rect x="316" y="166" width="128" height="28" rx="6" class="f-acc"/><text x="380" y="184" text-anchor="middle" class="t" style="font-size:12px;fill:var(--on-accent)">커넥션 4</text><line x1="182" y1="137" x2="306.4" y2="177.5" class="s-acc" stroke-width="1.5"/><polygon points="314,180 305.2,181.3 307.6,173.7" style="fill:var(--accent)"/><text x="380" y="228" text-anchor="middle" class="t-dim" style="font-size:11.5px">대기 줄: 요청 5, 6</text><line x1="182" y1="167" x2="288.4" y2="202.5" class="s-line" stroke-width="1.5" stroke-dasharray="4 3"/><polygon points="296,205 287.1,206.3 289.7,198.7" style="fill:var(--text-dim)"/><line x1="182" y1="197" x2="288.0" y2="207.2" class="s-line" stroke-width="1.5" stroke-dasharray="4 3"/><polygon points="296,208 287.7,211.2 288.4,203.3" style="fill:var(--text-dim)"/><text x="650" y="22" text-anchor="middle" class="t" style="font-weight:700">데이터베이스 서버</text><rect x="560" y="34" width="180" height="176" rx="8" class="f-surface s-line"/><rect x="576" y="46" width="148" height="28" rx="6" class="f-acc-soft s-acc"/><text x="650" y="64" text-anchor="middle" class="t" style="font-size:11.5px">백엔드 프로세스 1</text><line x1="446" y1="60" x2="566.0" y2="60.0" class="s-acc" stroke-width="1.5"/><polygon points="574,60 566.0,64.0 566.0,56.0" style="fill:var(--accent)"/><rect x="576" y="86" width="148" height="28" rx="6" class="f-acc-soft s-acc"/><text x="650" y="104" text-anchor="middle" class="t" style="font-size:11.5px">백엔드 프로세스 2</text><line x1="446" y1="100" x2="566.0" y2="100.0" class="s-acc" stroke-width="1.5"/><polygon points="574,100 566.0,104.0 566.0,96.0" style="fill:var(--accent)"/><rect x="576" y="126" width="148" height="28" rx="6" class="f-acc-soft s-acc"/><text x="650" y="144" text-anchor="middle" class="t" style="font-size:11.5px">백엔드 프로세스 3</text><line x1="446" y1="140" x2="566.0" y2="140.0" class="s-acc" stroke-width="1.5"/><polygon points="574,140 566.0,144.0 566.0,136.0" style="fill:var(--accent)"/><rect x="576" y="166" width="148" height="28" rx="6" class="f-acc-soft s-acc"/><text x="650" y="184" text-anchor="middle" class="t" style="font-size:11.5px">백엔드 프로세스 4</text><line x1="446" y1="180" x2="566.0" y2="180.0" class="s-acc" stroke-width="1.5"/><polygon points="574,180 566.0,184.0 566.0,176.0" style="fill:var(--accent)"/><text x="650" y="228" text-anchor="middle" class="t-dim" style="font-size:11.5px">CPU 코어 수만큼만 동시에 일한다</text><text x="400" y="254" text-anchor="middle" class="t-dim" style="font-size:12px">커넥션을 미리 열어 두고 빌려 쓴 뒤 돌려준다. 연결 비용은 처음 한 번만 든다.</text></svg></div>
+      <figcaption><b>그림 23-1.</b> 크기 4인 커넥션 풀. 요청 1~4는 커넥션을 빌려 데이터베이스의 백엔드 프로세스와 이야기하고, 요청 5·6은 애플리케이션 안에서 기다린다. 풀 크기는 데이터베이스가 동시에 받는 일의 상한이다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="c"># 풀이 없는 코드: 요청마다 연결을 새로 맺는다(파이썬 sqlite3는 파일을 열 뿐이지만, 서버 DBMS라면 왕복 여러 번)</span>
+<span class="k">def</span> book_title(book_id):
+    conn = sqlite3.connect(<span class="s">"bookattic.db"</span>)
+    <span class="k">try</span>:
+        <span class="k">return</span> conn.execute(<span class="s">"SELECT title FROM books WHERE book_id = ?"</span>, (book_id,)).fetchone()
+    <span class="k">finally</span>:
+        conn.close()                      <span class="c"># 닫지 않으면 연결이 샌다</span>
+
+<span class="c"># 풀을 쓰는 코드(개념): 빌리고 돌려준다. 예외가 나도 돌려주도록 with로 감싼다</span>
+<span class="k">with</span> pool.connection() <span class="k">as</span> conn:
+    row = conn.execute(<span class="s">"SELECT title FROM books WHERE book_id = %s"</span>, (book_id,)).fetchone()</pre>
+    <p>그럼 풀은 얼마나 커야 할까? 크기를 정하는 출발점은 <b>리틀의 법칙</b>이다. 안정된 시스템에서 동시에 머무는 일의 수 \( L \)은 도착률 \( \lambda \)와 일 하나가 머무는 시간 \( W \)의 곱이다.</p>
+    <div class="formula">\[ L = \lambda W \]<div class="where">\( \lambda \): 초당 질의 수, \( W \): 질의 하나가 커넥션을 붙잡는 시간(초), \( L \): 평균적으로 쓰이는 커넥션 수</div></div>
+    <p>책다락의 피크는 초당 페이지 조회 2,500건이다. 페이지마다 질의 하나를 보내고, 질의 하나가 CPU 2 ms와 디스크 대기 2 ms, 모두 4 ms 동안 커넥션을 붙잡는다고 하자. 그러면 평균적으로 2,500 × 0.004 = 10개의 커넥션이 쓰인다. 풀이 10보다 작으면 대기 줄이 끝없이 길어지고, 평균에 딱 맞추면 작은 흔들림에도 줄이 생기므로 여유를 둔다. 그렇다고 풀을 크게 잡을수록 좋은 것은 아니다. 데이터베이스 서버의 CPU 코어는 정해져 있어서, 코어보다 훨씬 많은 연결이 한꺼번에 일하면 문맥 교환과 잠금 경쟁, 캐시 쟁탈이 늘어 모두가 느려진다. 큰 풀은 평소에는 티가 나지 않다가, 요청이 몰리는 순간 모든 일을 데이터베이스 안으로 들여보내 그 손해를 드러낸다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">요청이 0.5초 동안 두 배로 몰린다. 풀 크기를 24에서 200으로 늘리면 평균 응답 시간은 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘급증’을 켜고 풀 크기를 24와 200으로 바꿔 보자.</p><div class="opts">
+      <button class="opt">줄어든다. 기다리는 요청이 없어진다</button><button class="opt">거의 같다. 풀은 상한일 뿐이다</button><button class="opt" data-correct>몇 배로 늘어난다</button>
+    </div><div class="quiz-exp">풀이 크면 몰린 요청이 애플리케이션에서 기다리지 않고 모두 데이터베이스 안으로 들어간다. 코어 8개를 수백 개의 연결이 나눠 쓰면서 일의 효율이 떨어지고, 그 사이 더 많은 요청이 쌓인다. 기본 설정에서 평균 응답은 풀 24일 때 약 33 ms, 풀 200일 때 약 253 ms다. 작은 풀의 대기 줄은 값싼 곳(애플리케이션)에서 기다리게 하는 장치다.</div></div>
+
+    <div class="sim" id="sim-pool">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>풀 크기와 응답 시간: 대기 줄 시뮬레이션</h3></div>
+      <div class="sim-view"><canvas id="cv-pool"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>풀 크기 <output id="pool-s-out"></output></span><input type="range" id="pool-s" min="0" max="12" value="6"></label>
+        <div class="ctrl"><span>평소 요청(초당)</span><div class="seg" id="pool-l"><button data-value="2000">2,000</button><button data-value="2500" class="on">2,500</button><button data-value="3000">3,000</button></div></div>
+        <div class="ctrl"><span>급증(1.0~1.5초)</span><div class="seg" id="pool-k"><button data-value="1">없음</button><button data-value="2" class="on">2배</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">평균 응답</span><span class="v" id="pool-o1">—</span></div>
+        <div class="stat"><span class="k">99번째 백분위</span><span class="v" id="pool-o2">—</span></div>
+        <div class="stat"><span class="k">앱의 최대 대기 줄</span><span class="v" id="pool-o3">—</span></div>
+        <div class="stat"><span class="k">동시에 쓴 커넥션(최대)</span><span class="v" id="pool-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 두 곡선은 풀 크기마다 3초 동안의 요청을 끝까지 처리했을 때의 평균 응답(실선)과 99번째 백분위(점선)이고, 점이 지금 풀이다(두 축 모두 로그). ① 급증을 끄면 풀이 12 이상일 때 어디서나 평균이 4 ms 남짓이다. 큰 풀의 손해가 보이지 않는다. ② 급증을 켜면 곡선이 U자가 된다. 너무 작으면 줄이 길고, 너무 크면 데이터베이스 안이 붐빈다. ③ 풀 8은 리틀의 법칙이 말하는 10보다 작아 급증이 없어도 줄이 계속 자란다. <b>모형:</b> 도착은 포아송, 질의마다 디스크 대기(평균 2 ms, 코어를 쓰지 않음) 뒤 CPU 일(평균 2 ms)을 하고, CPU 일은 코어 8개를 공평하게 나눠 쓴다. 쓰이는 커넥션이 코어 수를 넘으면 넘는 연결 하나마다 일의 효율이 0.3%씩 떨어진다고 가정했다(문맥 교환·잠금 경쟁의 단순한 모형).</div>
+    </div>
+    <p>시뮬레이터가 말하는 것은 “풀은 작을수록 좋다”가 아니라 “풀 크기는 데이터베이스가 동시에 잘 처리할 수 있는 일의 수에 맞춘다”이다. 그 수는 코어 수와 디스크 대기의 비율에 달려 있으므로, 출발점을 리틀의 법칙으로 잡고 부하 시험으로 조정한다. 애플리케이션 서버가 여러 대이면 <b>모든 서버의 풀 크기 합</b>이 데이터베이스가 받는 연결 수다. 서버 20대가 각각 풀 50을 잡으면 데이터베이스에는 연결 1,000개가 걸린다. PostgreSQL의 <code>max_connections</code>를 넘으면 새 연결이 거절되므로, 서버 수가 많으면 PgBouncer 같은 연결 중계기를 데이터베이스 앞에 두어 연결을 한 번 더 모으기도 한다. 풀에서 커넥션을 빌린 채로 외부 API를 부르거나 사용자 입력을 기다리면 \( W \)가 길어져 같은 처리량에도 커넥션이 훨씬 많이 필요하다. 커넥션은 질의하는 동안만 빌린다.</p>
+  </section>
+
+  <section id="nplus1">
+    <h2>ORM과 N+1 질의</h2>
+    <p>주문 목록 화면은 최근 주문 20건과 주문한 회원의 이름을 보여 준다. ORM(객체-관계 매핑) 라이브러리로 짜면 코드는 대개 이렇게 생긴다. 주문 객체 목록을 가져오고, 화면을 그리면서 <code>order.member.name</code>을 읽는다. 이 속성을 처음 읽는 순간 ORM이 회원을 가져오는 질의를 따로 보낸다(지연 로딩, lazy loading). 주문이 20건이면 주문 목록 질의 1번에 회원 질의 20번, 모두 21번이 나간다. 질의 하나로 N개를 가져온 뒤 N번을 더 묻는 이 모양을 <span class="term">N+1 질의</span><span class="en">(N+1 query problem)</span>라고 한다. 코드에는 반복문도 질의도 보이지 않아서 리뷰에서 놓치기 쉽다.</p>
+    <p>각 질의는 기본 키로 한 행을 찾으니 데이터베이스 안에서는 아주 싸다. 비싼 것은 <b>왕복</b>이다. 애플리케이션과 데이터베이스가 데이터센터 안에 있어도 왕복 한 번에 0.5 ms가 든다고 가정하면(이 책의 기본 가정), 주문 50건을 보이는 화면에서 N+1은 왕복 51번, 네트워크 대기만 51 × 0.5 = 25.5 ms다. JOIN 한 번이면 0.5 ms다. 애플리케이션과 데이터베이스가 다른 대륙에 있다면(왕복 150 ms) 같은 화면이 51 × 150 = 7,650 ms, 7.65초가 된다. 개발자 노트북에서는 왕복이 거의 0이라 보이지 않던 문제가 운영에서 드러나는 이유다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="N+1은 왕복 1 더하기 N번, JOIN은 왕복 1번, IN으로 묶으면 왕복 2번임을 보이는 순서도"><text x="100" y="20" text-anchor="middle" class="t" style="font-weight:700">N+1</text><text x="30" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">앱</text><text x="170" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">DB</text><line x1="30" y1="46" x2="30" y2="254" class="s-axis"/><line x1="170" y1="46" x2="170" y2="254" class="s-axis"/><text x="100" y="57" text-anchor="middle" class="t-mono" style="font-size:9.5px">주문 목록</text><line x1="30" y1="60" x2="162.0" y2="64.7" class="s-acc" stroke-width="1.5"/><polygon points="170,65 161.9,68.7 162.1,60.7" style="fill:var(--accent)"/><line x1="170" y1="69" x2="38.0" y2="73.7" class="s-line" stroke-width="1.5"/><polygon points="30,74 37.9,69.7 38.1,77.7" style="fill:var(--text-dim)"/><text x="100" y="85" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 101</text><line x1="30" y1="88" x2="162.0" y2="92.7" class="s-acc" stroke-width="1.5"/><polygon points="170,93 161.9,96.7 162.1,88.7" style="fill:var(--accent)"/><line x1="170" y1="97" x2="38.0" y2="101.7" class="s-line" stroke-width="1.5"/><polygon points="30,102 37.9,97.7 38.1,105.7" style="fill:var(--text-dim)"/><text x="100" y="113" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 102</text><line x1="30" y1="116" x2="162.0" y2="120.7" class="s-acc" stroke-width="1.5"/><polygon points="170,121 161.9,124.7 162.1,116.7" style="fill:var(--accent)"/><line x1="170" y1="125" x2="38.0" y2="129.7" class="s-line" stroke-width="1.5"/><polygon points="30,130 37.9,125.7 38.1,133.7" style="fill:var(--text-dim)"/><text x="100" y="141" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 103</text><line x1="30" y1="144" x2="162.0" y2="148.7" class="s-acc" stroke-width="1.5"/><polygon points="170,149 161.9,152.7 162.1,144.7" style="fill:var(--accent)"/><line x1="170" y1="153" x2="38.0" y2="157.7" class="s-line" stroke-width="1.5"/><polygon points="30,158 37.9,153.7 38.1,161.7" style="fill:var(--text-dim)"/><text x="100" y="169" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 104</text><line x1="30" y1="172" x2="162.0" y2="176.7" class="s-acc" stroke-width="1.5"/><polygon points="170,177 161.9,180.7 162.1,172.7" style="fill:var(--accent)"/><line x1="170" y1="181" x2="38.0" y2="185.7" class="s-line" stroke-width="1.5"/><polygon points="30,186 37.9,181.7 38.1,189.7" style="fill:var(--text-dim)"/><text x="100" y="197" text-anchor="middle" class="t-mono" style="font-size:9.5px">…</text><line x1="30" y1="200" x2="162.0" y2="204.7" class="s-acc" stroke-width="1.5"/><polygon points="170,205 161.9,208.7 162.1,200.7" style="fill:var(--accent)"/><line x1="170" y1="209" x2="38.0" y2="213.7" class="s-line" stroke-width="1.5"/><polygon points="30,214 37.9,209.7 38.1,217.7" style="fill:var(--text-dim)"/><text x="100" y="225" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 150</text><line x1="30" y1="228" x2="162.0" y2="232.7" class="s-acc" stroke-width="1.5"/><polygon points="170,233 161.9,236.7 162.1,228.7" style="fill:var(--accent)"/><line x1="170" y1="237" x2="38.0" y2="241.7" class="s-line" stroke-width="1.5"/><polygon points="30,242 37.9,237.7 38.1,245.7" style="fill:var(--text-dim)"/><text x="100" y="268" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">왕복 1 + N번</text><text x="390" y="20" text-anchor="middle" class="t" style="font-weight:700">JOIN</text><text x="320" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">앱</text><text x="460" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">DB</text><line x1="320" y1="46" x2="320" y2="254" class="s-axis"/><line x1="460" y1="46" x2="460" y2="254" class="s-axis"/><text x="390" y="57" text-anchor="middle" class="t-mono" style="font-size:9.5px">주문 ⋈ 회원</text><line x1="320" y1="60" x2="452.0" y2="64.7" class="s-acc" stroke-width="1.5"/><polygon points="460,65 451.9,68.7 452.1,60.7" style="fill:var(--accent)"/><line x1="460" y1="69" x2="328.0" y2="73.7" class="s-line" stroke-width="1.5"/><polygon points="320,74 327.9,69.7 328.1,77.7" style="fill:var(--text-dim)"/><text x="390" y="268" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">왕복 1번</text><text x="680" y="20" text-anchor="middle" class="t" style="font-weight:700">IN으로 묶기</text><text x="610" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">앱</text><text x="750" y="40" text-anchor="middle" class="t-dim" style="font-size:11px">DB</text><line x1="610" y1="46" x2="610" y2="254" class="s-axis"/><line x1="750" y1="46" x2="750" y2="254" class="s-axis"/><text x="680" y="57" text-anchor="middle" class="t-mono" style="font-size:9.5px">주문 목록</text><line x1="610" y1="60" x2="742.0" y2="64.7" class="s-acc" stroke-width="1.5"/><polygon points="750,65 741.9,68.7 742.1,60.7" style="fill:var(--accent)"/><line x1="750" y1="69" x2="618.0" y2="73.7" class="s-line" stroke-width="1.5"/><polygon points="610,74 617.9,69.7 618.1,77.7" style="fill:var(--text-dim)"/><text x="680" y="85" text-anchor="middle" class="t-mono" style="font-size:9.5px">회원 IN (…)</text><line x1="610" y1="88" x2="742.0" y2="92.7" class="s-acc" stroke-width="1.5"/><polygon points="750,93 741.9,96.7 742.1,88.7" style="fill:var(--accent)"/><line x1="750" y1="97" x2="618.0" y2="101.7" class="s-line" stroke-width="1.5"/><polygon points="610,102 617.9,97.7 618.1,105.7" style="fill:var(--text-dim)"/><text x="680" y="268" text-anchor="middle" class="t-acc" style="font-size:12px;font-weight:700">왕복 2번</text></svg></div>
+      <figcaption><b>그림 23-2.</b> 같은 화면을 세 가지로 가져올 때의 왕복. N+1은 주문 목록 뒤에 주문마다 회원을 묻는다. JOIN은 한 번에 가져오고, IN으로 묶으면 회원 번호를 모아 한 번 더 묻는다.</figcaption>
+    </figure>
+<pre class="codebox"><span class="c"># 파이썬 sqlite3(DB-API). 자리표시자는 ?다(PostgreSQL 드라이버 psycopg는 %s)</span>
+<span class="c"># (1) N+1: 주문 목록 한 번 + 주문마다 회원 한 번</span>
+orders = conn.execute(
+    <span class="s">"SELECT order_id, member_id FROM orders ORDER BY ordered_at DESC LIMIT ?"</span>, (<span class="n">10</span>,)).fetchall()
+<span class="k">for</span> order_id, member_id <span class="k">in</span> orders:
+    (name,) = conn.execute(
+        <span class="s">"SELECT name FROM members WHERE member_id = ?"</span>, (member_id,)).fetchone()
+
+<span class="c"># (2) JOIN: 왕복 한 번</span>
+rows = conn.execute(<span class="s">"""
+    SELECT o.order_id, m.name
+    FROM orders o JOIN members m ON m.member_id = o.member_id
+    ORDER BY o.ordered_at DESC LIMIT ?"""</span>, (<span class="n">10</span>,)).fetchall()
+
+<span class="c"># (3) IN으로 묶기: 왕복 두 번. 자리표시자만 이어 붙이고 값은 따로 넘긴다</span>
+ids = sorted({member_id <span class="k">for</span> _, member_id <span class="k">in</span> orders})
+marks = <span class="s">", "</span>.join(<span class="s">"?"</span> * len(ids))           <span class="c"># "?, ?, ?"</span>
+names = dict(conn.execute(
+    <span class="s">f"SELECT member_id, name FROM members WHERE member_id IN ({marks})"</span>, ids).fetchall())</pre>
+    <p>ORM도 이 두 방법을 제공한다. Django의 <code>select_related</code>는 JOIN으로, <code>prefetch_related</code>는 따로 한 번 더 묻는 IN 질의로 관련 객체를 미리 가져온다. SQLAlchemy의 <code>joinedload</code>와 <code>selectinload</code>도 같은 짝이다. 일대다 관계(주문 하나에 상품 여러 개)를 JOIN으로 가져오면 주문 정보가 상품 수만큼 반복되어 전송량이 늘어나므로, 그런 관계에는 IN으로 묶는 쪽이 나을 때가 많다. 같은 원리로 행을 하나씩 INSERT하는 대신 여러 행을 한 문장이나 한 트랜잭션으로 묶으면(DB-API의 <code>executemany</code>) 왕복과 커밋 횟수가 함께 준다.</p>
+
+    <div class="sim" id="sim-rt">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>N+1 vs JOIN vs IN: 왕복을 세어 보기</h3></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="ctab" id="rt-tab"></table></div></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>최근 주문 N건 <output id="rt-n-out"></output></span><input type="range" id="rt-n" min="1" max="32" value="10"></label>
+        <div class="ctrl"><span>왕복 시간(가정)</span><div class="seg" id="rt-l"><button data-value="0.05">0.05 ms(같은 컴퓨터)</button><button data-value="0.5" class="on">0.5 ms(데이터센터 안)</button><button data-value="150">150 ms(대륙 간)</button></div></div>
+        <div class="ctrl"><span>아래에 보일 방법</span><div class="seg" id="rt-m"><button data-value="n1" class="on">N+1</button><button data-value="join">JOIN</button><button data-value="in">IN</button></div></div>
+      </div>
+      <div class="sim-panel"><pre class="codebox sqlsent" id="rt-log"></pre><div id="rt-res"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">왕복 수</span><span class="v" id="rt-o1">—</span></div>
+        <div class="stat"><span class="k">네트워크 대기</span><span class="v" id="rt-o2">—</span></div>
+        <div class="stat"><span class="k">세 방법의 결과</span><span class="v" id="rt-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 세 방법을 책다락 미니에서 <code>DB.sql</code>로 실제로 실행하고, 보낸 문장 수(왕복)와 돌려받은 행 수를 센다. 결과표는 세 방법 모두 같다. ① N을 10으로 두면 N+1은 11번, IN은 2번이다. 최근 주문 10건의 회원은 9명이라 IN 목록에 번호가 9개 들어간다. ② 왕복 시간을 150 ms로 바꾸면 N+1의 대기가 초 단위가 된다. ③ JOIN은 회원 이름이 주문마다 붙어 오므로 돌려받는 행이 N개뿐이다. <b>모형:</b> 네트워크 대기 = 왕복 수 × 왕복 시간. 각 질의의 서버 안 일(기본 키로 몇 행 찾기)은 왕복보다 훨씬 작다고 보고 뺐다.</div>
+    </div>
+  </section>
+
+  <section id="paging">
+    <h2>페이지네이션: OFFSET과 키셋</h2>
+    <p>주문 내역을 한 쪽에 20건씩 보이는 가장 쉬운 방법은 <code>LIMIT 20 OFFSET 20 × (쪽 − 1)</code>이다. 문제는 OFFSET이 “건너뛰라”는 뜻이지 “그 자리로 곧장 가라”는 뜻이 아니라는 것이다. 데이터베이스는 정렬 순서대로 앞의 행을 하나씩 만들어 세면서 버린다. PostgreSQL 문서도 OFFSET으로 건너뛴 행은 서버 안에서 계산해야 하므로 큰 OFFSET은 비효율적일 수 있다고 적고 있다. 1쪽은 20행을 읽지만 1,000쪽은 20,000행을 읽어 19,980행을 버린다. 책다락의 누적 주문 24,000,000건을 20건씩 보이면 마지막 쪽은 1,200,000쪽이고, 그 쪽 하나를 위해 24,000,000행을 읽는다.</p>
+    <p><span class="term">키셋 페이지네이션</span><span class="en">(keyset pagination)</span>은 쪽 번호 대신 <b>앞 쪽의 마지막 행</b>을 기억한다. 정렬 키가 (ordered_at, order_id)라면 “마지막으로 본 행보다 뒤인 행 20개”를 묻는다. (ordered_at, order_id)에 인덱스가 있으면 B+트리(<a href="btree.html">10장</a>)로 그 자리를 곧장 찾아 들어가 20행만 읽으므로, 몇 쪽째든 비용이 같다. 정렬 키에 order_id를 붙인 것은 같은 날짜의 주문이 여럿이어도 순서를 하나로 정하기 위해서다. 정렬 키가 유일하지 않으면 경계의 행이 두 쪽에 나뉘거나 빠진다.</p>
+<pre class="codebox"><span class="c">-- OFFSET: 쪽 번호로 건너뛴다</span>
+<span class="k">SELECT</span> order_id, ordered_at <span class="k">FROM</span> orders
+<span class="k">ORDER BY</span> ordered_at <span class="k">DESC</span>, order_id <span class="k">DESC</span>
+<span class="k">LIMIT</span> <span class="n">20</span> <span class="k">OFFSET</span> <span class="n">19980</span>;            <span class="c">-- 1,000쪽: 20,000행을 읽고 19,980행을 버린다</span>
+
+<span class="c">-- 키셋: 앞 쪽 마지막 행의 (ordered_at, order_id) 다음부터</span>
+<span class="k">SELECT</span> order_id, ordered_at <span class="k">FROM</span> orders
+<span class="k">WHERE</span> ordered_at &lt; $1 <span class="k">OR</span> (ordered_at = $1 <span class="k">AND</span> order_id &lt; $2)
+<span class="k">ORDER BY</span> ordered_at <span class="k">DESC</span>, order_id <span class="k">DESC</span>
+<span class="k">LIMIT</span> <span class="n">20</span>;
+<span class="c">-- PostgreSQL에서는 행 값 비교 WHERE (ordered_at, order_id) &lt; ($1, $2)로 써도 같고, 인덱스를 쓰기 더 쉽다</span></pre>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 210" style="min-width:600px" role="img" aria-label="OFFSET은 인덱스 리프를 처음부터 따라가며 앞의 열 행을 버리고, 키셋은 열 번째 행 다음 자리로 곧장 내려가 다섯 행만 읽는 모습"><text x="14" y="20" text-anchor="start" class="t" style="font-weight:700">인덱스 (ordered_at DESC, order_id DESC)의 리프를 따라 늘어선 주문(최신순 1, 2, 3, …)</text><text x="14" y="54" text-anchor="start" class="t" style="font-weight:700">OFFSET 10</text><text x="14" y="70" text-anchor="start" class="t-dim" style="font-size:11px">LIMIT 5</text><rect x="108" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="128" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">1</text><rect x="150" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="170" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">2</text><rect x="192" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="212" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">3</text><rect x="234" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="254" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">4</text><rect x="276" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="296" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><rect x="318" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="338" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">6</text><rect x="360" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="380" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">7</text><rect x="402" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="422" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">8</text><rect x="444" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="464" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">9</text><rect x="486" y="42" width="40" height="26" rx="3" class="f-bad-soft s-line"/><text x="506" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">10</text><rect x="528" y="42" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="548" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">11</text><rect x="570" y="42" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="590" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">12</text><rect x="612" y="42" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="632" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">13</text><rect x="654" y="42" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="674" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">14</text><rect x="696" y="42" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="716" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">15</text><rect x="738" y="42" width="40" height="26" rx="3" class="f-surface s-line"/><text x="758" y="59" text-anchor="middle" class="t-mono" style="font-size:11px">16</text><text x="108" y="88" text-anchor="start" class="t-dim" style="font-size:12px">앞의 10행을 차례로 읽어 버리고(빨강) 다음 5행을 돌려준다(초록). 읽는 행 = OFFSET + LIMIT = 15</text><text x="14" y="152" text-anchor="start" class="t" style="font-weight:700">키셋</text><text x="14" y="168" text-anchor="start" class="t-dim" style="font-size:11px">LIMIT 5</text><rect x="108" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="128" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">1</text><rect x="150" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="170" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">2</text><rect x="192" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="212" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">3</text><rect x="234" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="254" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">4</text><rect x="276" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="296" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">5</text><rect x="318" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="338" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">6</text><rect x="360" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="380" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">7</text><rect x="402" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="422" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">8</text><rect x="444" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="464" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">9</text><rect x="486" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="506" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">10</text><rect x="528" y="140" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="548" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">11</text><rect x="570" y="140" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="590" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">12</text><rect x="612" y="140" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="632" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">13</text><rect x="654" y="140" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="674" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">14</text><rect x="696" y="140" width="40" height="26" rx="3" class="f-ok-soft s-line"/><text x="716" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">15</text><rect x="738" y="140" width="40" height="26" rx="3" class="f-surface s-line"/><text x="758" y="157" text-anchor="middle" class="t-mono" style="font-size:11px">16</text><line x1="527" y1="112" x2="527.0" y2="128.0" class="s-acc" stroke-width="1.5"/><polygon points="527,136 523.0,128.0 531.0,128.0" style="fill:var(--accent)"/><text x="535" y="122" text-anchor="start" class="t-acc" style="font-size:11.5px">B+트리로 10번 다음 자리를 곧장 찾는다</text><text x="108" y="186" text-anchor="start" class="t-dim" style="font-size:12px">WHERE (ordered_at, order_id) < (10번 행의 값): 읽는 행 = LIMIT = 5, 쪽이 깊어도 같다</text></svg></div>
+      <figcaption><b>그림 23-3.</b> 3쪽(쪽당 5건)을 가져오는 두 방법. OFFSET 10은 앞의 10행을 읽어 버린 뒤 5행을 돌려준다. 키셋은 2쪽의 마지막 행을 기억해 두었다가 인덱스에서 그다음 자리로 곧장 내려가 5행만 읽는다.</figcaption>
+    </figure>
+    <p>OFFSET에는 비용보다 더 미묘한 문제도 있다. 독자가 1쪽을 보는 사이에 새 주문이 들어오면 모든 행이 한 칸씩 뒤로 밀린다. 그러면 2쪽의 OFFSET 20은 1쪽의 마지막 행을 다시 보여 준다. 반대로 1쪽의 주문 하나가 지워지면 행이 한 칸씩 당겨져 원래 2쪽의 첫 행을 아무도 보지 못한다. 키셋은 “이 행 다음”을 묻기 때문에 앞쪽에 행이 늘거나 줄어도 경계가 흔들리지 않는다. 대신 키셋은 “37쪽으로 바로 가기”를 할 수 없고 앞뒤로만 넘긴다. 무한 스크롤이나 “더 보기” 버튼에는 키셋이 맞고, 쪽 번호가 꼭 필요한 관리 화면은 OFFSET을 쓰되 깊이를 제한하는 것이 흔한 절충이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">쪽당 20건씩 OFFSET으로 100쪽을 열면 데이터베이스는 몇 행을 읽을까?</p><p class="wi-hint">아래 시뮬레이터에서 쪽 번호를 100으로 옮겨 보자.</p><div class="opts">
+      <button class="opt">20행</button><button class="opt">100행</button><button class="opt" data-correct>2,000행</button>
+    </div><div class="quiz-exp">OFFSET 1,980을 건너뛰려면 앞의 1,980행을 정렬 순서대로 만들어 세어야 하고, 그다음 20행을 돌려준다. 모두 2,000행을 읽어 1,980행을 버린다. 쪽 번호에 비례해 비싸진다. 키셋은 몇 쪽째든 20행만 읽는다.</div></div>
+
+    <div class="sim" id="sim-page">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>OFFSET vs 키셋: 읽는 행 수와 밀리는 경계</h3></div>
+      <div class="sim-view"><canvas id="cv-page"></canvas></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>쪽 번호 <output id="page-p-out"></output></span><input type="range" id="page-p" min="0" max="60" value="20"></label>
+        <div class="ctrl"><span>쪽당 건수</span><div class="seg" id="page-z"><button data-value="10">10</button><button data-value="20" class="on">20</button><button data-value="50">50</button></div></div>
+        <div class="ctrl"><span>1쪽을 본 뒤 생긴 일(책다락 미니, 쪽당 5건)</span><div class="seg" id="page-e"><button data-value="none">없음</button><button data-value="insert" class="on">새 주문 1건</button><button data-value="delete">1쪽의 주문 1건 삭제</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="pagegrid">
+        <div><h4>1쪽(처음에 본 것)</h4><div id="page-t1"></div></div>
+        <div><h4>2쪽: OFFSET 5</h4><div id="page-t2"></div></div>
+        <div><h4>2쪽: 키셋</h4><div id="page-t3"></div></div>
+      </div><p class="pnote" id="page-msg"></p></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">OFFSET이 읽는 행</span><span class="v" id="page-o1">—</span></div>
+        <div class="stat"><span class="k">그중 버리는 행</span><span class="v" id="page-o2">—</span></div>
+        <div class="stat"><span class="k">키셋이 읽는 행</span><span class="v" id="page-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 그래프는 주문 24,000,000건에서 쪽 번호에 따라 읽는 행 수다(두 축 모두 로그). ① 쪽 번호를 끝까지 올려 OFFSET이 마지막 쪽에서 전체를 읽는 것을 보자. ② 아래 세 표는 책다락 미니에서 <code>DB.sql</code>로 실제로 실행한 것이다. ‘새 주문 1건’이면 OFFSET의 2쪽 첫 행이 1쪽 마지막 행과 겹친다(강조한 행). ③ ‘1쪽의 주문 1건 삭제’면 OFFSET이 한 행을 건너뛴다. 키셋은 두 경우 모두 바르다. <b>모형:</b> 키셋은 (ordered_at, order_id) 인덱스로 시작 자리를 찾는다고 보고, 인덱스 탐색의 페이지 몇 개는 행 수에 넣지 않았다.</div>
+    </div>
+  </section>
+
+  <section id="inject">
+    <h2>SQL 인젝션과 준비된 문장</h2>
+    <p>로그인 화면이 회원의 이메일을 받아 이런 문자열을 만든다고 하자. <code>"SELECT member_id, name FROM members WHERE email = '" + email + "'"</code>. 정상 입력 <code>minjun@example.com</code>이면 회원 4 최민준 한 행이 나온다. 그런데 독자가 이메일 칸에 <code>' OR '1'='1</code>을 넣으면 완성된 SQL은 <code>WHERE email = '' OR '1'='1'</code>이 되어 조건이 늘 참이고, 책다락 미니의 회원 12명이 모두 나온다. 입력에 든 작은따옴표가 문자열을 닫아 버려, 그 뒤의 글자가 <b>값이 아니라 SQL 문법</b>으로 읽혔기 때문이다. 이것이 <span class="term">SQL 인젝션</span><span class="en">(SQL injection)</span>이다. 세미콜론으로 문장을 하나 더 붙이면 데이터를 지우거나 바꿀 수도 있다.</p>
+    <p>작은따옴표를 두 개로 바꾸는 식의 손 이스케이프는 문자 집합, 백슬래시 처리, 숫자 자리처럼 따옴표가 없는 곳을 모두 챙겨야 해서 틀리기 쉽다. 올바른 방법은 SQL 문장과 값을 <b>따로</b> 보내는 것이다. 문장에는 <code>$1</code>(PostgreSQL), <code>?</code>(sqlite3), <code>%s</code>(psycopg) 같은 자리표시자만 두고, 값은 별도 인자로 넘긴다. 이것을 <span class="term">매개변수 바인딩</span><span class="en">(parameter binding)</span>이라 한다. 데이터베이스가 문장을 미리 분석해 두고 값만 바꿔 실행하는 것을 <span class="term">준비된 문장</span><span class="en">(prepared statement)</span>이라 하며, PostgreSQL에서는 <code>PREPARE</code>·<code>EXECUTE</code>나 드라이버의 확장 질의 프로토콜로 쓴다. 드라이버에 따라 값을 서버에 따로 보내기도 하고, 드라이버가 안전하게 이스케이프해 끼워 넣기도 한다. 어느 쪽이든 값이 SQL의 구조를 바꾸지 못한다는 점이 같다.</p>
+<pre class="codebox"><span class="c"># 위험: 문자열을 이어 붙인다</span>
+conn.execute(<span class="s">"SELECT member_id, name FROM members WHERE email = '"</span> + email + <span class="s">"'"</span>)
+conn.execute(<span class="s">f"SELECT member_id, name FROM members WHERE email = '{email}'"</span>)   <span class="c"># f-문자열도 같다</span>
+
+<span class="c"># 안전: 자리표시자 + 값은 따로</span>
+conn.execute(<span class="s">"SELECT member_id, name FROM members WHERE email = ?"</span>, (email,))
+
+<span class="c"># 열 이름·정렬 방향은 자리표시자로 넘길 수 없다 → 허용 목록에서만 고른다</span>
+SORTS = {<span class="s">"title"</span>: <span class="s">"title"</span>, <span class="s">"price"</span>: <span class="s">"price"</span>, <span class="s">"new"</span>: <span class="s">"pub_date DESC"</span>}
+order_by = SORTS.get(sort, <span class="s">"title"</span>)
+conn.execute(<span class="s">f"SELECT book_id, title FROM books WHERE title LIKE ? ORDER BY {order_by}"</span>, (<span class="s">"%"</span> + keyword + <span class="s">"%"</span>,))</pre>
+    <p>자리표시자는 <b>값</b>의 자리에만 쓸 수 있다. 테이블 이름, 열 이름, <code>ASC</code>/<code>DESC</code> 같은 식별자와 키워드는 값이 아니어서 바인딩할 수 없으므로, 사용자가 고른 값을 미리 정한 목록에 비추어 고른다. 마지막 줄의 f-문자열은 <code>order_by</code>가 허용 목록에서만 나오므로 안전하다. 파이썬 sqlite3의 <code>execute()</code>는 문장을 하나만 받아 세미콜론 뒤의 두 번째 문장에서 예외를 내지만, 이것은 인젝션의 한 형태를 우연히 막을 뿐 <code>OR '1'='1'</code> 같은 조건 비틀기는 막지 못한다. 방어는 겹으로 한다. 애플리케이션이 쓰는 데이터베이스 계정에는 필요한 권한만 준다(읽기 전용 화면에 DELETE 권한을 주지 않는다).</p>
+
+    <div class="sim" id="sim-inj">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>이어 붙이기 vs 매개변수: 같은 입력, 다른 결과</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>입력 예</span><div class="seg" id="inj-p"><button data-value="0" class="on">정상 이메일</button><button data-value="1">' OR '1'='1</button><button data-value="2">문장 끼워 넣기</button></div></div>
+        <div class="ctrl"><span>보내는 방법</span><div class="seg" id="inj-m"><button data-value="concat" class="on">문자열 이어 붙이기</button><button data-value="param">매개변수 $1</button></div></div>
+      </div>
+      <div class="injin"><input id="inj-in" type="text" spellcheck="false" autocomplete="off" aria-label="이메일 입력"><button class="btn primary" id="inj-run">로그인 질의 실행</button><button class="btn" id="inj-reset">데이터 되돌리기</button></div>
+      <div class="sim-panel"><pre class="codebox sqlsent" id="inj-sql"></pre><div id="inj-res"></div><p class="pnote" id="inj-msg"></p></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">돌려받은 회원</span><span class="v" id="inj-o1">—</span></div>
+        <div class="stat"><span class="k">실행된 문장</span><span class="v" id="inj-o2">—</span></div>
+        <div class="stat"><span class="k">reviews 행 수</span><span class="v" id="inj-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 책다락 미니의 복사본에서 실제로 실행한다(페이지를 새로 고치거나 ‘데이터 되돌리기’를 누르면 원래대로 돌아온다). ① 두 번째 예를 이어 붙이기로 실행하면 회원 12명이 모두 나오고, 매개변수로 실행하면 그런 이메일이 없어 0명이다. ② 세 번째 예를 이어 붙이기로 실행하면 문장 두 개가 실행되어 리뷰 22행이 사라진다. 매개변수로는 입력 전체가 이메일 값 하나로 취급된다. ③ 입력 칸에 직접 무엇이든 넣어 보자. 매개변수 방식에서는 어떤 입력도 SQL 문장을 바꾸지 못한다.</div>
+    </div>
+  </section>
+
+  <section id="retry">
+    <h2>재시도와 멱등성 키</h2>
+    <p>앱이 주문 요청을 보냈는데 2초 동안 응답이 없다. 다시 보내야 할까? 클라이언트는 두 경우를 구별하지 못한다. 요청이 가는 길에 사라져 서버가 아무것도 안 했을 수도 있고, 서버는 주문을 넣고 커밋했는데 응답이 돌아오는 길에 사라졌을 수도 있다. 앞의 경우에는 다시 보내야 하고, 뒤의 경우에 다시 보내면 주문이 두 번 들어간다. 트랜잭션(<a href="txn.html">15장</a>)은 한 요청 안의 원자성을 지켜 주지만, <b>같은 요청이 두 번 오는 것</b>은 막지 못한다.</p>
+    <p>답은 요청을 <span class="term">멱등</span><span class="en">(idempotent)</span>하게 만드는 것이다. 멱등한 연산은 여러 번 해도 한 번 한 것과 결과가 같다. “가격을 22000으로 정하기”는 멱등하지만 “주문 하나 넣기”나 “재고 1 빼기”는 아니다. 멱등하지 않은 연산에는 클라이언트가 요청마다 고유한 <span class="term">멱등성 키</span><span class="en">(idempotency key)</span>를 만들어 함께 보낸다. 서버는 그 키를 UNIQUE 제약이 걸린 열에 주문과 <b>같은 트랜잭션으로</b> 기록하고, 같은 키가 다시 오면 새로 처리하지 않고 처음 결과를 돌려준다. 키는 주문 화면을 열 때 한 번 만들고, 재시도할 때는 같은 키를 다시 보내야 한다. 재시도마다 키를 새로 만들면 아무것도 막지 못한다.</p>
+<pre class="codebox"><span class="k">import</span> sqlite3, uuid
+
+<span class="c"># orders(order_id INTEGER PRIMARY KEY, member_id INTEGER, ordered_at TEXT, idem_key TEXT UNIQUE)</span>
+<span class="k">def</span> place_order(conn, idem_key, member_id, ordered_at):
+    <span class="k">with</span> conn:                                   <span class="c"># 성공하면 COMMIT, 예외면 ROLLBACK</span>
+        cur = conn.execute(
+            <span class="s">"INSERT INTO orders (member_id, ordered_at, idem_key) VALUES (?, ?, ?) "</span>
+            <span class="s">"ON CONFLICT (idem_key) DO NOTHING"</span>, (member_id, ordered_at, idem_key))
+        <span class="k">if</span> cur.rowcount == <span class="n">1</span>:                    <span class="c"># 처음 온 요청: 새 주문</span>
+            <span class="k">return</span> cur.lastrowid
+        (order_id,) = conn.execute(              <span class="c"># 같은 키가 또 왔다: 처음 결과를 돌려준다</span>
+            <span class="s">"SELECT order_id FROM orders WHERE idem_key = ?"</span>, (idem_key,)).fetchone()
+        <span class="k">return</span> order_id
+
+key = str(uuid.uuid4())          <span class="c"># 주문 화면을 열 때 클라이언트가 한 번 만든다</span>
+place_order(conn, key, <span class="n">4</span>, <span class="s">"2025-06-30"</span>)      <span class="c"># → 새 주문 번호</span>
+place_order(conn, key, <span class="n">4</span>, <span class="s">"2025-06-30"</span>)      <span class="c"># → 같은 번호. 주문은 하나뿐</span></pre>
+    <p><code>ON CONFLICT … DO NOTHING</code>은 PostgreSQL과 SQLite(3.24 이후)가 지원하는 구문이다. 재시도에는 규칙이 두 가지 더 있다. 첫째, 재시도 간격은 <b>지수 백오프</b>로 늘리고 <b>지터</b>(무작위 흔들림)를 섞는다. 장애에서 막 돌아온 서버에 모든 클라이언트가 같은 박자로 다시 몰려드는 것을 막기 위해서다. 둘째, 재시도해도 되는 오류만 재시도한다. 시간 초과와 연결 끊김, 그리고 데이터베이스가 “다시 하면 될 수 있다”고 알리는 오류가 그렇다. PostgreSQL은 직렬화 실패에 SQLSTATE 40001을, 교착 상태로 희생된 트랜잭션에 40P01을 돌려준다(<a href="locking.html">16장</a>, <a href="mvcc.html">17장</a>). 이때는 문장 하나가 아니라 <b>트랜잭션 전체</b>를 처음부터 다시 한다. 제약 위반이나 문법 오류는 몇 번을 다시 해도 같으므로 재시도하지 않는다.</p>
+
+    <div class="sim" id="sim-idem">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>응답이 사라지는 네트워크에서 주문 1,000건 보내기</h3></div>
+      <div class="sim-panel" id="idem-log"></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>유실 확률 q(요청·응답 각각) <output id="idem-q-out"></output></span><input type="range" id="idem-q" min="0" max="30" value="10"></label>
+        <label class="ctrl"><span>최대 재시도 <output id="idem-r-out"></output></span><input type="range" id="idem-r" min="0" max="5" value="3"></label>
+        <div class="ctrl"><span>멱등성 키</span><div class="seg" id="idem-k"><button data-value="0" class="on">없음</button><button data-value="1">있음</button></div></div>
+        <div class="btn-row"><button class="btn" id="idem-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">정확히 한 번 들어간 주문</span><span class="v" id="idem-o1">—</span></div>
+        <div class="stat"><span class="k">두 번 이상 들어간 주문</span><span class="v" id="idem-o2">—</span></div>
+        <div class="stat"><span class="k">끝내 응답을 못 받음</span><span class="v" id="idem-o3">—</span></div>
+        <div class="stat"><span class="k">중복의 기댓값(계산)</span><span class="v" id="idem-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 위 줄은 처음 12건의 시도 기록이다(유실 = 요청이 서버에 닿지 못함, 처리·응답 유실 = 서버는 처리했지만 응답이 사라짐, 성공 = 응답을 받음). ① 기본값(q = 10%, 재시도 3번)에서 키 없이 보내면 1,000건 중 약 100건이 두 번 이상 들어간다. 계산한 기댓값은 99.6건이다. ② 키를 켜면 중복이 0이 된다. 서버가 처리한 횟수는 같지만 두 번째부터는 처음 결과를 돌려줄 뿐이다. ③ 재시도를 0으로 하면 중복은 없지만 응답을 못 받는 주문이 늘어난다. 재시도와 멱등성 키는 함께 있어야 한다. <b>모형:</b> 시도마다 요청이 확률 q로 사라지고, 서버가 처리한 뒤 응답이 다시 확률 q로 사라진다. 응답을 받으면 멈추고, 못 받으면 최대 재시도 횟수까지 다시 보낸다.</div>
+    </div>
+  </section>
+
+  <section id="slow">
+    <h2>느린 쿼리 진단</h2>
+    <p>“사이트가 느리다”는 신고를 받았을 때 가장 흔한 실수는 짐작으로 인덱스를 만드는 것이다. 진단은 측정에서 시작한다. PostgreSQL에서는 <code>log_min_duration_statement</code>를 설정하면 그보다 오래 걸린 문장이 로그에 남고, <code>pg_stat_statements</code> 확장은 같은 모양의 질의(값만 다른 질의)를 하나로 묶어 호출 수와 총 실행 시간을 모아 준다. 여기서 중요한 것은 <b>한 번에 가장 느린 질의가 아니라 총 시간이 가장 큰 질의</b>부터 보는 것이다. 한 번에 2초 걸리는 월말 보고서가 하루 한 번 도는 것보다, 5 ms짜리 질의가 하루 20만 번 도는 것이 서버를 더 많이 쓴다.</p>
+    <p>범인을 골랐으면 <code>EXPLAIN ANALYZE</code>(<a href="exec.html">13장</a>)로 실행 계획을 본다. 볼 것은 세 가지다. 큰 테이블을 통째로 읽는 Seq Scan이 있는가, 예상 행 수와 실제 행 수가 크게 다른 곳이 있는가(<a href="optimizer.html">14장</a>), 그리고 읽은 행에 비해 돌려준 행이 아주 적은가. 아래 시뮬레이터는 책다락 큰 예제(주문 5,000건)에서 이 순서를 한 단계씩 밟는다. 회원의 최근 주문 질의는 인덱스를 만들어 고치고, 월별 주문 수 질의는 이미 있는 인덱스를 못 쓰는 모양이라 질의를 고친다. 열에 함수를 씌우면(<code>DATE_TRUNC('month', ordered_at)</code>) B+트리가 정렬해 둔 값과 비교할 수 없어 인덱스를 쓰지 못한다. 같은 뜻의 범위 조건으로 바꾸면 쓸 수 있다(<a href="indexdesign.html">11장</a>).</p>
+    <ol class="steps-box">
+      <li><b>측정한다.</b> 느린 쿼리 로그나 pg_stat_statements에서 호출 수 × 평균 시간(총 시간)이 큰 질의를 고른다. 사용자가 느끼는 화면이면 그 화면이 보내는 질의 수(N+1)도 함께 센다.</li>
+      <li><b>계획을 본다.</b> 운영과 비슷한 데이터에서 EXPLAIN ANALYZE를 돌린다. 큰 Seq Scan, 예상과 실제의 큰 차이, 읽은 행에 비해 적은 결과, 큰 정렬을 찾는다.</li>
+      <li><b>통계를 확인한다.</b> 예상이 크게 틀리면 ANALYZE로 통계를 새로 모으고, 함수를 씌운 열이나 서로 관련된 조건처럼 추정이 어려운 모양인지 본다.</li>
+      <li><b>인덱스를 검토한다.</b> 등호 열 다음에 범위·정렬 열을 둔 복합 인덱스, 커버링 인덱스를 고려한다. 쓰기 비용과 공간도 함께 따진다.</li>
+      <li><b>질의를 고친다.</b> 열에 씌운 함수를 범위로 바꾸고, 필요한 열만 고르고, 깊은 OFFSET을 키셋으로 바꾸고, 같은 질의의 반복을 묶는다. 결과가 같은지 확인한다.</li>
+      <li><b>다시 측정한다.</b> 같은 지표로 나아졌는지 보고, 쓰기 시간이나 다른 질의가 나빠지지 않았는지 확인한다.</li>
+    </ol>
+
+    <div class="sim" id="sim-triage">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>느린 쿼리 진단을 한 단계씩</h3></div>
+      <div class="trimsg" id="tri-msg"></div>
+      <div class="sim-panel"><div class="table-wrap"><table class="ctab" id="tri-tab"></table></div><pre class="codebox tripre" id="tri-sql"></pre><pre class="codebox tripre" id="tri-plan"></pre></div>
+      <div class="sim-controls"><div class="stepper" id="tri-step"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">이 질의가 한 번에 읽는 행</span><span class="v" id="tri-o1">—</span></div>
+        <div class="stat"><span class="k">세 질의가 하루에 읽는 행</span><span class="v" id="tri-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 단계를 넘기며 표와 계획이 어떻게 바뀌는지 보자. 계획은 <code>DB.explain</code>이 실제로 돌려준 것이다. ① 첫 표에서 회원 질의와 월별 질의는 한 번에 읽는 행이 같지만 호출 수가 달라 총량이 크게 다르다. ② 월별 질의의 계획에서 예상 25행과 실제 행 수가 크게 다르다. 엔진이 함수를 씌운 열의 선택도를 몰라 기본값으로 어림했기 때문이다. ③ 마지막 단계에서 하루 총량이 얼마나 줄었는지 보자. <b>모형:</b> 이 책의 SQL 엔진은 계획에 Index Scan이라고 적어도 실제로는 테이블 전체를 읽는다. 그래서 ‘읽는 행’은 실제 DBMS가 그 인덱스를 쓸 때 읽을 행 수(조건에 맞는 행 수, 기본 키 탐색은 1행)로 셌다. 하루 호출 수는 가정한 값이다.</div>
+    </div>
+    <p>로그와 계획에서 찾는 문제의 상당수는 사실 코드를 읽을 때 먼저 보인다. 반복문 안의 질의, 문자열로 이어 붙인 SQL, 읽고 나서 쓰는 재고 갱신, 재시도 안에서 새로 만드는 키 같은 모양이다. 다음 연습은 이 장에서 본 실수를 하나씩 숨겨 둔 코드 조각이다.</p>
+
+    <div class="sim" id="sim-bug">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>코드 리뷰: 문제가 있는 줄 찾기</h3></div>
+      <div class="bugtask" id="bug-task"></div>
+      <div class="bugcode" id="bug-code"></div>
+      <div class="practice-msg" id="bug-msg">문제가 있다고 생각하는 줄을 누르자.</div>
+      <pre class="codebox bugfix" id="bug-fix" hidden></pre>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="bug-hint">힌트(정답 보기)</button><button class="btn primary" id="bug-new">새 문제</button></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="bug-o1">—</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="bug-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 코드 조각마다 이 장에서 다룬 문제가 정확히 한 줄에 있다(N+1, 인젝션, 읽고 나서 쓰기, 중간 커밋, 캐시 무효화 순서, 재시도의 키, 깊은 OFFSET). 판정은 장 안의 작은 검사기 <code>findBug</code>가 코드를 읽어 찾은 줄과 비교한다. 맞히면 고친 코드를 보여 준다. 코드는 파이썬 DB-API(sqlite3의 <code>?</code> 자리표시자)이고, <code>cache</code>는 get·set·delete가 있는 캐시 클라이언트, <code>session</code>은 requests의 Session이라고 하자.</div>
+    </div>
+  </section>
+
+  <section id="cache">
+    <h2>캐시: 캐시 어사이드와 무효화</h2>
+    <p>책 상세 화면은 하루에도 수백만 번 열리지만 책 정보는 하루에 몇 번 바뀔 뿐이다. 이런 읽기를 데이터베이스까지 보내지 않으려고 앞에 메모리 캐시(Redis, Memcached 등)를 둔다. 가장 흔한 방식은 <span class="term">캐시 어사이드</span><span class="en">(cache-aside)</span>다. 읽을 때 캐시를 먼저 보고, 없으면(미스) 데이터베이스에서 읽어 캐시에 넣은 뒤 돌려준다. 캐시 항목에는 <span class="term">TTL</span><span class="en">(time to live)</span>을 붙여 정해진 시간이 지나면 저절로 사라지게 한다. 초당 50번 읽히는 책을 TTL 10초로 캐시하면 미스는 10초에 대략 한 번이고, 적중률은 500 / 501, 약 99.8%다.</p>
+<pre class="codebox"><span class="k">def</span> get_book(conn, cache, book_id):
+    key = <span class="s">f"book:{book_id}"</span>
+    book = cache.get(key)
+    <span class="k">if</span> book <span class="k">is None</span>:                                  <span class="c"># 미스</span>
+        book = conn.execute(<span class="s">"SELECT title, price FROM books WHERE book_id = ?"</span>, (book_id,)).fetchone()
+        cache.set(key, book, ttl=<span class="n">10</span>)                   <span class="c"># 10초 뒤 저절로 사라진다</span>
+    <span class="k">return</span> book
+
+<span class="k">def</span> change_price(conn, cache, book_id, price):
+    <span class="k">with</span> conn:
+        conn.execute(<span class="s">"UPDATE books SET price = ? WHERE book_id = ?"</span>, (price, book_id))
+    cache.delete(<span class="s">f"book:{book_id}"</span>)                     <span class="c"># 커밋한 뒤에 지운다</span></pre>
+    <p>캐시의 어려움은 전부 <b>쓰기</b>에서 온다. 데이터베이스의 값이 바뀌어도 캐시는 모르기 때문이다. TTL에만 맡기면 값이 바뀐 뒤 최대 TTL 동안 낡은 가격을 보인다. 그래서 쓰기 쪽에서 캐시를 지운다(무효화). 이때 <b>순서</b>가 중요하다. 커밋하기 전에 캐시를 지우면, 지운 순간과 커밋 사이에 들어온 읽기가 미스를 내고 데이터베이스에서 <b>아직 커밋되지 않은 옛 값</b>을 읽어(<a href="mvcc.html">17장</a>) 캐시에 다시 넣는다. 그 낡은 값은 TTL이 다할 때까지 남는다. 그래서 지우기는 커밋 뒤에 한다. 캐시에 새 값을 직접 써 넣는 방식(쓰기 때 set)은 두 쓰기의 set이 늦게 도착한 순서로 덮여 옛 값이 남을 수 있어서, 지우기를 더 많이 쓴다.</p>
+    <p>커밋 뒤에 지워도 완벽하지는 않다. 그림 23-4처럼 읽는 요청이 미스를 내고 데이터베이스에서 옛 값을 읽은 뒤, 그 값을 캐시에 넣기 <b>전에</b> 쓰는 요청이 커밋하고 캐시를 지우면, 지우기가 먼저 일어나고 옛 값이 나중에 들어간다. 데이터베이스 읽기가 오래 걸릴수록 이 틈이 넓다. 드물지만 생기므로, TTL을 함께 두어 낡은 값이 머무는 시간에 상한을 건다. 캐시는 원본이 아니라 다시 만들 수 있는 사본이고, “잠깐 낡아도 되는가”를 데이터마다 정해야 한다. 재고나 결제 금액처럼 낡으면 안 되는 값은 캐시에서 읽어 결정하지 않는다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 760 270" style="min-width:600px" role="img" aria-label="읽는 요청이 캐시 미스 뒤 데이터베이스에서 옛 가격을 읽는 사이 쓰는 요청이 가격을 바꾸고 캐시를 지운 뒤, 읽는 요청이 옛 가격을 캐시에 넣어 캐시가 낡는 순서도"><rect x="28" y="10" width="124" height="26" rx="5" class="f-acc-soft s-acc"/><text x="90" y="28" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">읽는 요청 A</text><line x1="90" y1="38" x2="90" y2="262" class="s-axis" stroke-dasharray="3 3"/><rect x="198" y="10" width="124" height="26" rx="5" class="f-acc-soft s-acc"/><text x="260" y="28" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">쓰는 요청 B</text><line x1="260" y1="38" x2="260" y2="262" class="s-axis" stroke-dasharray="3 3"/><rect x="388" y="10" width="124" height="26" rx="5" class="f-elev s-line"/><text x="450" y="28" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">캐시</text><line x1="450" y1="38" x2="450" y2="262" class="s-axis" stroke-dasharray="3 3"/><rect x="578" y="10" width="124" height="26" rx="5" class="f-elev s-line"/><text x="640" y="28" text-anchor="middle" class="t" style="font-size:12px;font-weight:700">데이터베이스</text><line x1="640" y1="38" x2="640" y2="262" class="s-axis" stroke-dasharray="3 3"/><line x1="90" y1="62" x2="440.0" y2="62.0" class="s-line" stroke-width="1.5"/><polygon points="448,62 440.0,66.0 440.0,58.0" style="fill:var(--text-dim)"/><text x="270" y="57" text-anchor="middle" class="t-dim" style="font-size:11px">① 가격? 없음(미스)</text><line x1="90" y1="92" x2="630.0" y2="92.0" class="s-line" stroke-width="1.5"/><polygon points="638,92 630.0,96.0 630.0,88.0" style="fill:var(--text-dim)"/><text x="365" y="87" text-anchor="middle" class="t-dim" style="font-size:11px">② 가격 읽기 → 22000</text><line x1="260" y1="124" x2="630.0" y2="124.0" class="s-line" stroke-width="1.5"/><polygon points="638,124 630.0,128.0 630.0,120.0" style="fill:var(--text-dim)"/><text x="450" y="119" text-anchor="middle" class="t-dim" style="font-size:11px">③ 가격을 24000으로 바꾸고 커밋</text><line x1="260" y1="156" x2="440.0" y2="156.0" class="s-line" stroke-width="1.5"/><polygon points="448,156 440.0,160.0 440.0,152.0" style="fill:var(--text-dim)"/><text x="355" y="151" text-anchor="middle" class="t-dim" style="font-size:11px">④ 캐시 항목 삭제</text><line x1="90" y1="190" x2="440.0" y2="190.0" class="s-acc2" stroke-width="1.5"/><polygon points="448,190 440.0,194.0 440.0,186.0" style="fill:var(--accent-2)"/><text x="270" y="185" text-anchor="middle" class="t" style="font-size:11px;font-weight:700">⑤ 22000을 캐시에 넣는다</text><rect x="380" y="210" width="140" height="40" rx="5" class="f-bad-soft s-line"/><text x="450" y="227" text-anchor="middle" class="t" style="font-size:11.5px;font-weight:700">캐시: 22000(낡음)</text><text x="450" y="243" text-anchor="middle" class="t-dim" style="font-size:11px">DB: 24000</text></svg></div>
+      <figcaption><b>그림 23-4.</b> 커밋 뒤에 지워도 생기는 경쟁. ② 읽기와 ⑤ 캐시 채우기 사이에 ③ 커밋과 ④ 삭제가 끼면, 삭제가 먼저 일어나고 옛 값 22000이 나중에 들어간다. 이 낡은 값은 TTL이 다할 때까지 남는다.</figcaption>
+    </figure>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">쓰기 쪽이 <b>커밋하기 전에</b> 캐시 항목을 지운다. 초당 50번 읽히는 책의 가격이 바뀔 때 낡은 값이 캐시에 남는 일은 얼마나 자주 생길까? (쓰기 트랜잭션은 20 ms 걸린다.)</p><p class="wi-hint">아래 시뮬레이터에서 전략을 ‘커밋 전 삭제’로 바꿔 보자.</p><div class="opts">
+      <button class="opt">거의 없다. 지웠으니 다음 읽기가 새 값을 가져간다</button><button class="opt" data-correct>자주 생긴다. 지운 뒤 커밋 전 20 ms 안에 읽기가 오면 옛 값이 다시 들어간다</button><button class="opt">늘 생긴다. 캐시를 지우면 TTL이 무의미해진다</button>
+    </div><div class="quiz-exp">초당 50번 읽히면 20 ms 안에 읽기가 하나 이상 올 확률은 1 − e^(−50 × 0.02) ≈ 63%다. 그 읽기는 아직 커밋되지 않은 옛 값을 데이터베이스에서 읽어 캐시에 넣고, 그 값은 TTL이 다할 때까지 남는다. 기본 설정의 시뮬레이터에서는 읽기의 약 30%가 낡은 값을 받는다. 커밋 뒤에 지우면 이 틈이 사라진다.</div></div>
+
+    <div class="sim" id="sim-cache">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>캐시 어사이드: 무효화 전략과 낡은 값</h3></div>
+      <div class="sim-view"><canvas id="cv-cache"></canvas></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>쓰기 때 캐시 처리</span><div class="seg" id="cache-s"><button data-value="ttl">TTL만</button><button data-value="after" class="on">커밋 후 삭제</button><button data-value="before">커밋 전 삭제</button><button data-value="set">커밋 후 새 값 쓰기</button></div></div>
+        <label class="ctrl"><span>TTL <output id="cache-t-out"></output></span><input type="range" id="cache-t" min="0" max="4" value="2"></label>
+        <label class="ctrl"><span>가격 변경(분당) <output id="cache-w-out"></output></span><input type="range" id="cache-w" min="0" max="5" value="3"></label>
+        <label class="ctrl"><span>DB 읽기 + 캐시 채우기 시간 <output id="cache-d-out"></output></span><input type="range" id="cache-d" min="0" max="4" value="2"></label>
+        <div class="btn-row"><button class="btn" id="cache-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">적중률</span><span class="v" id="cache-o1">—</span></div>
+        <div class="stat"><span class="k">낡은 값을 받은 읽기</span><span class="v" id="cache-o2">—</span></div>
+        <div class="stat"><span class="k">캐시가 낡아 있던 시간</span><span class="v" id="cache-o3">—</span></div>
+        <div class="stat"><span class="k">DB 읽기 수</span><span class="v" id="cache-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 60초 동안 책 하나의 가격을 초당 50번 읽고, 가끔 바꾼다. 그래프의 실선은 데이터베이스에 커밋된 가격의 버전, 점선은 캐시에 든 버전(겹치지 않게 조금 아래에 그렸다)이고, 점선이 끊긴 곳은 캐시가 비어 있던 때, 붉은 띠는 캐시가 낡은 값을 들고 있던 구간, 세로선은 가격을 바꾸기 시작한 때다. ① ‘TTL만’이면 바뀐 뒤 TTL이 다할 때까지 낡은 값을 준다(기본 설정에서 읽기의 약 45%). ② ‘커밋 전 삭제’면 지운 틈에 옛 값이 다시 들어간다(약 30%). ③ ‘커밋 후 삭제’는 거의 0이지만, DB 읽기 시간을 200 ms로 늘리고 가격 변경을 잦게 하면 그림 23-4의 경쟁이 가끔 보인다. <b>모형:</b> 읽기와 쓰기 시작은 포아송, 쓰기 트랜잭션은 20 ms 뒤에 커밋한다. 미스는 그 순간 커밋된 값을 읽고 ‘DB 읽기 + 캐시 채우기 시간’ 뒤에 캐시에 넣는다. ‘새 값 쓰기’의 set은 커밋 뒤 평균이 같은 시간인 무작위 지연 뒤에 도착한다.</div>
+    </div>
+  </section>
+
+  <section id="migrate">
+    <h2>스키마 변경과 백업 점검</h2>
+    <p>서비스를 멈추지 않고 스키마를 바꾸는 일은 생각보다 위험하다. PostgreSQL에서 대부분의 <code>ALTER TABLE</code>은 테이블에 가장 강한 잠금(ACCESS EXCLUSIVE)을 잡는다. 바꾸는 일 자체는 순식간이어도, 그 잠금은 이미 테이블을 읽고 있는 긴 트랜잭션이 끝날 때까지 기다리고, <b>그 뒤에 온 모든 질의</b>가 다시 ALTER 뒤에서 기다린다(<a href="locking.html">16장</a>). 몇 초짜리 보고서 하나 때문에 주문 테이블 전체가 멈출 수 있다. 그래서 스키마 변경 전에 <code>SET lock_timeout = '2s'</code>처럼 잠금 대기 시간에 상한을 두고, 실패하면 다시 시도한다.</p>
+    <p>변경의 종류마다 비용도 다르다. PostgreSQL 11부터는 상수 기본값이 있는 열 추가가 테이블을 다시 쓰지 않아 빠르지만, 열의 자료형을 바꾸면 테이블 전체를 다시 쓸 수 있다. 인덱스는 <code>CREATE INDEX CONCURRENTLY</code>로 만들면 쓰기를 막지 않는 대신 더 오래 걸리고, 트랜잭션 블록 안에서는 실행할 수 없다. NOT NULL 같은 제약은 <code>CHECK … NOT VALID</code>로 먼저 걸어 새 행부터 검사하고, 나중에 <code>VALIDATE CONSTRAINT</code>로 기존 행을 확인하면 긴 잠금을 피할 수 있다. MySQL에서는 gh-ost나 pt-online-schema-change처럼 복사 테이블을 만들어 바꾸는 도구도 쓴다.</p>
+    <p>열 이름 바꾸기처럼 옛 코드와 새 코드가 동시에 돌 때 깨지는 변경은 <span class="term">확장-수축</span><span class="en">(expand and contract)</span> 순서로 나눈다. 배포 중에는 옛 버전과 새 버전의 애플리케이션 서버가 함께 돌기 때문에, 각 단계는 앞뒤 버전 모두와 맞아야 한다.</p>
+<pre class="codebox"><span class="c">-- 회원의 phone(글자 하나)을 phones(여러 개)로 옮기는 확장-수축</span>
+<span class="c">-- ① 확장: 새 열을 NULL 허용으로 추가(빠르다)</span>
+<span class="k">ALTER TABLE</span> members <span class="k">ADD COLUMN</span> phones TEXT;
+<span class="c">-- ② 애플리케이션 배포: 쓸 때 두 열에 모두 쓰고, 읽을 때는 아직 옛 열을 읽는다</span>
+<span class="c">-- ③ 채우기: 옛 행을 작은 묶음으로 나눠 옮긴다(긴 트랜잭션·긴 잠금을 피한다)</span>
+<span class="k">UPDATE</span> members <span class="k">SET</span> phones = phone
+<span class="k">WHERE</span> member_id <span class="k">BETWEEN</span> $1 <span class="k">AND</span> $2 <span class="k">AND</span> phones <span class="k">IS NULL</span>;   <span class="c">-- $1, $2를 10,000씩 옮겨 가며 반복</span>
+<span class="c">-- ④ 애플리케이션 배포: 새 열을 읽는다  ⑤ 배포: 옛 열에 쓰지 않는다</span>
+<span class="c">-- ⑥ 수축: 옛 열을 지운다</span>
+<span class="k">ALTER TABLE</span> members <span class="k">DROP COLUMN</span> phone;</pre>
+    <p>채우기를 한 문장으로 하면 행 전체를 한 트랜잭션에서 고치느라 잠금과 로그가 한꺼번에 쌓이고, 복제 지연(<a href="replication.html">19장</a>)도 커진다. 회원 1,200,000명을 10,000명씩 나누면 120번, 주문 상품 48,000,000행이라면 4,800번이다. 묶음 사이에 잠깐 쉬어 복제가 따라오게 한다. 마이그레이션 파일은 코드와 함께 버전 관리하고, 어느 데이터베이스에 어디까지 적용되었는지를 표 하나에 기록하는 도구(Flyway, Alembic, Django migrations 등)를 쓴다.</p>
+    <p>마지막으로 백업이다. 복제(<a href="replication.html">19장</a>)는 백업이 아니다. 실수로 지운 행도, 잘못된 마이그레이션도 몇 밀리초 만에 모든 사본에 그대로 복제된다. 백업은 <b>과거의 시점</b>으로 돌아갈 수 있게 해 주는 것이다. PostgreSQL은 기본 백업(파일 사본)에 WAL을 계속 보관해 두면 그 사이의 원하는 시점으로 되돌리는 시점 복구(PITR)를 할 수 있다(<a href="recovery.html">18장</a>). 그리고 <b>복원해 보지 않은 백업은 있다고 말할 수 없다</b>. 정기적으로 다른 서버에 실제로 복원하고, 걸린 시간을 잰다. 데이터가 500 GB라면 순차 읽기·쓰기 1 GB/s를 가정해도 파일을 옮기는 데만 500초(약 8분)가 들고, 그 뒤 WAL 재실행이 더해진다. 얼마 전 시점까지 잃어도 되는지(복구 시점 목표, RPO)와 얼마 안에 되살려야 하는지(복구 시간 목표, RTO)를 먼저 정하고, 복원 연습으로 그 목표를 지킬 수 있는지 확인한다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>연결을 맺는 데는 왕복 여러 번과 서버 프로세스 생성이 든다. 커넥션 풀로 연결을 재사용하고, 커넥션은 질의하는 동안만 빌린다.</li>
+    <li>풀 크기의 출발점은 리틀의 법칙 L = λW다. 너무 작으면 앱에서 줄이 길어지고, 너무 크면 몰릴 때 데이터베이스 안이 붐벼 모두가 느려진다. 모든 서버의 풀 크기 합이 데이터베이스의 연결 수다.</li>
+    <li>N+1 질의는 왕복을 N번 더 만든다. 왕복 시간이 커질수록 손해가 커지므로 JOIN이나 IN으로 묶는다. ORM의 지연 로딩이 이 반복을 감춘다.</li>
+    <li>OFFSET은 건너뛴 행을 모두 읽어 버리므로 깊은 쪽일수록 비싸고, 앞쪽에 행이 늘거나 줄면 겹치거나 빠진다. 키셋은 마지막 행 다음을 인덱스로 곧장 찾는다.</li>
+    <li>SQL 인젝션은 값이 SQL 문법으로 읽힐 때 생긴다. 값은 매개변수로 따로 보내고, 식별자는 허용 목록에서 고르고, 계정 권한은 최소로 준다.</li>
+    <li>응답이 없을 때 클라이언트는 처리 여부를 모른다. 멱등하지 않은 요청에는 멱등성 키를 UNIQUE 열에 같은 트랜잭션으로 기록하고, 재시도에는 같은 키를 보낸다. 재시도는 지수 백오프와 지터로, 재시도할 수 있는 오류에만 한다.</li>
+    <li>느린 쿼리는 로그(총 시간) → EXPLAIN ANALYZE → 통계 → 인덱스 → 질의 고치기 → 다시 측정 순서로 다룬다. 열에 씌운 함수는 인덱스를 막는다.</li>
+    <li>캐시 어사이드의 무효화는 커밋 뒤에 지우고, 남는 경쟁은 TTL로 묶는다. 스키마 변경은 잠금 대기에 상한을 두고 확장-수축으로 나누며, 백업은 복원 연습으로 확인한다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>초당 1,000건의 질의가 오고 질의 하나가 커넥션을 평균 8 ms 붙잡는다. 리틀의 법칙으로 본 평균 사용 커넥션 수는?</p><div class="opts">
+      <button class="opt">0.8개</button><button class="opt">125개</button><button class="opt" data-correct>8개</button><button class="opt">1,000개</button>
+    </div><div class="quiz-exp">L = λW = 1,000 × 0.008 = 8이다. 평균이 8이므로 풀은 흔들림을 받아 줄 만큼 조금 더 크게 잡고, 데이터베이스 코어 수와 부하 시험으로 조정한다. 125는 1 / 0.008로 커넥션 하나가 초당 처리하는 질의 수다.</div></div>
+    <div class="quiz-q"><p>화면 하나가 주문 30건을 보이며 N+1로 회원을 가져온다. 왕복 시간이 0.5 ms일 때 네트워크 대기만 따지면?</p><div class="opts">
+      <button class="opt" data-correct>왕복 31번, 15.5 ms</button><button class="opt">왕복 30번, 15 ms</button><button class="opt">왕복 1번, 0.5 ms</button><button class="opt">왕복 2번, 1 ms</button>
+    </div><div class="quiz-exp">주문 목록 1번에 회원 30번, 모두 31번이고 31 × 0.5 = 15.5 ms다. JOIN으로 바꾸면 1번(0.5 ms), IN으로 묶으면 2번(1 ms)이 된다.</div></div>
+    <div class="quiz-q"><p>무한 스크롤 피드를 <code>LIMIT 20 OFFSET n</code>으로 만들었다. 사용자가 스크롤하는 동안 새 글이 계속 올라온다. 무슨 일이 생기는가?</p><div class="opts">
+      <button class="opt">새 글이 맨 아래에 붙는다</button><button class="opt">아무 일도 없다. OFFSET은 처음 본 시점을 기억한다</button><button class="opt">새 글이 있으면 질의가 오류를 낸다</button><button class="opt" data-correct>앞쪽에 새 행이 끼어 이미 본 글이 다음 묶음에 다시 나온다</button>
+    </div><div class="quiz-exp">OFFSET은 질의를 실행하는 순간의 정렬 순서에서 n행을 건너뛴다. 앞쪽에 새 글이 k개 끼면 모든 행이 k칸 밀려 이미 본 마지막 k개가 다시 나온다. 키셋은 마지막으로 본 글 다음을 묻기 때문에 이 문제가 없다.</div></div>
+    <div class="quiz-q"><p>정렬 열 이름을 사용자가 고르게 하려 한다. 안전한 방법은?</p><div class="opts">
+      <button class="opt">ORDER BY $1로 열 이름을 매개변수로 넘긴다</button><button class="opt" data-correct>허용한 열 이름 목록에 있는지 확인하고, 있을 때만 SQL에 넣는다</button><button class="opt">입력의 작은따옴표를 두 개로 바꾼 뒤 이어 붙인다</button><button class="opt">입력 길이를 20글자로 제한한다</button>
+    </div><div class="quiz-exp">자리표시자는 값의 자리에만 쓸 수 있다. ORDER BY $1은 열 이름이 아니라 상수 값으로 정렬하게 되어(모든 행이 같은 값) 뜻대로 되지 않는다. 식별자는 허용 목록으로 고른다. 따옴표 바꾸기와 길이 제한은 인젝션을 확실히 막지 못한다.</div></div>
+    <div class="quiz-q"><p>결제 요청을 재시도하는 코드가 재시도할 때마다 <code>uuid4()</code>로 멱등성 키를 새로 만든다. 결과는?</p><div class="opts">
+      <button class="opt">문제없다. 키가 유일하므로 중복이 생기지 않는다</button><button class="opt">서버가 모든 요청을 거절한다</button><button class="opt" data-correct>서버가 재시도를 새 요청으로 보아 중복 결제를 막지 못한다</button><button class="opt">키가 겹쳐 첫 요청이 취소된다</button>
+    </div><div class="quiz-exp">멱등성 키는 “같은 요청”을 알아보는 표지다. 재시도마다 키가 다르면 서버는 매번 처음 보는 요청으로 처리한다. 키는 요청을 만들 때 한 번 정하고, 재시도에는 같은 키를 보낸다.</div></div>
+    <div class="quiz-q"><p><code>WHERE LOWER(email) = 'minjun@example.com'</code> 질의가 email 열의 B+트리 인덱스를 쓰지 못한다. 알맞은 대처는?</p><div class="opts">
+      <button class="opt" data-correct>식 LOWER(email)에 인덱스를 만들거나, 저장할 때 소문자로 맞추고 email = …로 묻는다</button><button class="opt">인덱스를 지우고 다시 만든다</button><button class="opt">LIMIT 1을 붙인다</button><button class="opt">ANALYZE를 돌리면 인덱스를 쓴다</button>
+    </div><div class="quiz-exp">인덱스는 email의 값 순서로 정렬되어 있어 LOWER(email)의 순서와 다르다. PostgreSQL은 식 인덱스 CREATE INDEX … ON members (LOWER(email))를 지원하고, 아니면 저장할 때부터 소문자로 맞춰 열 자체로 비교한다. 통계를 새로 모아도 열에 씌운 함수는 그대로다.</div></div>
+    <div class="quiz-q"><p>운영 데이터베이스에 동기 복제 사본이 두 개 있다. 그래도 백업이 필요한 이유로 가장 알맞은 것은?</p><div class="opts">
+      <button class="opt">복제 사본은 읽기 전용이라 복원에 쓸 수 없다</button><button class="opt">복제는 네트워크를 많이 쓴다</button><button class="opt">복제 사본은 디스크 크기가 작다</button><button class="opt" data-correct>실수로 지운 데이터와 잘못된 변경도 사본에 그대로 복제되므로 과거 시점으로 돌아갈 수단이 따로 필요하다</button>
+    </div><div class="quiz-exp">복제는 장애에 대비해 지금의 상태를 여러 곳에 두는 것이고, 백업은 과거의 상태로 돌아가는 것이다. DELETE 실수는 몇 밀리초 만에 모든 사본에 반영된다. 기본 백업과 WAL 보관으로 시점 복구를 준비하고, 실제로 복원해 보아 걸리는 시간을 확인한다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function poolArrivals(o) {
+    const r = DB.rng(o.seed), out = [];
+    const segs = o.spike > 1 ? [[0, o.s0, o.lambda], [o.s0, o.s1, o.lambda * o.spike], [o.s1, o.dur, o.lambda]] : [[0, o.dur, o.lambda]];
+    for (const [a, b, lam] of segs) {
+      let t = a + r.exp(1000 / lam);
+      while (t < b) { out.push({ arr: t, cpu: r.exp(o.cpu), io: r.exp(o.io) }); t += r.exp(1000 / lam); }
+    }
+    return out;
+  }
+  function poolSim(jobs0, o) {
+    const jobs = jobs0.map((j) => ({ arr: j.arr, cpu: j.cpu, io: j.io })), io = [], cpu = [], queue = [], resps = [], waits = [];
+    let t = 0, i = 0, qh = 0, inUse = 0, maxQ = 0, maxUse = 0;
+    const eff = () => 1 / (1 + o.alpha * Math.max(0, inUse - o.cores));
+    const start = (j) => { j.start = t; j.rem = j.cpu; inUse++; maxUse = Math.max(maxUse, inUse); if (j.io > 0) { j.ioEnd = t + j.io; io.push(j); } else cpu.push(j); };
+    while (resps.length < jobs.length) {
+      const k = cpu.length, rt = k ? Math.min(1, o.cores / k) * eff() : 0;
+      let minRem = Infinity, minIo = Infinity;
+      for (const a of cpu) if (a.rem < minRem) minRem = a.rem;
+      for (const a of io) if (a.ioEnd < minIo) minIo = a.ioEnd;
+      const tCpu = k ? t + minRem / rt : Infinity, tArr = i < jobs.length ? jobs[i].arr : Infinity, tn = Math.min(tCpu, tArr, minIo), dt = tn - t;
+      for (const a of cpu) a.rem -= dt * rt;
+      t = tn;
+      if (tn === minIo) {
+        for (let x = io.length - 1; x >= 0; x--) if (io[x].ioEnd <= t) cpu.push(io.splice(x, 1)[0]);
+      } else if (tn === tCpu) {
+        for (let x = cpu.length - 1; x >= 0; x--) if (cpu[x].rem <= 1e-9) { const a = cpu.splice(x, 1)[0]; inUse--; resps.push(t - a.arr); waits.push(a.start - a.arr); }
+        while (inUse < o.pool && qh < queue.length) start(queue[qh++]);
+      } else {
+        const j = jobs[i++];
+        if (inUse < o.pool) start(j); else queue.push(j);
+      }
+      maxQ = Math.max(maxQ, queue.length - qh);
+    }
+    const s = resps.slice().sort((a, b) => a - b), mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+    return { n: resps.length, resp: mean(resps), p99: s.length ? s[Math.floor(s.length * 0.99)] : 0, wait: mean(waits), maxQ, maxUse };
+  }
+  function fetchPage(db, n, mode) {
+    const log = [], run = (sql, params) => { const r = DB.sql(sql, db, params ? { params } : {}); log.push({ sql, params: params || [], rows: r.ok ? r.rows.length : 0 }); return r.ok ? r.rows : []; };
+    let rows;
+    if (mode === "join") {
+      rows = run("SELECT o.order_id, o.ordered_at, m.name FROM orders o JOIN members m ON m.member_id = o.member_id ORDER BY o.ordered_at DESC, o.order_id DESC LIMIT $1", [n]);
+    } else {
+      const os = run("SELECT order_id, ordered_at, member_id FROM orders ORDER BY ordered_at DESC, order_id DESC LIMIT $1", [n]);
+      if (mode === "n1") {
+        rows = os.map(([id, at, m]) => { const r = run("SELECT name FROM members WHERE member_id = $1", [m]); return [id, at, r.length ? r[0][0] : null]; });
+      } else {
+        const ids = [...new Set(os.map((x) => x[2]))].sort((a, b) => a - b);
+        const names = new Map(ids.length ? run(`SELECT member_id, name FROM members WHERE member_id IN (${ids.map((_, k) => "$" + (k + 1)).join(", ")})`, ids) : []);
+        rows = os.map(([id, at, m]) => [id, at, names.has(m) ? names.get(m) : null]);
+      }
+    }
+    return { rows, log, trips: log.length, rowsBack: log.reduce((a, x) => a + x.rows, 0) };
+  }
+  function pageSql(mode, size, page, cursor) {
+    const base = "SELECT order_id, ordered_at FROM orders";
+    const ord = " ORDER BY ordered_at DESC, order_id DESC LIMIT " + size;
+    if (mode === "offset") return base + ord + " OFFSET " + (page - 1) * size;
+    if (!cursor) return base + ord;
+    return base + ` WHERE ordered_at < '${cursor[0]}' OR (ordered_at = '${cursor[0]}' AND order_id < ${cursor[1]})` + ord;
+  }
+  function pageCost(page, size) {
+    const skip = (page - 1) * size;
+    return { offsetRead: skip + size, discarded: skip, keysetRead: size };
+  }
+  function loginQuery(email, mode) {
+    if (mode === "concat") return { sql: "SELECT member_id, name FROM members WHERE email = '" + email + "'", params: [] };
+    return { sql: "SELECT member_id, name FROM members WHERE email = $1", params: [email] };
+  }
+  function idemSim(o) {
+    const r = DB.rng(o.seed), out = { orders: o.n, once: 0, dup: 0, none: 0, unknown: 0, extra: 0, attempts: 0, log: [] };
+    for (let k = 0; k < o.n; k++) {
+      let execs = 0, ok = false, tries = 0;
+      const steps = [];
+      for (let a = 0; a <= o.retries && !ok; a++) {
+        tries++;
+        if (r() < o.q) { steps.push("lost"); continue; }
+        const fresh = !(o.key && execs > 0);
+        execs++;
+        if (r() < o.q) { steps.push(fresh ? "done-lost" : "dedup-lost"); continue; }
+        steps.push(fresh ? "done" : "dedup"); ok = true;
+      }
+      const made = o.key ? Math.min(1, execs) : execs;
+      out.attempts += tries;
+      if (made === 1) out.once++; else if (made === 0) out.none++; else { out.dup++; out.extra += made - 1; }
+      if (!ok) out.unknown++;
+      if (k < o.logN) out.log.push({ steps, made, ok });
+    }
+    return out;
+  }
+  function cacheSim(o) {
+    const r = DB.rng(o.seed), q = [];
+    const push = (t, type, data) => { let lo = 0, hi = q.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q[m].t <= t) lo = m + 1; else hi = m; } q.splice(lo, 0, { t, type, data }); };
+    if (o.R > 0) { let t = r.exp(1000 / o.R); while (t < o.dur) { push(t, "read"); t += r.exp(1000 / o.R); } }
+    if (o.W > 0) { let t = r.exp(1000 / o.W); while (t < o.dur) { push(t, "write"); t += r.exp(1000 / o.W); } }
+    let dbVer = 0, nextVer = 0, cache = null, last = 0, staleTime = 0, staleStart = null;
+    const out = { reads: 0, hits: 0, stale: 0, dbReads: 0, writes: 0, staleTime: 0, bands: [], writeAt: [], dbLine: [[0, 0]], cacheLine: [] };
+    const setCache = (t, c) => {
+      if (cache) { out.cacheLine.push([Math.min(t, cache.exp), cache.ver], [Math.min(t, cache.exp), NaN]); }
+      cache = c;
+      if (c) out.cacheLine.push([t, c.ver]);
+    };
+    const isStale = (t) => cache && cache.exp > t && cache.ver !== dbVer;
+    const advance = (t) => {
+      if (cache && cache.ver !== dbVer && cache.exp > last) staleTime += Math.min(t, cache.exp) - last;
+      last = t;
+    };
+    const mark = (t) => {
+      const s = isStale(t);
+      if (s && staleStart === null) staleStart = t;
+      if (!s && staleStart !== null) { out.bands.push([staleStart, t]); staleStart = null; }
+    };
+    while (q.length) {
+      const e = q.shift();
+      if (cache && staleStart !== null && cache.exp <= e.t) { out.bands.push([staleStart, cache.exp]); staleStart = null; }
+      advance(e.t);
+      if (e.type === "read") {
+        out.reads++;
+        if (cache && cache.exp > e.t) { out.hits++; if (cache.ver !== dbVer) out.stale++; }
+        else { out.dbReads++; push(e.t + o.D, "fill", dbVer); }
+      } else if (e.type === "fill") {
+        setCache(e.t, { ver: e.data, exp: e.t + o.ttl });
+      } else if (e.type === "write") {
+        out.writes++; out.writeAt.push(e.t);
+        const v = ++nextVer;
+        if (o.strat === "before") setCache(e.t, null);
+        push(e.t + o.U, "commit", v);
+      } else if (e.type === "commit") {
+        out.dbLine.push([e.t, dbVer], [e.t, e.data]);
+        dbVer = e.data;
+        if (o.strat === "after") setCache(e.t, null);
+        if (o.strat === "set") push(e.t + r.exp(o.D), "set", e.data);
+      } else if (e.type === "set") {
+        setCache(e.t, { ver: e.data, exp: e.t + o.ttl });
+      }
+      mark(e.t);
+    }
+    advance(o.dur);
+    if (staleStart !== null) out.bands.push([staleStart, Math.min(o.dur, cache ? cache.exp : o.dur)]);
+    setCache(o.dur, null);
+    out.dbLine.push([o.dur, dbVer]);
+    out.staleTime = staleTime;
+    return out;
+  }
+  function idemExpect(q, retries) {
+    const lost = q, doneLost = (1 - q) * q, ok = (1 - q) * (1 - q);
+    let st = [1, 0, 0];
+    const fin = [0, 0, 0];
+    for (let a = 0; a <= retries; a++) {
+      const ns = [0, 0, 0];
+      for (let e = 0; e < 3; e++) {
+        fin[Math.min(2, e + 1)] += st[e] * ok;
+        ns[e] += st[e] * lost;
+        ns[Math.min(2, e + 1)] += st[e] * doneLost;
+      }
+      st = ns;
+    }
+    const unknown = st[0] + st[1] + st[2];
+    return { none: fin[0] + st[0], once: fin[1] + st[1], dup: fin[2] + st[2], unknown };
+  }
+  function scanRows(db, table, where, indexed) {
+    const r = DB.sql(indexed ? `SELECT COUNT(*) FROM ${table} WHERE ${where}` : `SELECT COUNT(*) FROM ${table}`, db);
+    return r.ok ? r.rows[0][0] : 0;
+  }
+  function findBug(lines) {
+    const ind = (s) => s.length - s.trimStart().length;
+    const sqlLine = (s) => /\b(SELECT|UPDATE|INSERT|DELETE)\b/.test(s);
+    const safe = new Set(["marks"]);
+    lines.forEach((s) => { const m = s.match(/if (\w+) not in \(/); if (m) safe.add(m[1]); });
+    const bodyOf = (i) => { const out = []; for (let j = i + 1; j < lines.length && (lines[j].trim() === "" || ind(lines[j]) > ind(lines[i])); j++) out.push(j); return out; };
+    for (let i = 0; i < lines.length; i++) {
+      const s = lines[i];
+      if (sqlLine(s) && /\bf["']/.test(s)) {
+        const vars = [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+        if (vars.some((v) => !safe.has(v))) return { line: i, kind: "inject" };
+      }
+      if (sqlLine(s) && /["']\s*\+\s*\w|\w\s*\+\s*["']/.test(s)) return { line: i, kind: "inject" };
+    }
+    for (let i = 0; i < lines.length; i++) if (/\bOFFSET\b/.test(lines[i])) return { line: i, kind: "offset" };
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*for .+ in .+:\s*$/.test(lines[i])) continue;
+      const body = bodyOf(i);
+      const ex = body.find((j) => /\.execute\(/.test(lines[j]));
+      if (ex !== undefined) return { line: ex, kind: "n1" };
+      const uid = body.find((j) => /uuid\d?\(\)/.test(lines[j]));
+      if (uid !== undefined && body.some((j) => /\.post\(/.test(lines[j]))) return { line: uid, kind: "idem" };
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/UPDATE \w+ SET (\w+) = \?/);
+      if (m && lines.slice(0, i).some((s) => new RegExp("SELECT " + m[1] + " FROM").test(s))) return { line: i, kind: "race" };
+    }
+    const writes = lines.map((s, i) => (/\.execute\(\s*["'](UPDATE|INSERT|DELETE)/.test(s) ? i : -1)).filter((i) => i >= 0);
+    for (let i = 0; i < lines.length; i++) if (/\.commit\(\)/.test(lines[i]) && writes.some((w) => w < i) && writes.some((w) => w > i)) return { line: i, kind: "atomic" };
+    const defs = lines.map((s, i) => (/^\s*def /.test(s) ? i : -1)).filter((i) => i >= 0);
+    for (let i = 0; i < lines.length; i++) {
+      if (!/cache\.(delete|set)\(/.test(lines[i])) continue;
+      const end = defs.find((d) => d > i) ?? lines.length;
+      if (lines.slice(i + 1, end).some((s) => /\b(UPDATE|INSERT|DELETE)\b/.test(s))) return { line: i, kind: "cache" };
+    }
+    return null;
+  }
+  function bugBank() {
+    const L = (s) => s.split("\n");
+    return [
+      { title: "주문 목록 화면", context: "최근 주문과 주문한 회원의 이름을 돌려준다.", kind: "n1",
+        why: "반복문 안에서 주문마다 회원 질의를 보낸다(N+1). 주문 20건이면 왕복 21번이다. JOIN 한 번이나 IN으로 묶은 질의로 바꾼다.",
+        code: L(`def order_list(conn, limit=20):
+    orders = conn.execute(
+        "SELECT order_id, member_id FROM orders ORDER BY ordered_at DESC LIMIT ?", (limit,)).fetchall()
+    result = []
+    for order_id, member_id in orders:
+        (name,) = conn.execute("SELECT name FROM members WHERE member_id = ?", (member_id,)).fetchone()
+        result.append((order_id, name))
+    return result`),
+        fixed: L(`def order_list(conn, limit=20):
+    return conn.execute(
+        "SELECT o.order_id, m.name FROM orders o JOIN members m ON m.member_id = o.member_id "
+        "ORDER BY o.ordered_at DESC LIMIT ?", (limit,)).fetchall()`) },
+      { title: "책 검색", context: "검색어와 정렬 기준(title 또는 price)을 받아 책을 찾는다.", kind: "inject",
+        why: "검색어 keyword를 f-문자열로 SQL에 끼워 넣는다. 작은따옴표가 든 검색어가 SQL 문법이 된다. 정렬 열 sort는 허용 목록으로 걸렀으니 괜찮다. 검색어는 자리표시자로 넘긴다.",
+        code: L(`def find_books(conn, keyword, sort):
+    if sort not in ("title", "price"):
+        sort = "title"
+    sql = f"SELECT book_id, title FROM books WHERE title LIKE '%{keyword}%' ORDER BY {sort}"
+    return conn.execute(sql).fetchall()`),
+        fixed: L(`def find_books(conn, keyword, sort):
+    if sort not in ("title", "price"):
+        sort = "title"
+    sql = f"SELECT book_id, title FROM books WHERE title LIKE ? ORDER BY {sort}"
+    return conn.execute(sql, ("%" + keyword + "%",)).fetchall()`) },
+      { title: "재고 차감", context: "책 한 권이 팔리면 창고 재고를 1 줄인다. 같은 책이 동시에 여러 번 팔린다.", kind: "race",
+        why: "읽은 qty로 애플리케이션이 계산한 값을 써 넣는다. 두 요청이 같은 qty를 읽으면 하나의 차감이 사라진다(갱신 손실, 15장). DBMS와 격리 수준에 따라서는 한쪽이 오류로 끝난다. SET qty = qty - 1 WHERE … AND qty > 0인 원자적 UPDATE로 바꾼다.",
+        code: L(`def sell(conn, book_id, warehouse_id):
+    with conn:
+        (qty,) = conn.execute("SELECT qty FROM stock WHERE book_id = ? AND warehouse_id = ?",
+                              (book_id, warehouse_id)).fetchone()
+        if qty > 0:
+            conn.execute("UPDATE stock SET qty = ? WHERE book_id = ? AND warehouse_id = ?",
+                         (qty - 1, book_id, warehouse_id))
+        return qty > 0`),
+        fixed: L(`def sell(conn, book_id, warehouse_id):
+    with conn:
+        cur = conn.execute("UPDATE stock SET qty = qty - 1 "
+                           "WHERE book_id = ? AND warehouse_id = ? AND qty > 0", (book_id, warehouse_id))
+        return cur.rowcount == 1`) },
+      { title: "계좌 이체", context: "src 계좌에서 dst 계좌로 amount를 옮긴다.", kind: "atomic",
+        why: "출금과 입금 사이에서 커밋한다. 그 사이에 프로세스가 죽으면 돈이 출금만 되고 사라진다. 두 UPDATE를 한 트랜잭션(with conn:)으로 묶는다.",
+        code: L(`def transfer(conn, src, dst, amount):
+    conn.execute("UPDATE accounts SET balance = balance - ? WHERE account_id = ?", (amount, src))
+    conn.commit()
+    conn.execute("UPDATE accounts SET balance = balance + ? WHERE account_id = ?", (amount, dst))
+    conn.commit()`),
+        fixed: L(`def transfer(conn, src, dst, amount):
+    with conn:
+        conn.execute("UPDATE accounts SET balance = balance - ? WHERE account_id = ?", (amount, src))
+        conn.execute("UPDATE accounts SET balance = balance + ? WHERE account_id = ?", (amount, dst))`) },
+      { title: "가격 바꾸기", context: "책 상세는 캐시 어사이드로 읽는다(키 book:번호).", kind: "cache",
+        why: "커밋하기 전에 캐시를 지운다. 지운 뒤 커밋 전에 온 읽기가 옛 가격을 읽어 캐시에 다시 넣고, 그 값이 TTL 동안 남는다. 지우기를 with 블록(커밋) 뒤로 옮긴다.",
+        code: L(`def change_price(conn, cache, book_id, price):
+    cache.delete(f"book:{book_id}")
+    with conn:
+        conn.execute("UPDATE books SET price = ? WHERE book_id = ?", (price, book_id))`),
+        fixed: L(`def change_price(conn, cache, book_id, price):
+    with conn:
+        conn.execute("UPDATE books SET price = ? WHERE book_id = ?", (price, book_id))
+    cache.delete(f"book:{book_id}")    # 커밋이 끝난 뒤에 지운다`) },
+      { title: "주문 API 호출", context: "시간 초과가 나면 최대 세 번까지 다시 보낸다.", kind: "idem",
+        why: "재시도할 때마다 멱등성 키를 새로 만든다. 서버는 재시도를 새 주문으로 보아 중복을 막지 못한다. 키는 반복문 밖에서 한 번 만든다.",
+        code: L(`def place_order(session, body):
+    for attempt in range(3):
+        key = str(uuid.uuid4())
+        try:
+            return session.post("https://api.example.com/orders", json=body,
+                                headers={"Idempotency-Key": key}, timeout=2)
+        except requests.Timeout:
+            time.sleep(0.1 * 2 ** attempt)
+    raise RuntimeError("주문 실패")`),
+        fixed: L(`def place_order(session, body):
+    key = str(uuid.uuid4())              # 요청 하나에 키 하나
+    for attempt in range(3):
+        try:
+            return session.post("https://api.example.com/orders", json=body,
+                                headers={"Idempotency-Key": key}, timeout=2)
+        except requests.Timeout:
+            time.sleep(random.uniform(0, 0.1 * 2 ** attempt))   # 지수 백오프 + 지터
+    raise RuntimeError("주문 실패")`) },
+      { title: "무한 스크롤 피드", context: "“더 보기”를 누를 때마다 다음 20건을 가져온다. 사용자는 수천 번 누르기도 한다.", kind: "offset",
+        why: "OFFSET은 앞의 행을 모두 읽어 버리므로 깊이 들어갈수록 비싸고, 그 사이 새 주문이 들어오면 이미 본 행이 다시 나온다. 마지막으로 본 (ordered_at, order_id) 다음을 묻는 키셋으로 바꾼다.",
+        code: L(`def feed(conn, page, size=20):
+    return conn.execute(
+        "SELECT order_id, ordered_at FROM orders ORDER BY ordered_at DESC, order_id DESC "
+        "LIMIT ? OFFSET ?", (size, (page - 1) * size)).fetchall()`),
+        fixed: L(`def feed(conn, after, size=20):
+    at, oid = after                      # 앞 묶음의 마지막 행
+    return conn.execute(
+        "SELECT order_id, ordered_at FROM orders WHERE ordered_at < ? OR (ordered_at = ? AND order_id < ?) "
+        "ORDER BY ordered_at DESC, order_id DESC LIMIT ?", (at, at, oid, size)).fetchall()`) },
+    ];
+  }
+
+  /* ---------- 커넥션 풀 ---------- */
+  {
+    const POOLS = [4, 6, 8, 10, 12, 16, 24, 32, 48, 64, 100, 200, 400];
+    const base = { cpu: 2, io: 2, cores: 8, alpha: 0.003, dur: 3000, s0: 1000, s1: 1500, seed: 1 };
+    const cache = {};
+    let view = null;
+    const curve = () => {
+      const key = ll() + "|" + kk();
+      if (!cache[key]) {
+        const o = Object.assign({}, base, { lambda: ll(), spike: kk() }), jobs = poolArrivals(o);
+        cache[key] = POOLS.map((pool) => [pool, poolSim(jobs, Object.assign({}, o, { pool }))]);
+      }
+      return cache[key];
+    };
+    const upd = () => {
+      const c = curve(), s = c[ss()][1];
+      ST.stat("pool-o1", ST.num(s.resp, 1) + " ms"); ST.stat("pool-o2", ST.num(s.p99, 0) + " ms");
+      ST.stat("pool-o3", ST.num(s.maxQ) + "건"); ST.stat("pool-o4", ST.num(s.maxUse) + "개");
+      if (view) view.redraw();
+    };
+    const ss = ST.range("pool-s", (v) => POOLS[v] + "개", () => upd());
+    const ll = ST.seg("pool-l", () => upd()), kk = ST.seg("pool-k", () => upd());
+    view = ST.canvas("#cv-pool", (ctx) => {
+      const P = ST.palette(), c = curve(), s = c[ss()][1];
+      ST.chart(ctx, null, { x: [4, 400], y: [1, 5000], logX: true, logY: true, xLabel: "풀 크기(커넥션 수)", yLabel: "응답 시간(ms)",
+        xTicks: [4, 8, 16, 32, 64, 100, 200, 400], yTicks: [1, 10, 100, 1000],
+        series: [{ data: c.map(([p, r]) => [p, r.resp]), color: P.c1, width: 2.4 }, { data: c.map(([p, r]) => [p, r.p99]), color: P.c2, width: 1.8, dash: [6, 4] }],
+        vlines: [{ x: Number(ll()) * 0.004, color: P.faint, label: "λW = " + ST.num(Number(ll()) * 0.004) }],
+        points: [{ x: POOLS[ss()], y: s.resp, color: P.accent, r: 6, label: "풀 " + POOLS[ss()] }] });
+    }, { aspect: 0.5, minHeight: 240, maxHeight: 340 });
+    upd();
+  }
+
+  /* ---------- N+1 ---------- */
+  {
+    const db = DB.sample(), NAMES = { n1: "N+1", join: "JOIN", in: "IN으로 묶기" };
+    const upd = () => {
+      const n = nn(), rtt = Number(ll()), R = {};
+      ["n1", "join", "in"].forEach((m) => { R[m] = fetchPage(db, n, m); });
+      const best = Math.min(R.n1.trips, R.join.trips, R.in.trips);
+      $("rt-tab").innerHTML = "<thead><tr><th>방법</th><th>왕복 수</th><th>돌려받은 행</th><th>네트워크 대기</th></tr></thead><tbody>" +
+        ["n1", "join", "in"].map((m) => `<tr><td>${NAMES[m]}</td><td${R[m].trips === best ? ' class="best"' : ""}>${R[m].trips}</td><td>${R[m].rowsBack}</td><td${R[m].trips === best ? ' class="best"' : ""}>${ST.num(R[m].trips * rtt, rtt < 1 ? 2 : 0)} ms</td></tr>`).join("") + "</tbody>";
+      const cur = R[mm()], show = cur.log.slice(0, 6);
+      $("rt-log").textContent = show.map((x, i) => `${i + 1}. ${x.sql}${x.params.length ? "   -- " + x.params.map((v, k) => "$" + (k + 1) + " = " + v).join(", ") : ""}  → ${x.rows}행`).join("\n") + (cur.log.length > 6 ? `\n… 모두 ${cur.log.length}번` : "");
+      $("rt-res").innerHTML = DB.renderResult({ ok: true, columns: ["order_id", "ordered_at", "name"], rows: cur.rows, rowCount: cur.rows.length }, { maxRows: 8 });
+      const asRes = (rows) => ({ ok: true, columns: ["order_id", "ordered_at", "name"], rows, rowCount: rows.length });
+      const same = DB.sameResult(asRes(R.n1.rows), asRes(R.join.rows), { ordered: true }).ok && DB.sameResult(asRes(R.in.rows), asRes(R.join.rows), { ordered: true }).ok;
+      ST.stat("rt-o1", cur.trips + "번"); ST.stat("rt-o2", ST.num(cur.trips * rtt, rtt < 1 ? 2 : 0) + " ms"); ST.stat("rt-o3", same ? "모두 같음 ✓" : "다름");
+    };
+    const nn = ST.range("rt-n", (v) => v + "건", () => upd());
+    const ll = ST.seg("rt-l", () => upd()), mm = ST.seg("rt-m", () => upd());
+    upd();
+  }
+
+  /* ---------- 페이지네이션 ---------- */
+  {
+    const TOTAL = 24000000;
+    let view = null;
+    const pageOf = (v) => { const max = TOTAL / Number(zz()); return Math.min(max, Math.max(1, Math.round(Math.pow(10, v / 10)))); };
+    const page = () => pageOf(pp());
+    const upd = () => {
+      const c = pageCost(page(), Number(zz()));
+      ST.stat("page-o1", ST.num(c.offsetRead) + "행"); ST.stat("page-o2", ST.num(c.discarded) + "행"); ST.stat("page-o3", ST.num(c.keysetRead) + "행");
+      if (view) view.redraw();
+    };
+    const zz = ST.seg("page-z", () => { $("page-p-out").textContent = ST.num(page()) + "쪽"; upd(); });
+    const pp = ST.range("page-p", (v) => ST.num(pageOf(v)) + "쪽", () => upd());
+    view = ST.canvas("#cv-page", (ctx) => {
+      const P = ST.palette(), z = Number(zz()), max = TOTAL / z, xs = [];
+      for (let e = 0; e <= Math.log10(max) + 1e-9; e += 0.1) xs.push(Math.min(max, Math.pow(10, e)));
+      xs.push(max);
+      const c = pageCost(page(), z);
+      ST.chart(ctx, null, { x: [1, max], y: [1, 1e8], logX: true, logY: true, xLabel: "쪽 번호", yLabel: "읽는 행",
+        xFmt: (v) => ST.kn(v), yFmt: (v) => ST.kn(v),
+        series: [{ data: xs.map((p) => [p, pageCost(p, z).offsetRead]), color: P.c1, width: 2.4 }, { data: xs.map((p) => [p, pageCost(p, z).keysetRead]), color: P.c3 || P.c2, width: 2.4 }],
+        points: [{ x: page(), y: c.offsetRead, color: P.c1, r: 5, label: "OFFSET" }, { x: page(), y: c.keysetRead, color: P.c3 || P.c2, r: 5, label: "키셋" }] });
+    }, { aspect: 0.42, minHeight: 220, maxHeight: 300 });
+    // 책다락 미니에서 실제로 실행
+    const SIZE = 5;
+    const show = () => {
+      const db = DB.sample(), p1 = DB.sql(pageSql("offset", SIZE, 1), db).rows;
+      const ev = ee();
+      if (ev === "insert") DB.sql("INSERT INTO orders (order_id, member_id, ordered_at, status) VALUES (133, 2, '2025-06-30', 'paid')", db);
+      if (ev === "delete") DB.sql(`DELETE FROM order_items WHERE order_id = ${p1[2][0]}; DELETE FROM orders WHERE order_id = ${p1[2][0]}`, db);
+      const last = p1[p1.length - 1], off = DB.sql(pageSql("offset", SIZE, 2), db).rows, key = DB.sql(pageSql("keyset", SIZE, 2, [last[1], last[0]]), db).rows;
+      const seen = new Set(p1.map((r) => r[0])), cols = ["order_id", "ordered_at"];
+      const dupIdx = new Set(off.map((r, i) => (seen.has(r[0]) ? i : -1)).filter((i) => i >= 0));
+      $("page-t1").innerHTML = DB.renderResult({ ok: true, columns: cols, rows: p1, rowCount: p1.length });
+      $("page-t2").innerHTML = DB.renderResult({ ok: true, columns: cols, rows: off, rowCount: off.length }, { highlight: dupIdx });
+      $("page-t3").innerHTML = DB.renderResult({ ok: true, columns: cols, rows: key, rowCount: key.length });
+      const offIds = new Set(off.map((r) => r[0])), missed = key.filter((r) => !offIds.has(r[0]) && !seen.has(r[0])).map((r) => r[0]);
+      const dup = off.filter((r) => seen.has(r[0])).map((r) => r[0]);
+      $("page-msg").textContent = ev === "none" ? "아무 일도 없으면 두 방법의 2쪽이 같다."
+        : ev === "insert" ? `새 주문 133이 맨 앞에 끼어 모든 행이 한 칸 밀렸다. OFFSET의 2쪽은 이미 본 주문 ${dup.join(", ")}을 다시 보여 주고, 키셋은 ${last[0]} 다음부터 바르게 이어 간다.`
+        : `1쪽에 있던 주문 ${p1[2][0]}이 지워져 행이 한 칸 당겨졌다. OFFSET의 2쪽은 주문 ${missed.join(", ")}을 건너뛰었고, 키셋은 빠짐없이 이어 간다.`;
+    };
+    const ee = ST.seg("page-e", () => show());
+    upd(); show();
+  }
+
+  /* ---------- SQL 인젝션 ---------- */
+  {
+    const PRESETS = ["minjun@example.com", "' OR '1'='1", "x'; DELETE FROM reviews; --"];
+    let db = DB.sample();
+    const count = () => DB.sql("SELECT COUNT(*) FROM reviews", db).rows[0][0];
+    const run = () => {
+      const q = loginQuery($("inj-in").value, mm()), r = DB.sql(q.sql, db, { params: q.params });
+      $("inj-sql").textContent = "보낸 SQL: " + q.sql + (q.params.length ? "\n값($1): " + JSON.stringify(q.params[0]) : "");
+      const nStmt = r.results ? r.results.length : 1;
+      if (!r.ok) { $("inj-res").innerHTML = ""; $("inj-msg").textContent = "오류: " + r.error; ST.stat("inj-o1", "—"); }
+      else {
+        const sel = r.results ? r.results.find((x) => x.columns && x.columns.length) || r : r;
+        $("inj-res").innerHTML = sel.columns && sel.columns.length ? DB.renderResult(sel, { maxRows: 12 }) : "";
+        ST.stat("inj-o1", (sel.rows ? sel.rows.length : 0) + "명");
+        $("inj-msg").textContent = nStmt > 1 ? `세미콜론 뒤의 글자가 별도의 문장으로 실행되었다(${nStmt}개). ‘데이터 되돌리기’로 복구하자.` : mm() === "param" ? "입력 전체가 이메일 값 하나로 비교되었다." : "";
+      }
+      ST.stat("inj-o2", nStmt + "개"); ST.stat("inj-o3", count() + "행");
+    };
+    const pp = ST.seg("inj-p", () => { $("inj-in").value = PRESETS[Number(pp())]; run(); });
+    const mm = ST.seg("inj-m", () => run());
+    $("inj-in").value = PRESETS[0];
+    $("inj-run").onclick = run;
+    $("inj-in").addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+    $("inj-reset").onclick = () => { db = DB.sample(); run(); };
+    run();
+  }
+
+  /* ---------- 재시도와 멱등성 키 ---------- */
+  {
+    let seed = 1;
+    const LABEL = { lost: ["유실", "bad"], "done-lost": ["처리·응답 유실", "warn"], done: ["성공", "ok"], "dedup-lost": ["중복 무시·응답 유실", "warn"], dedup: ["중복 무시·성공", "ok"] };
+    const upd = () => {
+      const o = { n: 1000, q: qq() / 100, retries: rr(), key: kk() === "1", seed, logN: 12 }, s = idemSim(o);
+      $("idem-log").innerHTML = s.log.map((x, i) => `<div class="att"><span>주문 ${i + 1}</span><div class="chips">${x.steps.map((st) => `<span class="chip ${LABEL[st][1]}">${LABEL[st][0]}</span>`).join("")}</div><span class="res ${x.made > 1 ? "bad" : x.made === 0 ? "warn" : ""}">${x.made > 1 ? x.made + "번 들어감" : x.made === 0 ? "안 들어감" : "1번"}${x.ok ? "" : " · 모름"}</span></div>`).join("");
+      ST.stat("idem-o1", ST.num(s.once) + "건"); ST.stat("idem-o2", ST.num(s.dup) + "건"); ST.stat("idem-o3", ST.num(s.unknown) + "건");
+      const e = idemExpect(o.q, o.retries);
+      ST.stat("idem-o4", o.key ? "0건" : ST.num(e.dup * 1000, 1) + "건");
+    };
+    const qq = ST.range("idem-q", (v) => v + "%", () => upd()), rr = ST.range("idem-r", (v) => v + "번", () => upd());
+    const kk = ST.seg("idem-k", () => upd());
+    $("idem-new").onclick = () => { seed++; upd(); };
+    upd();
+  }
+
+  /* ---------- 느린 쿼리 진단 ---------- */
+  {
+    const db = DB.sample("big", { seed: 1 });
+    DB.sql("CREATE INDEX orders_date_idx ON orders (ordered_at)", db);
+    const Q1 = "SELECT order_id, ordered_at, status FROM orders WHERE member_id = 7 ORDER BY ordered_at DESC LIMIT 10";
+    const Q2 = "SELECT COUNT(*) FROM orders WHERE DATE_TRUNC('month', ordered_at) = DATE '2025-12-01'";
+    const Q2b = "SELECT COUNT(*) FROM orders WHERE ordered_at >= DATE '2025-12-01' AND ordered_at < DATE '2026-01-01'";
+    const Q3 = "SELECT title, price FROM books WHERE book_id = 1";
+    const N = DB.sql("SELECT COUNT(*) FROM orders", db).rows[0][0];
+    const r1 = scanRows(db, "orders", "member_id = 7", true), r2 = scanRows(db, "orders", "ordered_at >= DATE '2025-12-01' AND ordered_at < DATE '2026-01-01'", true);
+    const CALLS = [200000, 300, 1000000];
+    const LOG0 = [N, N, 1], LOG1 = [r1, r2, 1];
+    const plan = (sql) => DB.planText(DB.explain(sql, db));
+    const db2 = DB.cloneDB(db);
+    DB.sql("CREATE INDEX orders_member_idx ON orders (member_id)", db2);
+    const P1a = plan(Q1), P2a = plan(Q2), P1b = DB.planText(DB.explain(Q1, db2)), P2b = DB.planText(DB.explain(Q2b, db2));
+    const same = DB.sameResult(DB.sql(Q2, db), DB.sql(Q2b, db)).ok;
+    const NAMES = ["회원의 최근 주문 10건", "이번 달 주문 수(관리자)", "책 상세(기본 키)"];
+    const table = (rows, hot) => "<thead><tr><th>질의</th><th>하루 호출(가정)</th><th>한 번에 읽는 행</th><th>하루 읽는 행</th></tr></thead><tbody>" +
+      NAMES.map((n, i) => ({ n, i, tot: CALLS[i] * rows[i] })).sort((a, b) => b.tot - a.tot).map((x) => `<tr${x.i === hot ? ' class="hot"' : ""}><td>${x.n}</td><td>${ST.num(CALLS[x.i])}</td><td>${ST.num(rows[x.i])}</td><td>${ST.num(x.tot)}</td></tr>`).join("") + "</tbody>";
+    const total = (rows) => rows.reduce((a, r, i) => a + r * CALLS[i], 0);
+    const STEPS = [
+      { msg: "<b>① 로그를 본다.</b> 세 질의를 하루 읽는 행(호출 수 × 한 번에 읽는 행)으로 줄 세웠다. 회원 질의가 압도적으로 크다. 한 번에 읽는 행은 월별 질의와 같지만 하루 호출이 훨씬 많다.", tab: table(LOG0, 0), sql: Q1, plan: "", rows: N, tot: total(LOG0) },
+      { msg: "<b>② 계획을 본다.</b> EXPLAIN ANALYZE: 주문 " + ST.num(N) + "건을 모두 읽는 Seq Scan에서 " + r1 + "행만 남는다. 읽은 행에 비해 결과가 아주 적다. member_id에 인덱스가 없다.", tab: table(LOG0, 0), sql: "EXPLAIN ANALYZE\n" + Q1, plan: P1a, rows: N, tot: total(LOG0) },
+      { msg: "<b>③ 인덱스를 만든다.</b> member_id 인덱스로 회원 7의 주문 " + r1 + "행만 찾는다. (member_id, ordered_at) 복합 인덱스라면 정렬도 없이 10행만 읽는다.", tab: table([r1, N, 1], 0), sql: "CREATE INDEX orders_member_idx ON orders (member_id);\nEXPLAIN ANALYZE\n" + Q1, plan: P1b, rows: r1, tot: total([r1, N, 1]) },
+      { msg: "<b>④ 다음 질의의 계획.</b> ordered_at에는 이미 인덱스가 있는데도 Seq Scan이다. 열에 DATE_TRUNC를 씌워 인덱스의 정렬 순서를 쓸 수 없다. 예상 행과 실제 행도 크게 다르다.", tab: table([r1, N, 1], 1), sql: "EXPLAIN ANALYZE\n" + Q2, plan: P2a, rows: N, tot: total([r1, N, 1]) },
+      { msg: "<b>⑤ 질의를 고친다.</b> 같은 뜻의 범위 조건으로 바꾸면 인덱스로 이번 달 " + r2 + "행만 읽는다. 두 질의의 결과가 같은지 확인했다: " + (same ? "같다 ✓" : "다르다"), tab: table([r1, r2, 1], 1), sql: "EXPLAIN ANALYZE\n" + Q2b, plan: P2b, rows: r2, tot: total([r1, r2, 1]) },
+      { msg: "<b>⑥ 다시 측정한다.</b> 하루 읽는 행이 " + ST.num(total(LOG0)) + "행에서 " + ST.num(total(LOG1)) + "행으로 줄었다. 이제 가장 큰 것은 책 상세지만, 기본 키로 1행씩 읽으니 더 줄일 곳은 질의가 아니라 호출 수(캐시)다.", tab: table(LOG1, 2), sql: Q3, plan: plan(Q3), rows: 1, tot: total(LOG1) },
+    ];
+    const show = (k) => {
+      const s = STEPS[k];
+      $("tri-msg").innerHTML = s.msg; $("tri-tab").innerHTML = s.tab; $("tri-sql").textContent = s.sql;
+      $("tri-plan").textContent = s.plan || "(계획은 다음 단계에서 본다)";
+      ST.stat("tri-o1", ST.num(s.rows) + "행"); ST.stat("tri-o2", ST.num(s.tot) + "행");
+    };
+    ST.stepper("tri-step", { total: () => STEPS.length - 1, onStep: show, speed: 0.5 });
+  }
+
+  /* ---------- 코드 리뷰 연습 ---------- */
+  {
+    const BANK = bugBank();
+    let cur = 0, right = 0, tries = 0, seed = 1, solved = false;
+    const msg = (t, cls) => { const el = $("bug-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const reveal = (b, k) => { $("bug-fix").hidden = false; $("bug-fix").textContent = "# 고친 코드\n" + b.fixed.join("\n"); $("bug-code").children[k].classList.add("pick-ok"); };
+    const show = () => {
+      const b = BANK[cur];
+      solved = false;
+      $("bug-task").innerHTML = `<b>${esc(b.title)}</b> ${esc(b.context)}`;
+      $("bug-code").innerHTML = b.code.map((s, i) => `<button type="button" data-i="${i}"><span class="ln-no">${i + 1}</span>${esc(s)}</button>`).join("");
+      [...$("bug-code").children].forEach((el) => { el.onclick = () => pick(Number(el.dataset.i)); });
+      $("bug-fix").hidden = true;
+      ST.stat("bug-o1", `${right} / ${tries}`); ST.stat("bug-o2", `${cur + 1} / ${BANK.length}`);
+    };
+    const pick = (i) => {
+      if (solved) return;
+      const b = BANK[cur], f = findBug(b.code);
+      tries++;
+      if (f && f.line === i) { right++; solved = true; msg(`정답. ${i + 1}번째 줄: ${b.why}`, "ok"); reveal(b, i); }
+      else { $("bug-code").children[i].classList.add("pick-bad"); msg(`${i + 1}번째 줄은 그 자체로는 문제가 아니다. 데이터베이스와 몇 번, 어떤 순서로 주고받는지 따라가 보자.`, "bad"); }
+      ST.stat("bug-o1", `${right} / ${tries}`);
+    };
+    $("bug-hint").onclick = () => { const b = BANK[cur], f = findBug(b.code); solved = true; msg(`${f.line + 1}번째 줄: ${b.why}`); reveal(b, f.line); };
+    $("bug-new").onclick = () => { const r = DB.rng(++seed); let n = cur; while (n === cur) n = r.int(BANK.length); cur = n; msg("문제가 있다고 생각하는 줄을 누르자."); show(); };
+    show();
+  }
+
+  /* ---------- 캐시 ---------- */
+  {
+    const TTLS = [1, 5, 10, 30, 60], WS = [0, 3, 6, 12, 30, 60], DS = [1, 5, 20, 100, 200];
+    let seed = 1, view = null, res = null, cfg = null;
+    const run = () => {
+      cfg = { R: 50, W: WS[ww()] / 60, ttl: TTLS[tt()] * 1000, D: DS[dd()], U: 20, dur: 60000, seed, strat: ss() };
+      res = cacheSim(cfg);
+      ST.stat("cache-o1", ST.pct(res.hits / res.reads, 1)); ST.stat("cache-o2", ST.pct(res.stale / res.reads, 1) + ` (${ST.num(res.stale)}번)`);
+      ST.stat("cache-o3", ST.num(res.staleTime / 1000, 1) + "초"); ST.stat("cache-o4", ST.num(res.dbReads) + "번");
+      if (view) view.redraw();
+    };
+    const ss = ST.seg("cache-s", () => run());
+    const tt = ST.range("cache-t", (v) => TTLS[v] + "초", () => run()), ww = ST.range("cache-w", (v) => WS[v] + "번", () => run()), dd = ST.range("cache-d", (v) => DS[v] + " ms", () => run());
+    $("cache-new").onclick = () => { seed++; run(); };
+    run();
+    view = ST.canvas("#cv-cache", (ctx) => {
+      const P = ST.palette(), top = Math.max(1, res.writes) + 0.5;
+      const ch = ST.chart(ctx, null, { x: [0, 60], y: [-0.5, top], xLabel: "시간(초)", yLabel: "가격의 버전", yTicks: [] });
+      ctx.save(); ctx.globalAlpha = 0.28; ctx.fillStyle = P.bad;
+      res.bands.forEach(([a, b]) => { const x0 = ch.X(a / 1000), x1 = Math.max(ch.X(b / 1000), x0 + 2); ctx.fillRect(x0, ch.box.y, x1 - x0, ch.box.h); });
+      ctx.restore();
+      ST.chart(ctx, ch.box, { x: [0, 60], y: [-0.5, top], xTicks: [], yTicks: [],
+        vlines: res.writeAt.slice(0, 40).map((t) => ({ x: t / 1000, color: P.faint, dash: [2, 3] })),
+        series: [{ data: res.dbLine.map(([t, v]) => [t / 1000, v]), color: P.c1, width: 2.2 }, { data: res.cacheLine.map(([t, v]) => [t / 1000, v - 0.18]), color: P.c2, width: 2, dash: [5, 3] }] });
+    }, { aspect: 0.4, minHeight: 200, maxHeight: 280 });
+  }
+})();
+</script>
+</body>
+</html>

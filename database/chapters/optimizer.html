@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>쿼리 최적화 · DatabaseBook</title>
+<meta name="description" content="같은 질의의 수많은 계획 중 하나를 고르는 법. 선택 밀어 내리기, 비용 모델과 통계, 히스토그램, 독립 가정이 깨질 때, 조인 크기 추정, 셀린저 동적 계획법, EXPLAIN으로 예상 행과 실제 행 비교하기.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .op-plan { white-space: pre; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
+  .op-plan .bad { color: var(--bad); font-weight: 700; }
+  .op-dp td, .op-dp th { font-family: var(--mono); font-size: 12.5px; }
+  .op-dp tr.on td { background: var(--accent-soft); font-weight: 700; }
+  .op-dp tr.done td { color: var(--text); }
+  .op-dp tr.todo td { color: var(--text-faint); }
+  .op-dp td.pick { color: var(--ok); font-weight: 700; }
+  .op-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+  .op-pick .btn.used { opacity: .4; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="optimizer">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 14</div>
+    <h1>쿼리 최적화</h1>
+    <p class="lead">책다락의 분석 담당자가 “제주 회원이 산 컴퓨터 분야 책”을 묻는 네 테이블 조인을 보냈다. 13장에서 본 것처럼 조인 하나도 알고리즘에 따라 비용이 수천 배 다른데, 테이블이 넷이면 조인 순서만 수십 가지이고 테이블마다 스캔 방법과 조인 알고리즘을 고를 수 있다. 옵티마이저는 이 가운데 하나를, 질의를 실행해 보지도 않고 고른다. 무엇으로 고를까? 통계로 각 단계의 행 수를 어림하고, 비용 모델로 계획마다 값을 매긴다. 이 장에서는 그 어림이 어떻게 만들어지고 어디서 틀리며, 틀렸을 때 실행 계획에서 어떻게 알아보는지를 직접 계산해 본다.</p>
+    <ul class="objectives">
+      <li>같은 결과를 내는 여러 계획을 만들고, 선택을 아래로 밀어 중간 결과가 얼마나 주는지 센다.</li>
+      <li>통계(행 수·고유값 수·최솟값·최댓값)와 균등·독립 가정으로 선택도와 결과 행 수를 추정한다.</li>
+      <li>등폭·등깊이 히스토그램을 만들어 치우친 데이터에서 추정 오차를 비교하고, 상관된 열에서 독립 가정이 틀리는 것을 확인한다.</li>
+      <li>조인 순서 공간의 크기를 세고, 셀린저식 동적 계획법으로 가장 싼 왼쪽 깊은 순서를 찾는다.</li>
+      <li>EXPLAIN ANALYZE에서 예상 행과 실제 행을 비교해, 오래된 통계가 계획을 어떻게 뒤집는지 설명한다.</li>
+    </ul>
+  </header>
+
+  <section id="plans">
+    <h2>같은 질의, 여러 계획</h2>
+    <p>이 장의 예제는 책다락의 큰 예제 데이터 <code>DB.sample("big")</code>(회원 2,000명, 도서 1,000종, 주문 5,000건, 주문 상품 10,071행)다. 분석 담당자의 질의는 다음과 같다.</p>
+<pre class="codebox"><span class="k">SELECT</span> b.title, o.ordered_at
+<span class="k">FROM</span> members m
+  <span class="k">JOIN</span> orders o       <span class="k">ON</span> m.member_id = o.member_id
+  <span class="k">JOIN</span> order_items oi <span class="k">ON</span> oi.order_id = o.order_id
+  <span class="k">JOIN</span> books b        <span class="k">ON</span> b.book_id = oi.book_id
+<span class="k">WHERE</span> m.city = <span class="s">'제주'</span> <span class="k">AND</span> b.category_id = <span class="n">5</span>;</pre>
+    <p>SQL은 결과만 정할 뿐 순서를 정하지 않는다(4장에서 본 논리적 처리 순서는 결과의 뜻을 정하는 규칙이지 실행 순서가 아니다). 관계 대수(<a href="algebra.html">3장</a>)로 옮기면 같은 결과를 내는 식이 아주 많다. 옵티마이저는 대개 두 단계로 일한다. 먼저 <span class="term">논리적 재작성</span><span class="en">(query rewrite)</span>으로 언제나 이득인 변형을 적용하고, 그다음 <b>비용 기반</b>으로 조인 순서와 알고리즘을 고른다.</p>
+    <h3>선택을 아래로 밀기</h3>
+    <p>가장 중요한 재작성은 <span class="term">선택 밀어 내리기</span><span class="en">(selection pushdown)</span>다. WHERE의 조건 중 한 테이블의 열만 쓰는 것은 조인 위가 아니라 그 테이블을 읽자마자 적용해도 결과가 같다. 위 질의에서 <code>m.city = '제주'</code>는 members를, <code>b.category_id = 5</code>는 books를 읽을 때 걸러도 된다. 결과는 같아도 중간 결과의 크기가 크게 다르다. 아래 그림은 이 데이터로 실제로 센 행 수다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:600px" role="img" aria-label="네 테이블 조인에서 조건을 맨 위에서 거를 때와 스캔 바로 위로 밀었을 때의 중간 결과 행 수 비교">
+<text x="200" y="20" text-anchor="middle" class="t" style="font-weight:700">조건을 맨 위에서</text><rect x="20" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="61" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">members</text><text x="61" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">2,000행</text><rect x="112" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="153" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">orders</text><text x="153" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">5,000행</text><rect x="204" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="245" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">order_items</text><text x="245" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">10,071행</text><rect x="296" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="337" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">books</text><text x="337" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">1,000행</text><path d="M113 260L61 280" class="s-line"/><path d="M113 260L153 280" class="s-line"/><rect x="72" y="222" width="82" height="38" rx="7" class="f-elev s-line"/><text x="113" y="239" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="113" y="255" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">5,000행</text><path d="M185 202L113 222" class="s-line"/><path d="M185 202L245 280" class="s-line"/><rect x="144" y="164" width="82" height="38" rx="7" class="f-elev s-line"/><text x="185" y="181" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="185" y="197" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">10,071행</text><path d="M267 144L185 164" class="s-line"/><path d="M267 144L337 280" class="s-line"/><rect x="226" y="106" width="82" height="38" rx="7" class="f-elev s-line"/><text x="267" y="123" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="267" y="139" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">10,071행</text><path d="M267 90L267 106" class="s-line"/><rect x="316" y="56" width="98" height="38" rx="7" class="f-acc-soft s-line"/><text x="365" y="73" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">σ 두 조건</text><text x="365" y="89" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">16행</text><path d="M316 75L267 106" class="s-line"/><text x="200" y="46" text-anchor="middle" class="t-acc" style="font-weight:700">C_out = 25,142행</text><text x="600" y="20" text-anchor="middle" class="t" style="font-weight:700">조건을 스캔 위로</text><rect x="420" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="461" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">members</text><text x="461" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">2,000행</text><rect x="512" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="553" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">orders</text><text x="553" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">5,000행</text><rect x="604" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="645" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">order_items</text><text x="645" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">10,071행</text><rect x="696" y="280" width="82" height="38" rx="7" class="f-surface s-line"/><text x="737" y="297" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">books</text><text x="737" y="313" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">1,000행</text><path d="M461 280L461 264" class="s-line"/><rect x="420" y="226" width="82" height="38" rx="7" class="f-acc-soft s-line"/><text x="461" y="243" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">σ city</text><text x="461" y="259" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">41행</text><path d="M737 280L737 264" class="s-line"/><rect x="696" y="226" width="82" height="38" rx="7" class="f-acc-soft s-line"/><text x="737" y="243" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">σ category</text><text x="737" y="259" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">170행</text><path d="M513 206L461 226" class="s-line"/><path d="M513 206L553 280" class="s-line"/><rect x="472" y="168" width="82" height="38" rx="7" class="f-elev s-line"/><text x="513" y="185" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="513" y="201" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">61행</text><path d="M585 148L513 168" class="s-line"/><path d="M585 148L645 280" class="s-line"/><rect x="544" y="110" width="82" height="38" rx="7" class="f-elev s-line"/><text x="585" y="127" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="585" y="143" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">127행</text><path d="M667 90L585 110" class="s-line"/><path d="M667 90L737 226" class="s-line"/><rect x="626" y="52" width="82" height="38" rx="7" class="f-elev s-line"/><text x="667" y="69" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">⋈</text><text x="667" y="85" text-anchor="middle" class="t-dim t-mono" style="font-size:12px">16행</text><text x="600" y="46" text-anchor="middle" class="t-acc" style="font-weight:700">C_out = 204행</text>
+      </svg></div>
+      <figcaption><b>그림 14-1.</b> 같은 질의, 두 계획. 왼쪽은 WHERE를 맨 위에서 적용해 조인 결과가 5,000 → 10,071 → 10,071행으로 커지고, 오른쪽은 조건을 스캔 바로 위로 밀어 61 → 127 → 16행으로 작다. 조인이 만든 중간 결과의 합(C_out)은 25,142행 대 204행이다. 최종 결과는 둘 다 16행이다.</figcaption>
+    </figure>
+    <p>이 차이를 재는 간단한 잣대로 <span class="term">C_out 비용</span><span class="en">(C_out cost)</span>을 쓰자. 계획 안의 모든 조인이 내놓은 행 수의 합이다. 중간 결과가 클수록 다음 조인의 입력이 크고, 메모리에 안 들어가 디스크로 넘칠 가능성도 크므로 대략적인 비용 지표로 쓸 만하다. 실제 옵티마이저는 13장의 I/O 식에 CPU 비용을 더한 더 자세한 모델을 쓰지만, 조인 순서를 비교하는 데는 C_out으로도 충분히 많은 것을 볼 수 있다.</p>
+    <p>밀어 내리기만 있는 것은 아니다. 필요 없는 열을 일찍 버리는 <b>투영 밀어 내리기</b>, 상수식을 미리 계산하는 상수 접기, 그리고 <span class="term">서브쿼리 풀기</span><span class="en">(subquery unnesting)</span>가 있다. 예를 들어 <code>WHERE member_id IN (SELECT member_id FROM orders WHERE status = 'cancelled')</code>는 바깥 행마다 서브쿼리를 도는 대신 orders와의 세미 조인(<a href="algebra.html">3장</a>)으로 바꿀 수 있고, 그러면 조인 순서와 알고리즘을 고르는 대상에 들어간다. 다만 재작성은 의미가 같을 때만 한다. 외부 조인(<a href="join.html">5장</a>)의 NULL이 채워지는 쪽 조건을 조인 아래로 내리면 결과가 달라질 수 있어, 옵티마이저는 이런 경우를 따로 따진다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">‘제주’ 조건만 members 스캔 위로 밀면 members ⋈ orders의 결과는 몇 행일까? (제주 회원은 41명이고 주문은 모두 5,000건이다.)</p><p class="wi-hint">아래 시뮬레이터에서 ‘city 조건’만 아래로 밀어 보자.</p><div class="opts">
+      <button class="opt">5,000행. 조인 결과는 주문 수와 같다</button><button class="opt" data-correct>61행. 제주 회원 41명이 한 주문만 남는다</button><button class="opt">41행. 회원 한 명당 한 행이다</button>
+    </div><div class="quiz-exp">조인 결과는 제주 회원 41명의 주문 수만큼 나온다. 이 데이터에서는 61건이다. 회원마다 주문이 0건일 수도, 여러 건일 수도 있으니 41행과는 다르다. 조건을 위에서 적용하면 이 단계에서 5,000행을 모두 만든 뒤에야 거른다.</div></div>
+
+    <div class="sim" id="sim-push">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>선택 밀어 내리기: 중간 결과의 크기를 실제로 센다</h3></div>
+      <div class="sim-view"><canvas id="cv-push"></canvas></div>
+      <div class="vars" id="pu-vars"></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>선택(σ)</span><span><i style="background:var(--c1)"></i>조인 결과 행 수(막대 길이는 로그)</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>city 조건</span><div class="seg" id="pu-p1"><button data-value="0" class="on">위에서 거르기</button><button data-value="1">아래로 밀기</button></div></div>
+        <div class="ctrl"><span>category 조건</span><div class="seg" id="pu-p2"><button data-value="0" class="on">위에서 거르기</button><button data-value="1">아래로 밀기</button></div></div>
+        <div class="ctrl"><span>도시</span><div class="seg" id="pu-city"><button data-value="제주" class="on">제주</button><button data-value="부산">부산</button><button data-value="서울">서울</button></div></div>
+        <div class="ctrl"><span>분류</span><div class="seg" id="pu-cat"><button data-value="5" class="on">5 (컴퓨터)</button><button data-value="8">8 (소설)</button></div></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">C_out(조인 결과의 합)</span><span class="v" id="pu-o1">—</span></div>
+        <div class="stat"><span class="k">최종 결과</span><span class="v" id="pu-o2">—</span></div>
+        <div class="stat"><span class="k">둘 다 밀었을 때와 비교</span><span class="v" id="pu-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 두 조건을 하나씩 밀며 C_out이 어떻게 주는지 보자. city 조건 하나만 밀어도 대부분이 줄어든다. ② 도시를 서울로 바꾸면 조건이 덜 걸러(서울 회원 747명) 이득이 작아진다. ③ 어느 경우든 최종 결과는 같다. 숫자는 모두 DB.sql로 <code>COUNT(*)</code>를 실제로 돌려 센 값이다. 조인 순서는 FROM에 쓴 순서로 고정했다.</div>
+    </div>
+  </section>
+
+  <section id="stats">
+    <h2>비용 모델과 통계</h2>
+    <p>밀어 내리기처럼 언제나 이득인 변형이 끝나면, 남은 선택지(조인 순서, 스캔 방법, 조인 알고리즘)는 데이터에 따라 득실이 갈린다. 옵티마이저는 계획마다 <span class="term">비용 모델</span><span class="en">(cost model)</span>로 값을 매겨 가장 싼 것을 고른다. 비용은 대개 페이지 I/O와 CPU 일을 섞은 단위다. 예를 들어 PostgreSQL의 기본 비용 상수는 순차 페이지 읽기 1(<code>seq_page_cost</code>), 임의 페이지 읽기 4(<code>random_page_cost</code>), 행 하나 처리 0.01(<code>cpu_tuple_cost</code>)이다. 13장의 I/O 식들이 바로 이런 비용 모델의 뼈대다.</p>
+    <p>그런데 13장의 식에는 모두 입력 크기가 들어 있었다. 스캔 위의 조건이 몇 행을 남길지, 조인이 몇 행을 낼지를 알아야 다음 연산자의 비용을 계산할 수 있다. 이 행 수(최적화에서 말하는 <b>카디널리티</b>. 7장 ER 모델의 1:N 같은 대응 수와는 다른 뜻이다)를 어림하는 일을 <span class="term">카디널리티 추정</span><span class="en">(cardinality estimation)</span>이라고 한다. 옵티마이저가 틀리는 이유의 대부분이 여기서 나온다.</p>
+    <h3>통계</h3>
+    <p>추정의 재료는 DBMS가 <code>ANALYZE</code>(PostgreSQL) 같은 명령이나 자동 작업으로 미리 모아 카탈로그에 둔 <b>통계</b>다. 테이블마다 행 수와 페이지 수, 열마다 고유값 수, NULL 비율, 최솟값·최댓값, 그리고 뒤에서 볼 히스토그램과 자주 나오는 값 목록이 있다. 큰 테이블은 전부 읽지 않고 표본을 뽑아 계산한다. PostgreSQL은 기본 설정(<code>default_statistics_target</code> = 100)에서 테이블마다 30,000행을 표본으로 뽑는다. 예제 데이터의 통계는 이렇다.</p>
+    <div class="table-wrap"><table id="op-stats">
+      <thead><tr><th>열</th><th>행 수</th><th>고유값 수</th><th>NULL 비율</th><th>최솟값</th><th>최댓값</th></tr></thead>
+      <tbody>
+        <tr><td>members.city</td><td class="num">2,000</td><td class="num">10</td><td class="num">0%</td><td>경기</td><td>제주</td></tr>
+        <tr><td>members.email</td><td class="num">2,000</td><td class="num">1,835</td><td class="num">8.25%</td><td>—</td><td>—</td></tr>
+        <tr><td>orders.member_id</td><td class="num">5,000</td><td class="num">1,444</td><td class="num">0%</td><td class="num">1</td><td class="num">1,963</td></tr>
+        <tr><td>orders.status</td><td class="num">5,000</td><td class="num">3</td><td class="num">0%</td><td>cancelled</td><td>shipped</td></tr>
+        <tr><td>books.category_id</td><td class="num">1,000</td><td class="num">8</td><td class="num">0%</td><td class="num">3</td><td class="num">10</td></tr>
+      </tbody>
+    </table></div>
+    <h3>균등 가정과 독립 가정</h3>
+    <p>통계만으로 조건의 <b>선택도</b>(조건을 만족하는 행의 비율, <a href="indexdesign.html">11장</a>)를 어림하는 교과서식 규칙은 셀린저 등이 IBM System R의 옵티마이저에서 쓴 것(1979)에서 시작한다.</p>
+    <div class="formula">\[ \text{sel}(A = v) = \frac{1}{\text{ndv}(A)}, \qquad \text{sel}(A \lt v) = \frac{v - \min A}{\max A - \min A}, \qquad \text{sel}(p \wedge q) = \text{sel}(p)\cdot\text{sel}(q) \]<div class="where">ndv(A): 열 A의 고유값 수. 첫째·둘째 식은 값이 고르게 퍼져 있다는 <b>균등 가정</b>, 셋째 식은 두 조건이 서로 관계없다는 <b>독립 가정</b>에서 나온다. 추정 행 수 = 행 수 × 선택도.</div></div>
+    <p>이 규칙을 예제에 대 보자. <code>city = '서울'</code>은 2,000 × 1/10 = 200행으로 추정하지만 실제로는 747행이다. <code>city = '제주'</code>도 200행으로 추정하는데 실제로는 41행이다. 회원이 도시마다 고르게 있지 않기 때문이다. <code>status = 'cancelled'</code>는 5,000 × 1/3 ≈ 1,667행으로 추정하지만 실제로는 225행이다. 범위 조건도 마찬가지다. 주문의 회원 번호는 번호가 작은 회원에게 몰려 있어서 <code>member_id &lt; 100</code>은 실제로 978행인데, 최솟값 1·최댓값 1,963 사이에 고르게 퍼져 있다고 보면 5,000 × 99/1,962 ≈ 252행이다. 네 배 가까이 적게 어림한 것이다.</p>
+    <p>틀린 추정은 비용 계산 전체에 번진다. 13장에서 본 대로 바깥 입력이 작으면 인덱스 중첩 루프, 크면 해시 조인이 이긴다. 바깥 입력을 40행으로 어림했는데 실제로 4,000행이면 옵티마이저는 자신 있게 틀린 알고리즘을 고른다. 레이스(Leis) 등의 2015년 VLDB 논문 “How Good Are Query Optimizers, Really?”도 실제 질의 묶음에서 나쁜 계획의 주된 원인으로 비용 모델의 세부보다 카디널리티 추정 오차를 꼽았다.</p>
+  </section>
+
+  <section id="histogram">
+    <h2>히스토그램</h2>
+    <p>균등 가정을 버리는 가장 흔한 방법은 값의 범위를 여러 구간(버킷)으로 나눠 구간마다 행 수를 적어 두는 <b>히스토그램</b>이다. 구간 안에서만 균등하다고 가정하므로, 데이터가 치우쳐 있어도 구간이 촘촘하면 추정이 실제를 따라간다. 나누는 방법은 두 가지다.</p>
+    <ul>
+      <li><span class="term">등폭 히스토그램</span><span class="en">(equi-width histogram)</span>: 값의 범위를 같은 폭으로 나눈다. 만들기 쉽지만, 행이 몰린 구간 하나에 많은 행이 들어가 그 안의 분포를 뭉개 버린다.</li>
+      <li><span class="term">등깊이 히스토그램</span><span class="en">(equi-depth histogram)</span>: 구간마다 행 수가 같게 나눈다(정렬해 n/b번째 값마다 자른다). 행이 몰린 곳은 구간이 좁고 드문 곳은 넓어서, 어느 구간이든 오차가 n/b를 넘지 않는다. PostgreSQL의 <code>pg_stats.histogram_bounds</code>가 이 방식이다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 280" style="min-width:600px" role="img" aria-label="주문의 회원 번호 5,000개로 만든 구간 10개짜리 등폭 히스토그램과 등깊이 히스토그램 비교">
+<text x="200" y="22" text-anchor="middle" class="t" style="font-weight:700">등폭: 폭이 같은 구간 10개</text><rect x="30" y="90.5" width="34" height="139.5" class="f-acc-soft s-line"/><rect x="64" y="148.7" width="34" height="81.3" class="f-acc-soft s-line"/><rect x="98" y="171" width="34" height="59" class="f-acc-soft s-line"/><rect x="132" y="186.4" width="34" height="43.6" class="f-acc-soft s-line"/><rect x="166" y="197.6" width="34" height="32.4" class="f-acc-soft s-line"/><rect x="200" y="203.8" width="34" height="26.2" class="f-acc-soft s-line"/><rect x="234" y="210.7" width="34" height="19.3" class="f-acc-soft s-line"/><rect x="268" y="216.7" width="34" height="13.3" class="f-acc-soft s-line"/><rect x="302" y="222.5" width="34" height="7.5" class="f-acc-soft s-line"/><rect x="336" y="226.1" width="34" height="3.9" class="f-acc-soft s-line"/><path d="M30 230H370" class="s-axis"/><text x="30" y="246" class="t-dim t-mono" style="font-size:11px">1</text><text x="370" y="246" text-anchor="end" class="t-dim t-mono" style="font-size:11px">1,963</text><text x="200" y="260" text-anchor="middle" class="t-dim" style="font-size:12px">member_id</text><text x="34" y="84.5" class="t-mono" style="font-size:12px">첫 구간 1,637행</text><text x="600" y="22" text-anchor="middle" class="t" style="font-weight:700">등깊이: 행 수가 같은 구간 10개</text><rect x="430" y="40" width="7.6" height="190" class="f-acc2-soft s-line"/><rect x="437.6" y="83.3" width="9.9" height="146.7" class="f-acc2-soft s-line"/><rect x="447.5" y="113.9" width="12.5" height="116.1" class="f-acc2-soft s-line"/><rect x="460" y="139.1" width="15.9" height="90.9" class="f-acc2-soft s-line"/><rect x="476.1" y="151.1" width="18.4" height="78.9" class="f-acc2-soft s-line"/><rect x="494.5" y="164.2" width="22" height="65.8" class="f-acc2-soft s-line"/><rect x="516.6" y="180.5" width="29.3" height="49.5" class="f-acc2-soft s-line"/><rect x="546.1" y="191.8" width="38" height="38.2" class="f-acc2-soft s-line"/><rect x="584.1" y="201.9" width="51.6" height="28.1" class="f-acc2-soft s-line"/><rect x="635.7" y="219.2" width="134.3" height="10.8" class="f-acc2-soft s-line"/><path d="M430 230H770" class="s-axis"/><text x="430" y="246" class="t-dim t-mono" style="font-size:11px">1</text><text x="770" y="246" text-anchor="end" class="t-dim t-mono" style="font-size:11px">1,963</text><text x="600" y="260" text-anchor="middle" class="t-dim" style="font-size:12px">member_id</text><text x="434" y="34" class="t-mono" style="font-size:12px">첫 구간 500행</text>
+      </svg></div>
+      <figcaption><b>그림 14-2.</b> orders.member_id 5,000개로 만든 구간 10개짜리 히스토그램. 막대의 넓이가 구간의 행 수다. 등폭(왼쪽)은 첫 구간 하나에 1,637행이 들어가 그 안이 균등하다고 보지만, 등깊이(오른쪽)는 행이 몰린 앞쪽을 좁은 구간 여럿으로 나눠 기울기를 따라간다.</figcaption>
+    </figure>
+    <p>앞의 <code>member_id &lt; 100</code>(실제 978행)을 구간 10개로 다시 어림하면 등폭은 826행, 등깊이는 982행이다. <code>member_id &lt; 50</code>(실제 544행)은 등폭 409행, 등깊이 544행이다. 균등 가정의 125행과 비교하면 어느 쪽이든 훨씬 낫지만, 행이 몰린 곳에서는 등깊이가 더 정확하다.</p>
+    <p>히스토그램도 같은 값이 아주 많은 경우에는 약하다. 주문 상품의 책 번호는 인기 책에 몰려 있어서, 가장 많이 팔린 책 한 권(book_id 41)이 10,071행 중 1,258행을 차지한다. 이런 값은 구간 안의 다른 값들과 평균 내면 크게 과소 추정된다. 그래서 실제 DBMS는 히스토그램과 함께 <span class="term">최빈값 목록</span><span class="en">(most common values, MCV)</span>을 두어 가장 흔한 값들의 빈도를 따로 정확히 적고, 히스토그램은 나머지 값들로 만든다. PostgreSQL의 <code>pg_stats.most_common_vals</code>와 <code>most_common_freqs</code>가 그것이다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">구간 수를 똑같이 10개로 두면, 행이 앞쪽에 몰린 member_id에서 “member_id &lt; v” 꼴 질의의 평균 오차가 더 작은 쪽은?</p><p class="wi-hint">아래 시뮬레이터의 ‘평균 절대 오차’를 비교하자.</p><div class="opts">
+      <button class="opt">등폭. 구간이 고르게 나뉘어 있다</button><button class="opt" data-correct>등깊이. 행이 몰린 곳의 구간이 좁다</button><button class="opt">둘이 같다. 구간 수가 같으므로</button>
+    </div><div class="quiz-exp">질의의 경계 v가 주로 행이 많은 곳에 걸리므로, 그곳을 좁게 나눈 등깊이가 유리하다. 이 데이터에서 데이터 값을 경계로 뽑은 질의 400개의 평균 절대 오차는 등폭 약 45행, 등깊이 약 21행이다. 구간 수가 같아도 어디를 자르느냐가 오차를 정한다.</div></div>
+
+    <div class="sim" id="sim-hist">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>등폭 vs 등깊이 히스토그램: 추정과 실제</h3></div>
+      <div class="sim-view"><canvas id="cv-hist"></canvas></div>
+      <div class="legend"><span><i style="background:var(--text-faint)"></i>실제 분포(가는 막대)</span><span><i style="background:var(--c1)"></i>등폭 히스토그램</span><span><i style="background:var(--c2)"></i>등깊이 히스토그램</span><span><i style="background:var(--accent)"></i>조건의 경계 v</span></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>데이터</span><div class="seg" id="hi-data"><button data-value="mid" class="on">orders.member_id</button><button data-value="book">order_items.book_id</button></div></div>
+        <div class="ctrl"><span>조건</span><div class="seg" id="hi-op"><button data-value="&lt;" class="on">열 &lt; v</button><button data-value="=">열 = v</button></div></div>
+        <label class="ctrl"><span>구간 수 b <output id="hi-b-out"></output></span><input type="range" id="hi-b" min="1" max="40" value="10"></label>
+        <label class="ctrl"><span>v <output id="hi-v-out"></output></span><input type="range" id="hi-v" min="0" max="1000" value="51"></label>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">실제 행 수</span><span class="v" id="hi-o1">—</span></div>
+        <div class="stat"><span class="k">균등 가정</span><span class="v" id="hi-o2">—</span></div>
+        <div class="stat"><span class="k">등폭 추정</span><span class="v" id="hi-o3">—</span></div>
+        <div class="stat"><span class="k">등깊이 추정</span><span class="v" id="hi-o4">—</span></div>
+        <div class="stat"><span class="k">평균 절대 오차(등폭 / 등깊이)</span><span class="v" id="hi-o5">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① v를 100 근처에 두고 b를 1에서 40까지 올려 보자. b = 1인 히스토그램은 균등 가정과 같다. ② ‘열 = v’에서 book_id 데이터로 바꾸고 v를 41로 두면, 인기 책 한 권의 1,258행을 두 히스토그램 모두 크게 놓친다. 최빈값 목록이 필요한 이유다. ③ 평균 절대 오차는 데이터에서 뽑은 값 400개를 경계로 한 ‘열 &lt; v’ 질의의 오차 평균이다(DB.hist). 등호 추정은 구간의 행 수를 구간 안 고유값 수로 나눈 값이다.</div>
+    </div>
+  </section>
+
+  <section id="correlation">
+    <h2>독립 가정이 깨질 때와 조인 크기</h2>
+    <p>히스토그램은 열 하나의 분포만 담는다. 조건이 둘 이상이면 옵티마이저는 여전히 선택도를 곱한다. 두 열이 정말 관계없다면 맞지만, 현실의 열은 자주 얽혀 있다. 우편번호와 도시, 차종과 제조사, 그리고 책다락에서는 <b>분류와 출판사</b>가 그렇다. 컴퓨터 책 출판사는 컴퓨터 책을 주로 내고 시집 출판사는 시집을 주로 낸다.</p>
+    <p>도서 1,000종을 분류 8개, 출판사 30곳에 배정하되, 비율 ρ만큼은 분류마다 정해진 ‘전문 출판사’ 세 곳 중 하나가 내고 나머지는 아무 출판사나 낸다고 하자. 질의 <code>WHERE category_id = 3 AND publisher_id = 8</code>(출판사 8은 분류 3의 전문 출판사)의 추정은 독립 가정으로 1,000 × 1/8 × 1/30 ≈ 4행이다. ρ = 0이면 실제도 그 근처다. 그런데 ρ = 1이면 분류 3의 책(약 125권)이 출판사 7·8·9에만 나뉘므로 실제는 40행 안팎이다. 추정이 열 배쯤 모자란다. 반대로 분류 3과 상관없는 출판사 20을 물으면 실제는 0행인데 추정은 여전히 4행이다.</p>
+    <p>과소 추정은 특히 위험하다. “몇 행 안 되겠지” 하고 인덱스 중첩 루프를 고른 뒤, 실제로는 그 행 수 곱하기 탐색 비용을 치르기 때문이다. 대처는 열 묶음의 통계를 따로 모으는 것이다. PostgreSQL 10부터는 <code>CREATE STATISTICS … (dependencies, ndistinct) ON category_id, publisher_id FROM books</code>로 <span class="term">확장 통계</span><span class="en">(extended statistics)</span>를 만들어 두 열의 함수적 종속 정도와 함께 나오는 값의 수를 옵티마이저에 알려 줄 수 있다.</p>
+
+    <div class="sim" id="sim-corr">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>상관된 두 열: 독립 가정의 추정 vs 실제</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-corr"></canvas></div>
+        <pre class="codebox op-plan" id="co-plan"></pre>
+      </div>
+      <div class="legend"><span><i style="background:var(--c2)"></i>분류 × 출판사별 책 수(진할수록 많다)</span><span><i style="background:var(--accent)"></i>지금 조건의 칸</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>상관 정도 ρ <output id="co-r-out"></output></span><input type="range" id="co-r" min="0" max="10" value="10"></label>
+        <div class="ctrl"><span>출판사</span><div class="seg" id="co-p"><button data-value="8" class="on">8 (분류 3의 전문)</button><button data-value="20">20 (관계없음)</button></div></div>
+        <div class="btn-row"><button class="btn" id="co-new">다시 뽑기</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">추정(EXPLAIN)</span><span class="v" id="co-o1">—</span></div>
+        <div class="stat"><span class="k">실제</span><span class="v" id="co-o2">—</span></div>
+        <div class="stat"><span class="k">오차 배율(q-오차)</span><span class="v" id="co-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ρ를 0에서 1로 올리며 추정과 실제가 벌어지는 것을 보자. 추정은 거의 그대로다. 고유값 수만 보는 독립 가정은 두 열이 얽힌 정도를 모른다. ② 출판사 20을 고르면 거꾸로 과대 추정이 된다. 왼쪽 격자는 분류(행) × 출판사(열)마다 책 수를 진하기로 그린 것이다. 오른쪽 계획은 이 데이터에 <code>DB.explain</code>을 실제로 돌린 결과이고, q-오차는 max(추정/실제, 실제/추정)이다(0행은 1행으로 친다).</div>
+    </div>
+
+    <h3>조인 크기 추정</h3>
+    <p>조인의 결과 행 수도 통계로 어림한다. 동등 조인 R ⋈ S(조건 R.k = S.k)에서 교과서식 추정은 다음과 같다.</p>
+    <div class="formula">\[ |R \bowtie S| \approx \frac{|R| \cdot |S|}{\max(\text{ndv}(R.k),\ \text{ndv}(S.k))} \]<div class="where">고유값 수가 적은 쪽의 키 값은 모두 다른 쪽에도 있다는 가정(포함 가정)과, 키 값마다 행이 고르게 있다는 균등 가정에서 나온다.</div></div>
+    <p>외래 키 조인에서는 잘 맞는다. 주문 5,000건 ⋈ 회원 2,000명은 5,000 × 2,000 / max(1,444, 2,000) = 5,000행으로, 주문마다 회원이 하나라는 사실과 정확히 같다. 문제는 조건이 붙은 뒤다. 제주 회원(추정 200행)과 취소된 주문(추정 1,667행)을 이으면 200 × 1,667 / 2,000 ≈ 167행으로 추정하지만, 실제로는 2행이다. 양쪽 입력의 추정이 이미 틀렸고, 그 오차가 곱해졌다. 조인이 여러 번 이어지면 이런 오차가 단계마다 곱해져 위쪽 노드의 추정은 자릿수가 다르게 틀리기 쉽다. 계획 트리의 위쪽일수록 추정을 덜 믿어야 하는 이유다.</p>
+  </section>
+
+  <section id="joinorder">
+    <h2>조인 순서와 동적 계획법</h2>
+    <p>추정이 있으면 계획마다 비용을 매길 수 있다. 남은 문제는 계획이 너무 많다는 것이다. 테이블 n개를 잇는 순서만 세어도, 한 번에 하나씩 붙이는 <span class="term">왼쪽 깊은 트리</span><span class="en">(left-deep tree)</span>는 n!가지다. 조인 결과끼리도 잇는 <span class="term">덤불 트리</span><span class="en">(bushy tree)</span>까지 넣으면 (2n − 2)!/(n − 1)!가지다(트리 모양의 수 × 잎 순서).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>테이블 수 n</th><th>왼쪽 깊은 트리 n!</th><th>덤불 트리 (2n−2)!/(n−1)!</th></tr></thead>
+      <tbody id="op-count"><tr><td class="num">4</td><td class="num">24</td><td class="num">120</td></tr><tr><td class="num">5</td><td class="num">120</td><td class="num">1,680</td></tr><tr><td class="num">8</td><td class="num">40,320</td><td class="num">17,297,280</td></tr><tr><td class="num">10</td><td class="num">3,628,800</td><td class="num">17,643,225,600</td></tr><tr><td class="num">12</td><td class="num">479,001,600</td><td class="num">28,158,588,057,600</td></tr></tbody>
+    </table></div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:560px" role="img" aria-label="네 테이블을 잇는 왼쪽 깊은 트리와 덤불 트리의 모양 비교">
+<text x="200" y="22" text-anchor="middle" class="t" style="font-weight:700">왼쪽 깊은 트리 (((m ⋈ o) ⋈ oi) ⋈ b)</text><text x="600" y="22" text-anchor="middle" class="t" style="font-weight:700">덤불 트리 ((m ⋈ o) ⋈ (oi ⋈ b))</text><path d="M250 62L200 112" class="s-line"/><path d="M250 62L300 112" class="s-line"/><path d="M200 112L150 162" class="s-line"/><path d="M200 112L250 162" class="s-line"/><path d="M150 162L100 212" class="s-line"/><path d="M150 162L200 212" class="s-line"/><circle cx="250" cy="62" r="15" class="f-acc-soft s-acc"/><text x="250" y="67" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="200" cy="112" r="15" class="f-acc-soft s-acc"/><text x="200" y="117" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="150" cy="162" r="15" class="f-acc-soft s-acc"/><text x="150" y="167" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="100" cy="212" r="17" class="f-surface s-line"/><text x="100" y="217" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">m</text><circle cx="200" cy="212" r="17" class="f-surface s-line"/><text x="200" y="217" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">o</text><circle cx="250" cy="162" r="17" class="f-surface s-line"/><text x="250" y="167" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">oi</text><circle cx="300" cy="112" r="17" class="f-surface s-line"/><text x="300" y="117" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">b</text><path d="M600 70L520 130" class="s-line"/><path d="M600 70L680 130" class="s-line"/><path d="M520 130L480 190" class="s-line"/><path d="M520 130L560 190" class="s-line"/><path d="M680 130L640 190" class="s-line"/><path d="M680 130L720 190" class="s-line"/><circle cx="600" cy="70" r="15" class="f-acc-soft s-acc"/><text x="600" y="75" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="520" cy="130" r="15" class="f-acc-soft s-acc"/><text x="520" y="135" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="680" cy="130" r="15" class="f-acc-soft s-acc"/><text x="680" y="135" text-anchor="middle" class="t" style="font-size:14px">⋈</text><circle cx="480" cy="190" r="17" class="f-surface s-line"/><text x="480" y="195" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">m</text><circle cx="560" cy="190" r="17" class="f-surface s-line"/><text x="560" y="195" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">o</text><circle cx="640" cy="190" r="17" class="f-surface s-line"/><text x="640" y="195" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">oi</text><circle cx="720" cy="190" r="17" class="f-surface s-line"/><text x="720" y="195" text-anchor="middle" class="t" style="font-weight:700;font-size:13px">b</text><text x="200" y="244" text-anchor="middle" class="t-acc" style="font-weight:700">n = 4: 24가지</text><text x="600" y="244" text-anchor="middle" class="t-acc" style="font-weight:700">n = 4: 120가지</text>
+      </svg></div>
+      <figcaption><b>그림 14-3.</b> 왼쪽 깊은 트리(왼쪽)는 조인마다 오른쪽 입력이 기본 테이블이라 인덱스 중첩 루프의 안쪽이나 해시 조인의 빌드 쪽으로 쓰기 좋고 파이프라인으로 이어지기 쉽다. 덤불 트리(오른쪽)는 두 조인 결과를 다시 잇는 모양까지 허용해 선택지가 훨씬 많다.</figcaption>
+    </figure>
+    <p>모두 비교할 수는 없다. 셀린저 등(1979)이 System R에서 쓴 방법은 <b>동적 계획법</b>(AlgoBook <a href="../../algo/chapters/dp.html">동적 계획법</a>)이다. 핵심 관찰은 이것이다. 테이블 집합 {m, o, oi}를 잇는 가장 좋은 방법은, 그 집합에 무엇을 더 붙일지와 상관없이 하나로 정해진다. C_out이라면 집합의 결과 크기는 잇는 순서와 상관없이 같으므로, 큰 집합의 최선은 “한 테이블을 뺀 부분집합의 최선 + 그 테이블”들 중 가장 싼 것이다.</p>
+<pre class="codebox"><span class="k">def</span> selinger(rels):                    <span class="c"># 왼쪽 깊은 트리, C_out 비용</span>
+    best = {frozenset([r]): (<span class="n">0</span>, [r]) <span class="k">for</span> r <span class="k">in</span> rels}
+    <span class="k">for</span> k <span class="k">in</span> range(<span class="n">2</span>, len(rels) + <span class="n">1</span>):           <span class="c"># 집합 크기 순서로</span>
+        <span class="k">for</span> S <span class="k">in</span> combinations(rels, k):
+            S = frozenset(S)
+            best[S] = min(
+                (best[S - {r}][<span class="n">0</span>] + size(S), best[S - {r}][<span class="n">1</span>] + [r])
+                <span class="k">for</span> r <span class="k">in</span> S)                 <span class="c"># 마지막에 붙일 테이블 r</span>
+    <span class="k">return</span> best[frozenset(rels)]</pre>
+    <p>부분집합은 2ⁿ − 1개이고 집합마다 마지막 테이블을 최대 n개 따지므로 일은 O(n·2ⁿ)이다. n = 10이면 n! = 3,628,800 대신 10 × 2¹⁰ ≈ 10,000번 남짓이다. 여전히 지수이므로 테이블이 아주 많으면 다른 방법을 쓴다. PostgreSQL은 FROM 항목이 <code>geqo_threshold</code>(기본 12)개 이상이면 유전 알고리즘 기반의 근사 탐색(GEQO)으로 바꾼다. 셀린저의 원래 방법에는 하나가 더 있다. 결과가 어떤 열로 정렬되어 나오는 계획은 지금 조금 비싸도 위에서 정렬 병합 조인이나 ORDER BY의 정렬을 아낄 수 있으므로, 정렬 순서(<span class="term">흥미 있는 순서</span><span class="en">(interesting order)</span>)마다 최선을 따로 남긴다. 이 장의 예에서는 C_out만 쓰므로 생략한다.</p>
+    <p>예를 들어 보자. 첫 절의 질의에 다섯째 테이블 publishers(p, 30곳)를 붙여, 출판사 이름까지 보여 준다고 하자. 옵티마이저가 보는 추정 행 수는 m(제주 조건, 균등 가정으로 200), o 5,000, oi 10,071, b(분류 5 조건, 1,000/8 = 125), p 30이고, 조인 선택도는 1/max(고유값 수)로 m–o 1/2,000, o–oi 1/5,000, oi–b 1/1,000, b–p 1/30이다. 동적 계획법이 찾는 최선의 왼쪽 깊은 순서는 m → o → oi → b → p이고 C_out은 약 1,759행이다. 순서를 거꾸로 p → b → oi → o → m으로 하면 약 2,769행으로 비슷하지만, oi를 먼저 두고 m을 붙이면 둘 사이에 조인 조건이 없어 곱집합이 되므로 첫 조인부터 2,014,200행이 생기고 C_out은 2,015,459행이 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 290" style="min-width:600px" role="img" aria-label="테이블 네 개 m, o, oi, b의 모든 부분집합에 대해 동적 계획법이 기록한 최선의 C_out 비용을 크기 순서로 늘어놓은 격자">
+<text x="8" y="254" class="t-dim" style="font-size:12px">크기 1</text><rect x="86.4" y="230" width="112" height="44" rx="6" class="f-ok-soft s-acc" stroke-width="2.5"/><text x="142.4" y="248" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m}</text><text x="142.4" y="265" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">0</text><rect x="264.8" y="230" width="112" height="44" rx="6" class="f-surface s-line"/><text x="320.8" y="248" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{o}</text><text x="320.8" y="265" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">0</text><rect x="443.2" y="230" width="112" height="44" rx="6" class="f-surface s-line"/><text x="499.2" y="248" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{oi}</text><text x="499.2" y="265" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">0</text><rect x="621.6" y="230" width="112" height="44" rx="6" class="f-surface s-line"/><text x="677.6" y="248" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{b}</text><text x="677.6" y="265" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">0</text><text x="8" y="188" class="t-dim" style="font-size:12px">크기 2</text><rect x="35.4" y="164" width="112" height="44" rx="6" class="f-ok-soft s-acc" stroke-width="2.5"/><text x="91.4" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,o}</text><text x="91.4" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 500</text><rect x="162.9" y="164" width="112" height="44" rx="6" class="f-surface s-line"/><text x="218.9" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,oi}</text><text x="218.9" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 2,014,200</text><rect x="290.3" y="164" width="112" height="44" rx="6" class="f-surface s-line"/><text x="346.3" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{o,oi}</text><text x="346.3" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 10,071</text><rect x="417.7" y="164" width="112" height="44" rx="6" class="f-surface s-line"/><text x="473.7" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,b}</text><text x="473.7" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 25,000</text><rect x="545.1" y="164" width="112" height="44" rx="6" class="f-surface s-line"/><text x="601.1" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{o,b}</text><text x="601.1" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 625,000</text><rect x="672.6" y="164" width="112" height="44" rx="6" class="f-surface s-line"/><text x="728.6" y="182" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{oi,b}</text><text x="728.6" y="199" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 1,259</text><text x="8" y="122" class="t-dim" style="font-size:12px">크기 3</text><rect x="86.4" y="98" width="112" height="44" rx="6" class="f-ok-soft s-acc" stroke-width="2.5"/><text x="142.4" y="116" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,o,oi}</text><text x="142.4" y="133" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 1,507</text><rect x="264.8" y="98" width="112" height="44" rx="6" class="f-surface s-line"/><text x="320.8" y="116" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,o,b}</text><text x="320.8" y="133" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 63,000</text><rect x="443.2" y="98" width="112" height="44" rx="6" class="f-surface s-line"/><text x="499.2" y="116" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,oi,b}</text><text x="499.2" y="133" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 253,034</text><rect x="621.6" y="98" width="112" height="44" rx="6" class="f-surface s-line"/><text x="677.6" y="116" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{o,oi,b}</text><text x="677.6" y="133" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 2,518</text><text x="8" y="56" class="t-dim" style="font-size:12px">크기 4</text><rect x="354" y="32" width="112" height="44" rx="6" class="f-ok-soft s-acc" stroke-width="2.5"/><text x="410" y="50" text-anchor="middle" class="t t-mono" style="font-size:12px;font-weight:700">{m,o,oi,b}</text><text x="410" y="67" text-anchor="middle" class="t-dim t-mono" style="font-size:11.5px">C_out 1,633</text>
+      </svg></div>
+      <figcaption><b>그림 14-4.</b> 테이블 네 개(m, o, oi, b)에 대한 동적 계획법의 표. 칸마다 그 집합을 잇는 최선의 C_out이고, 굵은 선은 최종 최선이 거쳐 온 집합이다. 크기 2의 집합부터 차례로 채우며, 위 칸은 아래 칸들의 값만 보고 정한다.</figcaption>
+    </figure>
+
+    <div class="sim" id="sim-dp">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>셀린저 동적 계획법을 한 집합씩</h3></div>
+      <div class="sim-body split">
+        <div class="sim-panel"><div class="table-wrap"><table class="op-dp" id="dp-tab"></table></div></div>
+        <pre class="codebox trace" id="dp-code"><span class="ln">크기 1: best[{r}] ← 비용 0</span><span class="ln">for k = 2 … n:</span><span class="ln">  for 크기 k인 집합 S:</span><span class="ln">    for S의 테이블 r (마지막에 붙일 것):</span><span class="ln">      후보 = best[S − r] + |S|</span><span class="ln">    best[S] ← 가장 싼 후보</span><span class="ln">끝: best[전체]</span></pre>
+      </div>
+      <div class="vars" id="dp-vars"></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>테이블</span><div class="seg" id="dp-n"><button data-value="4">m, o, oi, b</button><button data-value="5" class="on">+ p (5개)</button></div></div>
+        <div class="stepper" id="dp-step"></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">채운 집합</span><span class="v" id="dp-o1">—</span></div>
+        <div class="stat"><span class="k">비교한 후보</span><span class="v" id="dp-o2">—</span></div>
+        <div class="stat"><span class="k">왼쪽 깊은 순서 전체(n!)</span><span class="v" id="dp-o3">—</span></div>
+        <div class="stat"><span class="k">최선</span><span class="v" id="dp-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 크기 2의 집합 중 조인 조건이 없는 것(예: m, oi)은 곱집합이라 결과가 크다. 그런 집합은 큰 집합의 최선에 거의 쓰이지 않는다. ② 지금 집합의 후보 목록에서 초록 글씨가 고른 것이다. ③ 5개일 때 비교한 후보 수(75)를 n! = 120과 비교하자. n이 커질수록 차이가 벌어진다. 표의 ‘행’은 추정 행 수, ‘비용’은 C_out이다(DB.joinOrder와 같은 값).</div>
+    </div>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아래 직접 해보기에서 다섯 테이블을 붙일 순서를 고른다. 가능한 왼쪽 깊은 순서는 모두 몇 가지일까?</p><p class="wi-hint">위 시뮬레이터의 ‘왼쪽 깊은 순서 전체’를 보자.</p><div class="opts">
+      <button class="opt">25가지</button><button class="opt">32가지</button><button class="opt" data-correct>120가지</button>
+    </div><div class="quiz-exp">첫 테이블 5가지, 둘째 4가지, … 마지막 1가지로 5! = 120가지다. 그중 상당수는 조인 조건이 없는 곱집합을 거친다. 동적 계획법은 이 120가지를 모두 만들지 않고 부분집합 26개(크기 2 이상)의 최선만 기록해 같은 답을 낸다.</div></div>
+
+    <div class="sim" id="sim-order">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>조인 순서를 골라 최적과 비교하라</h3></div>
+      <div class="vars" id="or-prob"></div>
+      <div class="sim-controls"><div class="op-pick" id="or-btns"><button class="btn" data-r="m">m</button><button class="btn" data-r="o">o</button><button class="btn" data-r="oi">oi</button><button class="btn" data-r="b">b</button><button class="btn" data-r="p">p</button></div><div class="btn-row"><button class="btn" id="or-undo">하나 지우기</button></div></div>
+      <div class="practice-msg" id="or-msg">처음 붙일 테이블부터 차례로 누르자. 다섯 개를 다 고르면 채점한다.</div>
+      <div class="sim-panel"><div class="table-wrap"><table id="or-tab"></table></div></div>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="or-hint">힌트</button><button class="btn primary" id="or-new">새 문제</button></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="or-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">내 순서의 C_out</span><span class="v" id="or-o2">—</span></div>
+        <div class="stat"><span class="k">최적 C_out</span><span class="v" id="or-o3">?</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 조인 그래프는 m–o–oi–b–p 사슬이다(m: members, o: orders, oi: order_items, b: books, p: publishers). 위 상자의 추정 행 수와 선택도로 왼쪽 깊은 순서의 C_out(조인 결과 행 수의 합)을 계산한다. 최적과 C_out이 같으면 정답이다. 이웃하지 않은 테이블을 잇는 단계는 곱집합이 된다. 힌트는 동적 계획법의 답을 보여 준다.</div>
+    </div>
+  </section>
+
+  <section id="explain">
+    <h2>실행 계획 읽기와 오래된 통계</h2>
+    <p>옵티마이저가 고른 계획은 <code>EXPLAIN</code>으로 볼 수 있다. <code>EXPLAIN</code>은 계획 트리와 노드마다의 <b>예상</b> 행 수(와 비용)를 보여 주고, <code>EXPLAIN ANALYZE</code>는 질의를 실제로 실행해 노드마다 <b>실제</b> 행 수와 시간을 함께 보여 준다. 느린 질의를 볼 때 가장 먼저 할 일은 <b>예상 행과 실제 행이 크게 어긋나는 가장 아래쪽 노드</b>를 찾는 것이다. 위쪽 노드의 어긋남은 대개 아래에서 번져 온 것이기 때문이다.</p>
+<pre class="codebox"><span class="k">EXPLAIN ANALYZE</span>
+<span class="k">SELECT</span> m.name, o.order_id
+<span class="k">FROM</span> members m <span class="k">JOIN</span> orders o <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">WHERE</span> m.city = <span class="s">'제주'</span> <span class="k">AND</span> o.status = <span class="s">'cancelled'</span>;</pre>
+    <p>이 책의 SQL 엔진(<code>DB.explain</code>)도 교과서식 추정과 실제 행 수를 함께 보여 준다. 위 질의를 돌리면 members 스캔은 예상 200행·실제 41행, orders 스캔은 예상 1,667행·실제 225행, 조인은 예상 167행·실제 2행이다. 이 엔진의 계획은 교육용으로 단순하다. 실제 DBMS의 EXPLAIN에는 비용 추정값, 루프 횟수, 버퍼 적중, 메모리 사용량 같은 정보가 더 붙고 노드 이름도 제품마다 다르다(PostgreSQL의 Hash Join·Nested Loop·Merge Join 등).</p>
+
+    <div class="sim" id="sim-explain">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>EXPLAIN ANALYZE: 예상 행과 실제 행</h3></div>
+      <textarea class="sql-input" id="ex-sql" spellcheck="false" rows="4">SELECT m.name, o.order_id
+FROM members m JOIN orders o ON m.member_id = o.member_id
+WHERE m.city = '제주' AND o.status = 'cancelled';</textarea>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제</span><div class="seg" id="ex-pre"><button data-value="0" class="on">두 조건 + 조인</button><button data-value="1">인기 책</button><button data-value="2">IN 서브쿼리</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="ex-run">EXPLAIN ANALYZE</button></div>
+      </div>
+      <div class="sim-panel"><pre class="codebox op-plan" id="ex-plan"></pre><div id="ex-tab"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">노드 수</span><span class="v" id="ex-o1">—</span></div>
+        <div class="stat"><span class="k">가장 큰 q-오차</span><span class="v" id="ex-o2">—</span></div>
+        <div class="stat"><span class="k">어긋남이 시작된 가장 아래 노드</span><span class="v" id="ex-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 붉은 줄은 예상과 실제가 10배 넘게 어긋난 노드다. ② ‘인기 책’에서 <code>book_id = 41</code>은 1/고유값 수로 추정해 11행이라 하지만 실제는 1,258행이다. 최빈값 목록이 있었다면 피할 수 있다. ③ SQL을 직접 고쳐 보자. 예제 데이터는 <code>DB.sample("big")</code>이고, 추정은 등호 1/고유값 수, 범위는 최솟값~최댓값 균등, AND는 독립 가정, 조인은 |L|·|R|/max(고유값 수)다. 잘못된 SQL이면 오류 위치를 알려 준다.</div>
+    </div>
+
+    <h3>통계가 오래됐을 때</h3>
+    <p>통계는 모은 순간의 사진이다. 그 뒤에 데이터가 바뀌면 옵티마이저는 옛 사진을 보고 계획을 짠다. 가장 흔한 사고는 <b>계속 커지는 열</b>에서 난다. 주문 일시처럼 새 행이 늘 최댓값 쪽에 붙는 열이라면, 마지막으로 통계를 모은 뒤에 들어온 행은 통계의 최댓값보다 크다. “최근 7일 주문”을 물으면 균등 가정은 이 범위가 통계의 최댓값 너머라 거의 0행이라고 어림한다.</p>
+    <p>책다락의 실제 규모로 계산해 보자. 주문은 24,000,000건이고 하루 30,000건씩 들어온다. PostgreSQL의 자동 ANALYZE는 기본 설정에서 마지막 ANALYZE 뒤 바뀐 행이 50 + 0.1 × (행 수)를 넘을 때 돈다. 24,000,000행이면 약 2,400,050행, 즉 약 80일 치 주문이 쌓여야 한다. 그사이 “최근 7일 주문과 그 상품”을 묻는 질의는 다음처럼 된다(아래 시뮬레이터의 단순 비용 모형, 단위는 PostgreSQL의 기본 비용 상수와 같은 값).</p>
+    <ul>
+      <li>통계가 최신이면 바깥 행을 210,000행으로 어림한다. 인덱스 중첩 루프는 2,530,500, 해시 조인은 974,700이라 해시 조인을 고른다.</li>
+      <li>통계가 7일 묵었으면 바깥 행을 1행으로 어림하고(0행이 되지 않게 1행으로 올린다) 인덱스 중첩 루프를 고른다. 실제로는 210,000번 탐색하므로 해시 조인보다 2.6배 비싸다. 30일 묵은 통계로 최근 30일을 물으면 10.6배다.</li>
+    </ul>
+    <p>대처는 이 열의 통계를 더 자주 모으는 것이다. 큰 적재나 배치 작업 뒤에는 직접 <code>ANALYZE</code>를 돌리고, 테이블마다 자동 ANALYZE의 기준(<code>autovacuum_analyze_scale_factor</code>)을 낮출 수 있다. DBMS에 따라서는 통계의 끝값을 넘는 조건을 만나면 인덱스에서 실제 최댓값을 읽어 보정하기도 한다(PostgreSQL도 그런 보정을 한다). 그래도 원리는 같다. 추정이 틀리면 비용 모델이 아무리 정교해도 틀린 계획을 고른다.</p>
+
+    <div class="sim" id="sim-stale">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>오래된 통계가 계획을 뒤집는다</h3></div>
+      <div class="sim-body split">
+        <div class="sim-view"><canvas id="cv-stale"></canvas></div>
+        <pre class="codebox op-plan" id="st-plan"></pre>
+      </div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>인덱스 중첩 루프</span><span><i style="background:var(--c2)"></i>해시 조인</span><span><i style="background:var(--accent)"></i>옵티마이저가 고른 계획</span></div>
+      <div class="sim-controls">
+        <label class="ctrl"><span>마지막 ANALYZE 뒤 지난 날 <output id="st-d-out"></output></span><input type="range" id="st-d" min="0" max="60" value="7"></label>
+        <label class="ctrl"><span>질의: 최근 k일 주문 <output id="st-k-out"></output></span><input type="range" id="st-k" min="1" max="30" value="7"></label>
+        <div class="btn-row"><button class="btn primary" id="st-analyze">ANALYZE 실행</button></div>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">바깥 행 예상 / 실제</span><span class="v" id="st-o1">—</span></div>
+        <div class="stat"><span class="k">고른 계획</span><span class="v" id="st-o2">—</span></div>
+        <div class="stat"><span class="k">최선보다 느린 배수</span><span class="v" id="st-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 기본값(통계 7일 묵음, 최근 7일)에서 옵티마이저가 인덱스 중첩 루프를 고르고 2.6배 느려지는 것을 보자. ‘ANALYZE 실행’을 누르면 계획이 해시 조인으로 바뀐다. ② k를 1~2일로 줄이면 통계와 상관없이 인덱스 중첩 루프가 실제로도 낫다. 손익분기는 약 2.7일 치다. 모형: 주문 24,000,000건(하루 30,000건, 800일), 주문 상품 48,000,000행(480,000쪽), 통계는 마지막 ANALYZE 시점의 행 수와 최댓값으로 균등 추정한다. 비용 단위는 순차 페이지 1, 임의 페이지 4, 행 처리 0.01이고, 인덱스 탐색은 바깥 행마다 임의 페이지 3쪽으로 친다. 막대는 로그 눈금이다.</div>
+    </div>
+
+    <h3>힌트와 계획 고정</h3>
+    <p>통계를 고쳐도 옵티마이저가 고집을 부릴 때 쓰는 마지막 수단이 있다. Oracle과 MySQL(8.0의 옵티마이저 힌트)은 <code>/*+ … */</code> 꼴의 <span class="term">옵티마이저 힌트</span><span class="en">(optimizer hint)</span>로 조인 순서나 알고리즘을 직접 지정할 수 있고, PostgreSQL은 본체에 힌트가 없어 pg_hint_plan 같은 확장을 쓴다. 검증된 계획을 저장해 두고 그대로 쓰게 하는 계획 고정(SQL Server의 쿼리 저장소, Oracle의 SQL 계획 기준선 등)도 있다. 둘 다 데이터가 바뀌어도 계획이 따라 바뀌지 않는다는 대가가 있으므로, 원인(대개 추정)을 먼저 고치는 것이 순서다.</p>
+    <ol class="steps-box">
+      <li><b>EXPLAIN ANALYZE로 실제를 본다.</b> 예상만 보는 EXPLAIN으로는 추정이 틀렸는지 알 수 없다. 운영 환경에서 무거운 질의라면 실행 시간에 주의한다(ANALYZE는 질의를 정말 실행한다. 수정 문장은 트랜잭션 안에서 돌리고 되돌린다).</li>
+      <li><b>예상과 실제가 처음 크게 어긋나는 가장 아래 노드를 찾는다.</b> 그 위의 어긋남은 대개 번져 온 것이다.</li>
+      <li><b>그 노드의 조건을 분류한다.</b> 통계가 오래됐나(최근 적재·계속 커지는 열), 값이 치우쳤나(최빈값), 열들이 얽혔나(독립 가정), 함수나 형변환 때문에 통계를 못 쓰나.</li>
+      <li><b>원인에 맞게 고친다.</b> ANALYZE, 통계 표본 늘리기, 확장 통계, 조건을 통계를 쓸 수 있는 모양으로 다시 쓰기, 필요한 인덱스 추가(11장).</li>
+      <li><b>그래도 안 되면 힌트나 계획 고정을 쓰고, 그 이유를 기록한다.</b> 데이터가 바뀌면 다시 확인해야 하기 때문이다.</li>
+    </ol>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>옵티마이저는 언제나 이득인 논리적 재작성(선택·투영 밀어 내리기, 서브쿼리 풀기)을 먼저 하고, 조인 순서·스캔·조인 알고리즘은 비용으로 고른다. 예제에서 선택을 밀면 조인 중간 결과의 합이 25,142행에서 204행으로 준다.</li>
+    <li>비용 모델은 입력 크기를 필요로 하므로, 통계(행 수·고유값 수·NULL 비율·최솟값·최댓값·히스토그램)로 카디널리티를 추정한다. 나쁜 계획의 주된 원인은 이 추정의 오차다.</li>
+    <li>교과서식 추정은 등호 1/고유값 수, 범위 (v − 최솟값)/(최댓값 − 최솟값), AND는 곱이다. 앞의 둘은 균등 가정, 셋째는 독립 가정에서 나온다.</li>
+    <li>등깊이 히스토그램은 구간마다 행 수가 같아 치우친 데이터를 더 잘 따라가고, 아주 흔한 값은 최빈값 목록으로 따로 적는다.</li>
+    <li>상관된 열에서 독립 가정은 크게 과소(또는 과대) 추정한다. 조인 크기 |R|·|S|/max(고유값 수)는 외래 키 조인에 잘 맞지만, 입력의 오차가 단계마다 곱해진다.</li>
+    <li>조인 순서는 왼쪽 깊은 트리만 n!가지다. 셀린저식 동적 계획법은 부분집합마다 최선을 기록해 O(n·2ⁿ)에 최적의 왼쪽 깊은 순서를 찾는다.</li>
+    <li>EXPLAIN ANALYZE에서 예상과 실제가 처음 어긋나는 가장 아래 노드를 찾는다. 계속 커지는 열의 오래된 통계는 바깥 입력을 1행으로 어림하게 해 계획을 뒤집는다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>회원 10,000명, city의 고유값 20개, grade의 고유값 4개다. <code>WHERE city = '부산' AND grade = '골드'</code>의 교과서식 추정 행 수는?</p><div class="opts">
+      <button class="opt" data-correct>125행</button><button class="opt">500행</button><button class="opt">2,500행</button><button class="opt">2,000행</button>
+    </div><div class="quiz-exp">균등 가정으로 각 등호의 선택도는 1/20, 1/4이고, 독립 가정으로 곱하면 1/80이다. 10,000 × 1/80 = 125행이다. 500은 city만, 2,500은 grade만 적용한 값이다. 두 열이 얽혀 있다면(예: 부산 회원에 골드가 특히 많다면) 실제는 크게 다를 수 있다.</div></div>
+    <div class="quiz-q"><p>orders.amount의 통계가 최솟값 0, 최댓값 1,000, 행 수 8,000이다. <code>WHERE amount &lt; 250</code>의 균등 가정 추정은?</p><div class="opts">
+      <button class="opt">250행</button><button class="opt" data-correct>2,000행</button><button class="opt">4,000행</button><button class="opt">8,000행</button>
+    </div><div class="quiz-exp">선택도는 (250 − 0)/(1,000 − 0) = 0.25이고 8,000 × 0.25 = 2,000행이다. 250은 값과 행 수를 헷갈린 것이다. 값이 작은 쪽에 몰려 있다면 실제는 2,000보다 훨씬 많을 수 있고, 그래서 히스토그램이 필요하다.</div></div>
+    <div class="quiz-q"><p>R 10,000행, S 500행이고 R.k의 고유값은 400개, S.k의 고유값은 500개다. R ⋈ S(R.k = S.k)의 교과서식 추정은?</p><div class="opts">
+      <button class="opt">500행</button><button class="opt">12,500행</button><button class="opt" data-correct>10,000행</button><button class="opt">5,000,000행</button>
+    </div><div class="quiz-exp">|R|·|S|/max(400, 500) = 10,000 × 500 / 500 = 10,000행이다. S.k가 기본 키(고유값 500 = 행 수 500)이고 R.k가 이를 가리키는 외래 키라면 R의 행마다 짝이 하나라 정확히 맞는다. 12,500은 작은 쪽 고유값 400으로 나눈 것이고, 5,000,000은 곱집합이다.</div></div>
+    <div class="quiz-q"><p>테이블 6개를 잇는 질의에서 왼쪽 깊은 조인 순서는 몇 가지이고, 셀린저 동적 계획법이 최선을 기록하는 부분집합(크기 1 포함)은 몇 개인가?</p><div class="opts">
+      <button class="opt">36가지, 6개</button><button class="opt">720가지, 720개</button><button class="opt">64가지, 63개</button><button class="opt" data-correct>720가지, 63개</button>
+    </div><div class="quiz-exp">왼쪽 깊은 순서는 6! = 720가지다. 동적 계획법은 공집합이 아닌 부분집합 2⁶ − 1 = 63개마다 최선 하나만 남긴다. 집합의 최선은 붙인 순서와 상관없이 하나로 정해지므로, 순서 전체를 늘어놓지 않아도 같은 답이 나온다.</div></div>
+    <div class="quiz-q"><p>EXPLAIN ANALYZE에서 아래쪽 Index Scan이 예상 1행, 실제 200,000행이고, 그 위 Nested Loop가 매우 느리다. 조건은 <code>created_at &gt;= 지난주</code>이고 이 테이블에는 매일 수만 행이 들어온다. 먼저 해 볼 일은?</p><div class="opts">
+      <button class="opt">random_page_cost를 0으로 바꾼다</button><button class="opt" data-correct>ANALYZE로 통계를 새로 모으고(필요하면 자동 ANALYZE 기준을 낮추고) 계획이 바뀌는지 본다</button><button class="opt">created_at 인덱스를 지운다</button><button class="opt">조인 순서를 힌트로 고정한다</button>
+    </div><div class="quiz-exp">계속 커지는 열에서 통계의 최댓값이 낡아, 최근 범위를 거의 0행으로 어림한 전형적인 경우다. 통계를 새로 모으면 바깥 입력이 크다는 것을 알고 해시 조인 같은 다른 계획을 고른다. 비용 상수를 비틀거나 인덱스를 지우는 것은 원인을 고치지 않고, 힌트는 마지막 수단이다.</div></div>
+    <div class="quiz-q"><p>값이 1~1,000,000인 열에 행 1,000,000개, 구간 10개짜리 등깊이 히스토그램이 있다. 어느 구간의 경계가 [200, 400]이면, <code>열 BETWEEN 200 AND 300</code>의 추정은 대략?</p><div class="opts">
+      <button class="opt">100행</button><button class="opt">100,000행</button><button class="opt">1,000,000행</button><button class="opt" data-correct>50,000행</button>
+    </div><div class="quiz-exp">등깊이 히스토그램이므로 각 구간에 1,000,000/10 = 100,000행이 있다. 구간 [200, 400] 안은 균등하다고 보므로 200~300은 그 절반인 약 50,000행이다. 값의 범위 전체로 균등을 가정했다면 100행 남짓으로 어림했을 것이다. 행이 이렇게 몰린 곳에서 등깊이의 장점이 드러난다.</div></div>
+    <div class="quiz-q"><p>분류와 출판사가 강하게 얽힌 books에서 <code>category_id = 3 AND publisher_id = 8</code>을 실행했더니 예상 4행, 실제 40행이었다. 가장 직접적인 해결책은?</p><div class="opts">
+      <button class="opt">category_id에 히스토그램 구간을 늘린다</button><button class="opt">publisher_id에 인덱스를 만든다</button><button class="opt" data-correct>두 열에 확장 통계(종속성·함께 나오는 값의 수)를 만든다</button><button class="opt">조건의 순서를 바꿔 쓴다</button>
+    </div><div class="quiz-exp">각 열의 분포는 이미 잘 알고 있다. 틀린 것은 두 선택도를 곱한 독립 가정이므로, 열 묶음의 통계(PostgreSQL의 CREATE STATISTICS)가 필요하다. 한 열의 히스토그램을 늘려도 상관은 보이지 않고, 인덱스는 추정을 바꾸지 않으며, AND의 순서는 추정과 무관하다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const setCode = (id, line) => { [...$(id).querySelectorAll(".ln")].forEach((el, i) => el.classList.toggle("on", i === line)); };
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const BIG = DB.sample("big");
+  const REL5 = [{ name: "m", rows: 200 }, { name: "o", rows: 5000 }, { name: "oi", rows: 10071 }, { name: "b", rows: 125 }, { name: "p", rows: 30 }];
+  const PRED5 = [{ a: "m", b: "o", sel: 1 / 2000 }, { a: "o", b: "oi", sel: 1 / 5000 }, { a: "oi", b: "b", sel: 1 / 1000 }, { a: "b", b: "p", sel: 1 / 30 }];
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function pushSizes(db, city, cat, push1, push2) {
+    const J = ["members m", "JOIN orders o ON m.member_id = o.member_id", "JOIN order_items oi ON oi.order_id = o.order_id", "JOIN books b ON b.book_id = oi.book_id"];
+    const p1 = "m.city = '" + city + "'", p2 = "b.category_id = " + (cat | 0);
+    const cnt = (k, conds) => { const r = DB.sql("SELECT COUNT(*) FROM " + J.slice(0, k).join(" ") + (conds.length ? " WHERE " + conds.join(" AND ") : ""), db); return r.ok ? r.rows[0][0] : 0; };
+    const one = (t, cond) => { const r = DB.sql("SELECT COUNT(*) FROM " + t + (cond ? " WHERE " + cond : ""), db); return r.ok ? r.rows[0][0] : 0; };
+    const c1 = push1 ? [p1] : [];
+    const scans = { m: one("members m", push1 ? p1 : ""), o: one("orders o", ""), oi: one("order_items oi", ""), b: one("books b", push2 ? p2 : "") };
+    const joins = [cnt(2, c1), cnt(3, c1), cnt(4, c1.concat(push2 ? [p2] : []))];
+    const final = cnt(4, [p1, p2]);
+    return { scans, joins, final, cout: joins[0] + joins[1] + joins[2], top: !(push1 && push2) };
+  }
+  function qError(est, act) {
+    const e = Math.max(1, est), a = Math.max(1, act);
+    return Math.max(e / a, a / e);
+  }
+  function histMAE(values, b, kind, seed, nq) {
+    const xs = values.filter(Number.isFinite);
+    if (!xs.length || !nq) return 0;
+    const h = kind === "depth" ? DB.hist.equiDepth(xs, b) : DB.hist.equiWidth(xs, b), r = DB.rng(seed);
+    let s = 0;
+    for (let i = 0; i < nq; i++) { const v = xs[r.int(xs.length)]; s += Math.abs(DB.hist.estimate(h, "<", v) - DB.hist.count(xs, "<", v)); }
+    return s / nq;
+  }
+  function corrRows(n, rho, seed) {
+    const r = DB.rng(seed), rows = [];
+    for (let i = 1; i <= n; i++) {
+      const c = 1 + r.int(8), p = r() < rho ? (c - 1) * 3 + 1 + r.int(3) : 1 + r.int(30);
+      rows.push([i, c, p]);
+    }
+    return rows;
+  }
+  function corrDB(rows) {
+    const db = DB.createDB();
+    DB.sql("CREATE TABLE books (book_id INTEGER PRIMARY KEY, category_id INTEGER, publisher_id INTEGER)", db);
+    db.tables.books.rows = rows.map((x) => x.slice());
+    return db;
+  }
+  function selinger(rels, preds) {
+    const n = rels.length, at = new Map(rels.map((x, i) => [x.name, i])), P = preds.filter((p) => at.has(p.a) && at.has(p.b)).map((p) => ({ m: (1 << at.get(p.a)) | (1 << at.get(p.b)), sel: p.sel }));
+    const size = (mask) => { let s = 1; rels.forEach((x, i) => { if (mask & (1 << i)) s *= x.rows; }); P.forEach((p) => { if ((p.m & mask) === p.m) s *= p.sel; }); return s; };
+    const linked = (a, b) => P.some((p) => (p.m & a) && (p.m & b) && (p.m & ~(a | b)) === 0);
+    const best = {}, table = [];
+    rels.forEach((x, i) => { best[1 << i] = { mask: 1 << i, rows: x.rows, cost: 0, plan: x.name, order: [x.name] }; });
+    const masks = [];
+    for (let m = 1; m < 1 << n; m++) masks.push(m);
+    const pc = (m) => { let c = 0; for (; m; m &= m - 1) c++; return c; };
+    masks.sort((a, b) => pc(a) - pc(b) || a - b);
+    masks.filter((m) => pc(m) >= 2).forEach((mask) => {
+      const rows = size(mask), cands = [];
+      for (let i = n - 1; i >= 0; i--) {
+        if (!(mask & (1 << i))) continue;
+        const L = best[mask ^ (1 << i)], cost = L.cost + rows;
+        cands.push({ left: L.plan, right: rels[i].name, cost, cross: !linked(mask ^ (1 << i), 1 << i), order: L.order.concat([rels[i].name]) });
+      }
+      let b = cands[0];
+      cands.forEach((c) => { if (c.cost < b.cost - 1e-9 * Math.max(1, b.cost)) b = c; });
+      best[mask] = { mask, rows, cost: b.cost, plan: `(${b.left} ⋈ ${b.right})`, order: b.order };
+      table.push({ mask, set: rels.filter((_, i) => mask & (1 << i)).map((x) => x.name), rows, cost: b.cost, plan: best[mask].plan, cands, pick: cands.indexOf(b) });
+    });
+    return { table, best: best[(1 << n) - 1] };
+  }
+  function orderCost(rels, preds, order) {
+    const idx = new Map(rels.map((x, i) => [x.name, i])), steps = [];
+    let mask = 0, cost = 0, cross = false;
+    const size = (m) => { let s = 1; rels.forEach((x, i) => { if (m & (1 << i)) s *= x.rows; }); preds.forEach((p) => { const pm = (1 << idx.get(p.a)) | (1 << idx.get(p.b)); if ((pm & m) === pm) s *= p.sel; }); return s; };
+    order.forEach((nm, k) => {
+      const bit = 1 << idx.get(nm);
+      if (k && !preds.some((p) => { const pm = (1 << idx.get(p.a)) | (1 << idx.get(p.b)); return (pm & bit) && (pm & mask) && (pm & ~(mask | bit)) === 0; })) cross = true;
+      mask |= bit;
+      const rows = size(mask);
+      if (k) { cost += rows; steps.push({ set: order.slice(0, k + 1), rows }); }
+    });
+    return { cost, steps, cross };
+  }
+  function orderProblem(seed) {
+    const r = DB.rng(seed), pick = (a) => a[r.int(a.length)];
+    const cities = [["서울", 747], ["경기", 404], ["부산", 206], ["제주", 41]], c = pick(cities), cat = pick([[5, 170], [8, 180], [3, 80], [9, 60]]);
+    const useM = r() < 0.8, useB = r() < 0.8;
+    const rels = [{ name: "m", rows: useM ? c[1] : 2000, label: useM ? `members(city = '${c[0]}')` : "members" }, { name: "o", rows: pick([5000, 5000, 1500]), label: "orders" }, { name: "oi", rows: 10071, label: "order_items" }, { name: "b", rows: useB ? cat[1] : 1000, label: useB ? `books(category = ${cat[0]})` : "books" }, { name: "p", rows: 30, label: "publishers" }];
+    if (rels[1].rows === 1500) rels[1].label = "orders(status = 'paid' 등)";
+    const preds = [{ a: "m", b: "o", sel: 1 / 2000 }, { a: "o", b: "oi", sel: 1 / 5000 }, { a: "oi", b: "b", sel: 1 / 1000 }, { a: "b", b: "p", sel: 1 / 30 }];
+    return { rels, preds };
+  }
+  function judgeOrder(pb, order) {
+    const names = pb.rels.map((x) => x.name);
+    if (order.length !== names.length || new Set(order).size !== names.length || order.some((x) => !names.includes(x))) return { ok: false, why: "모든 릴레이션을 한 번씩 골라야 한다." };
+    const mine = orderCost(pb.rels, pb.preds, order), opt = DB.joinOrder(pb.rels, pb.preds).best;
+    const ok = mine.cost <= opt.cost * (1 + 1e-9) + 1e-9, ratio = mine.cost / opt.cost;
+    return { ok, cost: mine.cost, best: opt.cost, bestOrder: opt.order, ratio, cross: mine.cross, why: ok ? "" : `C_out ${DB.big(mine.cost)}로 최적 ${DB.big(opt.cost)}의 ${ratio < 10 ? ratio.toFixed(2) : DB.big(ratio)}배다.` + (mine.cross ? " 조인 조건이 없는 곱집합 단계가 끼어 중간 결과가 커졌다." : "") };
+  }
+  function staleModel(D, k, o) {
+    const perDay = 30000, days = 800, n = perDay * days, itemsPerOrder = 2, itemPages = 480000, itemRows = 48000000;
+    const now = days, v = now - k, statsMax = now - Math.max(0, D), statsN = perDay * Math.max(0, days - Math.max(0, D));
+    const est = Math.max(1, Math.round(statsN * DB.est.gt(v, 0, statsMax))), act = perDay * k;
+    const outer = (rows) => Math.ceil(rows / 100) * 4 + rows * 0.01;
+    const nl = (rows) => outer(rows) + rows * 12;
+    const hash = (rows) => outer(rows) + itemPages + itemRows * 0.01 + rows * 0.02;
+    const e = { nl: nl(est), hash: hash(est) }, a = { nl: nl(act), hash: hash(act) };
+    const chosen = e.nl <= e.hash ? "nl" : "hash", best = a.nl <= a.hash ? "nl" : "hash";
+    return { n, statsN, est, act, estJoin: est * itemsPerOrder, actJoin: act * itemsPerOrder, e, a, chosen, best, slow: a[chosen] / a[best] };
+  }
+
+  /* ---------- 1. 선택 밀어 내리기 ---------- */
+  {
+    let R = null, view = null;
+    const p1 = ST.seg("pu-p1", () => calc()), p2 = ST.seg("pu-p2", () => calc()), city = ST.seg("pu-city", () => calc()), cat = ST.seg("pu-cat", () => calc());
+    function calc() {
+      R = pushSizes(BIG, city(), +cat(), p1() === "1", p2() === "1");
+      const all = pushSizes(BIG, city(), +cat(), true, true);
+      $("pu-vars").innerHTML = `WHERE m.city = '<b>${city()}</b>' AND b.category_id = <b>${cat()}</b> &nbsp; 조인 결과: <b>${R.joins.map(DB.big).join(" → ")}</b>행`;
+      ST.stat("pu-o1", DB.big(R.cout) + "<small>행</small>"); ST.stat("pu-o2", DB.big(R.final) + "<small>행</small>");
+      ST.stat("pu-o3", R.cout === all.cout ? "같다(최선)" : `${(R.cout / Math.max(1, all.cout)).toFixed(1)}<small>배</small>`);
+      if (view) view.redraw();
+    }
+    calc();
+    view = ST.canvas("#cv-push", (ctx, w, h) => {
+      const P = ST.palette(), narrow = w < 480, bw = narrow ? Math.min(92, (w - 12) / 4 - 6) : 130, bh = 34, s1 = p1() === "1", s2 = p2() === "1";
+      const lx = narrow ? 6 : 30, colX = (i) => lx + i * ((w - lx - bw - 6) / 3), lvl = (k) => h - 46 - k * ((h - 60) / 4.6);
+      const node = (x, y, label, rows, kind) => {
+        ST.box(ctx, x, y, bw, bh, { fill: kind === "sel" ? P.accent : P.surface, stroke: kind === "sel" ? P.accent : P.border, r: 6 });
+        ST.text(ctx, label, x + bw / 2, y + 11, { align: "center", size: narrow ? 10 : 11.5, bold: true, color: kind === "sel" ? P.onAccent : P.text });
+        ST.text(ctx, DB.big(rows) + "행", x + bw / 2, y + 25, { align: "center", size: narrow ? 10 : 11, mono: true, color: kind === "sel" ? P.onAccent : P.dim });
+        if (kind === "join") { const L = Math.max(2, (Math.log10(Math.max(1, rows)) / 4.2) * (bw - 8)); ctx.fillStyle = P.c1; ctx.fillRect(x + 4, y + bh - 5, L, 3); }
+      };
+      const line = (x1, y1, x2, y2) => { ctx.strokeStyle = P.border; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+      const names = narrow ? [["m", R.scans.m], ["o", R.scans.o], ["oi", R.scans.oi], ["b", R.scans.b]] : [["members m", R.scans.m], ["orders o", R.scans.o], ["order_items oi", R.scans.oi], ["books b", R.scans.b]];
+      // 스캔(맨 아래), σ를 밀었으면 그 위에
+      const base = h - 46;
+      names.forEach(([nm, rows], i) => node(colX(i), base, nm, i === 0 && s1 ? DB.sql("SELECT COUNT(*) FROM members", BIG).rows[0][0] : i === 3 && s2 ? DB.sql("SELECT COUNT(*) FROM books", BIG).rows[0][0] : rows, "scan"));
+      const top = [base, base, base, base];
+      if (s1) { const y = base - bh - 14; line(colX(0) + bw / 2, base, colX(0) + bw / 2, y + bh); node(colX(0), y, narrow ? "σ" : "σ city", R.scans.m, "sel"); top[0] = y; }
+      if (s2) { const y = base - bh - 14; line(colX(3) + bw / 2, base, colX(3) + bw / 2, y + bh); node(colX(3), y, narrow ? "σ" : "σ category", R.scans.b, "sel"); top[3] = y; }
+      let prevX = colX(0), prevY = top[0];
+      R.joins.forEach((rows, k) => {
+        const x = (prevX + colX(k + 1)) / 2 + (narrow ? 4 : 10), y = Math.min(prevY, top[k + 1]) - bh - 18;
+        line(x + bw / 2, y + bh, prevX + bw / 2, prevY); line(x + bw / 2, y + bh, colX(k + 1) + bw / 2, top[k + 1]);
+        node(x, y, "⋈", rows, "join"); prevX = x; prevY = y;
+      });
+      if (R.top) { const y = prevY - bh - 14; line(prevX + bw / 2, y + bh, prevX + bw / 2, prevY); node(prevX, y, narrow ? "σ" : "σ (남은 조건)", R.final, "sel"); }
+    }, { aspect: 0.55, minHeight: 300, maxHeight: 380 });
+  }
+
+  /* ---------- 2. 히스토그램 ---------- */
+  {
+    const DATA = { mid: DB.sql("SELECT member_id FROM orders", BIG).rows.map((r) => r[0]), book: DB.sql("SELECT book_id FROM order_items", BIG).rows.map((r) => r[0]) };
+    let view = null, cache = {};
+    const ds = ST.seg("hi-data", () => { const xs = DATA[ds()]; $("hi-v").max = DB.max(xs); vR.set(ds() === "book" ? 41 : 100); });
+    const op = ST.seg("hi-op", () => upd());
+    const bR = ST.range("hi-b", (v) => v + "개", () => upd());
+    const vR = ST.range("hi-v", (v) => String(v), () => upd());
+    $("hi-v").max = DB.max(DATA.mid);
+    function upd() {
+      const xs = DATA[ds()], b = bR(), v = vR(), o = op(), key = ds() + ":" + b;
+      if (!cache[key]) cache[key] = { w: DB.hist.equiWidth(xs, b), d: DB.hist.equiDepth(xs, b), mw: histMAE(xs, b, "width", 1, 400), md: histMAE(xs, b, "depth", 1, 400) };
+      const C = cache[key], act = DB.hist.count(xs, o, v), mn = DB.min(xs), mx = DB.max(xs), ndv = new Set(xs).size;
+      const uni = o === "=" ? xs.length / ndv : xs.length * DB.est.lt(v, mn, mx);
+      ST.stat("hi-o1", DB.big(act)); ST.stat("hi-o2", DB.big(uni));
+      ST.stat("hi-o3", DB.big(DB.hist.estimate(C.w, o, v))); ST.stat("hi-o4", DB.big(DB.hist.estimate(C.d, o, v)));
+      ST.stat("hi-o5", `${DB.big(C.mw)} / ${DB.big(C.md)}<small>행</small>`);
+      if (view) view.redraw();
+    }
+    vR.set(100);
+    view = ST.canvas("#cv-hist", (ctx, w, h) => {
+      const P = ST.palette(), xs = DATA[ds()], C = cache[ds() + ":" + bR()], mn = DB.min(xs), mx = DB.max(xs), fine = DB.histogram(xs, { bins: 80, min: mn, max: mx });
+      const dens = (b) => b.count / Math.max(1e-9, b.hi - b.lo + (b.hi === b.lo ? 1 : 0));
+      const top = Math.max(...fine.map((f) => f.n / (f.x1 - f.x0)), ...C.w.buckets.map(dens), ...C.d.buckets.map(dens)) * 1.08;
+      const ch = ST.chart(ctx, null, { x: [mn, mx], y: [0, top], xLabel: ds() === "mid" ? "member_id" : "book_id", yLabel: "값 1당 행 수" });
+      ctx.fillStyle = P.faint; ctx.globalAlpha = 0.55;
+      fine.forEach((f) => { const x0 = ch.X(f.x0), x1 = ch.X(f.x1), y = ch.Y(f.n / (f.x1 - f.x0)); ctx.fillRect(x0, y, Math.max(1, x1 - x0 - 0.5), ch.Y(0) - y); });
+      ctx.globalAlpha = 1;
+      const outline = (H, color, dash) => { ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.setLineDash(dash); ctx.beginPath(); H.buckets.forEach((b, i) => { const x0 = ch.X(b.lo), x1 = ch.X(Math.max(b.hi, b.lo + 1)), y = ch.Y(dens(b)); if (i === 0) ctx.moveTo(x0, ch.Y(0)); ctx.lineTo(x0, y); ctx.lineTo(x1, y); ctx.lineTo(x1, ch.Y(0)); }); ctx.stroke(); ctx.setLineDash([]); };
+      outline(C.w, P.c1, []); outline(C.d, P.c2, [5, 3]);
+      const xv = ch.X(ST.clamp(vR(), mn, mx)); ctx.strokeStyle = P.accent; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(xv, ch.box.y); ctx.lineTo(xv, ch.Y(0)); ctx.stroke();
+      ST.text(ctx, "v = " + vR(), Math.min(xv + 4, w - 60), ch.box.y + 8, { size: 11.5, bold: true, color: P.accent });
+    }, { aspect: 0.5, minHeight: 250, maxHeight: 340 });
+    upd();
+  }
+
+  /* ---------- 3. 상관된 열 ---------- */
+  {
+    let seed = 1, db = null, rows = null, view = null;
+    const rR = ST.range("co-r", (v) => (v / 10).toFixed(1), () => build()), pS = ST.seg("co-p", () => run());
+    function build() { rows = corrRows(1000, rR() / 10, seed); db = corrDB(rows); run(); }
+    function run() {
+      const e = DB.explain(`SELECT * FROM books WHERE category_id = 3 AND publisher_id = ${pS()}`, db);
+      $("co-plan").textContent = e.ok === false ? e.error : `EXPLAIN ANALYZE\nSELECT * FROM books\nWHERE category_id = 3\n  AND publisher_id = ${pS()};\n\n` + DB.planText(e);
+      const sc = e.children && e.children[0] ? e.children[0] : e;
+      ST.stat("co-o1", sc.estRows + "<small>행</small>"); ST.stat("co-o2", sc.actualRows + "<small>행</small>");
+      ST.stat("co-o3", qError(sc.estRows, sc.actualRows).toFixed(1) + "<small>배</small>");
+      if (view) view.redraw();
+    }
+    build();
+    view = ST.canvas("#cv-corr", (ctx, w, h) => {
+      const P = ST.palette(), cnt = DB.range(8, () => new Array(30).fill(0));
+      rows.forEach(([, c, p]) => cnt[c - 1][p - 1]++);
+      const mxc = Math.max(1, ...cnt.flat()), x0 = 24, y0 = 18, cw = (w - x0 - 6) / 30, chh = (h - y0 - 26) / 8;
+      for (let c = 0; c < 8; c++) {
+        ST.text(ctx, String(c + 1), 10, y0 + c * chh + chh / 2, { align: "center", size: 10, color: P.dim });
+        for (let p = 0; p < 30; p++) {
+          const v = cnt[c][p];
+          ctx.fillStyle = P.c2; ctx.globalAlpha = v ? 0.12 + 0.88 * (v / mxc) : 0.04;
+          ctx.fillRect(x0 + p * cw, y0 + c * chh, cw - 1, chh - 1); ctx.globalAlpha = 1;
+          if (c === 2 && p === +pS() - 1) { ctx.strokeStyle = P.accent; ctx.lineWidth = 2.5; ctx.strokeRect(x0 + p * cw - 1, y0 + c * chh - 1, cw + 1, chh + 1); }
+        }
+      }
+      ST.text(ctx, "출판사 1 → 30", x0, h - 8, { size: 10.5, color: P.dim });
+      ST.text(ctx, "분류", 2, 8, { size: 10.5, color: P.dim });
+    }, { aspect: 0.55, minHeight: 200, maxHeight: 280 });
+    $("co-new").onclick = () => { seed++; build(); };
+  }
+
+  /* ---------- 4. 셀린저 동적 계획법 ---------- */
+  {
+    let S = null, rels = REL5, sp = null;
+    const nS = ST.seg("dp-n", (v) => { rels = REL5.slice(0, +v); S = selinger(rels, PRED5); if (sp) sp.reset(); });
+    rels = REL5.slice(0, +nS()); S = selinger(rels, PRED5);
+    const show = (k) => {
+      const T = S.table, cur = k >= 1 && k <= T.length ? T[k - 1] : null, done = k > T.length, n = rels.length;
+      setCode("dp-code", k === 0 ? 0 : done ? 6 : 5);
+      const singles = rels.map((r) => `<tr class="done"><td>${r.name}</td><td class="num">${DB.big(r.rows)}</td><td class="num">0</td><td>${r.name}</td></tr>`).join("");
+      $("dp-tab").innerHTML = "<tr><th>집합</th><th>행</th><th>비용</th><th>최선</th></tr>" + singles + T.map((t, i) => `<tr class="${i === k - 1 ? "on" : i < k ? "done" : "todo"}"><td>${t.set.join(",")}</td><td class="num">${i < k ? DB.big(t.rows) : ""}</td><td class="num">${i < k ? DB.big(t.cost) : ""}</td><td>${i < k ? t.plan : ""}</td></tr>`).join("");
+      $("dp-vars").innerHTML = cur ? `집합 {<b>${cur.set.join(", ")}</b>}, 추정 ${DB.big(cur.rows)}행. 후보: ` + cur.cands.map((c, i) => `<span style="${i === cur.pick ? "color:var(--ok);font-weight:700" : ""}">${c.left} ⋈ ${c.right} = ${DB.big(c.cost)}${c.cross ? "(곱집합)" : ""}</span>`).join(" · ") : done ? `최선: <b>${S.best.plan}</b>, C_out ${DB.big(S.best.cost)}` : "크기 1의 집합은 비용 0으로 시작한다";
+      const considered = S.table.slice(0, Math.min(k, S.table.length)).reduce((a, t) => a + t.cands.length, 0);
+      ST.stat("dp-o1", `${Math.min(k, T.length)}<small> / ${T.length}</small>`); ST.stat("dp-o2", considered + "<small>개</small>");
+      ST.stat("dp-o3", DB.big(DB.countJoinTrees(n)) + "<small>가지</small>"); ST.stat("dp-o4", done ? `${S.best.order.join("→")} <small>${DB.big(S.best.cost)}</small>` : "—");
+    };
+    sp = ST.stepper("dp-step", { total: () => S.table.length + 1, onStep: show, speed: 1.5 });
+  }
+
+  /* ---------- 5. 직접 해보기: 조인 순서 ---------- */
+  {
+    let seed = 1, pb = null, pick = [], right = 0, tries = 0, judged = false;
+    const msg = (t, cls) => { const el = $("or-msg"); el.textContent = t; el.className = "practice-msg" + (cls ? " " + cls : ""); };
+    const sel = (a, b) => { const p = pb.preds.find((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a)); return p ? "1/" + DB.big(Math.round(1 / p.sel)) : null; };
+    const draw = () => {
+      [...$("or-btns").querySelectorAll("button")].forEach((b) => b.classList.toggle("used", pick.includes(b.dataset.r)));
+      const oc = pick.length ? orderCost(pb.rels, pb.preds, pick) : { steps: [], cost: 0 };
+      $("or-tab").innerHTML = "<tr><th>단계</th><th>집합</th><th>추정 행</th></tr>" + (oc.steps.length ? oc.steps.map((s, i) => `<tr><td>${i + 1}</td><td>${s.set.join(" ⋈ ")}</td><td class="num">${DB.big(s.rows)}</td></tr>`).join("") : `<tr><td colspan="3">${pick.length ? pick[0] + "에서 시작" : "아직 고르지 않았다"}</td></tr>`);
+      ST.stat("or-o2", pick.length > 1 ? DB.big(oc.cost) : "—");
+    };
+    const fresh = () => {
+      pb = orderProblem(seed); pick = []; judged = false;
+      $("or-prob").innerHTML = pb.rels.map((r) => `<b>${r.name}</b> = ${r.label} ${DB.big(r.rows)}행`).join(" &nbsp; ") + "<br>선택도: " + ["m–o", "o–oi", "oi–b", "b–p"].map((e) => { const [a, b] = e.split("–"); return `${e} ${sel(a, b)}`; }).join(", ");
+      msg("처음 붙일 테이블부터 차례로 누르자. 다섯 개를 다 고르면 채점한다."); ST.stat("or-o3", "?"); draw();
+    };
+    [...$("or-btns").querySelectorAll("button")].forEach((b) => { b.onclick = () => {
+      if (judged) { msg("‘새 문제’를 누르거나 ‘하나 지우기’로 다시 골라 보자."); return; }
+      if (pick.includes(b.dataset.r)) return;
+      pick.push(b.dataset.r); draw();
+      if (pick.length === pb.rels.length) {
+        tries++; judged = true;
+        const j = judgeOrder(pb, pick);
+        ST.stat("or-o3", DB.big(j.best));
+        if (j.ok) { right++; msg(`정답. ${pick.join(" → ")}의 C_out ${DB.big(j.cost)}는 최적과 같다.`, "ok"); }
+        else msg(`아니다. ${j.why} 최적 순서의 예: ${j.bestOrder.join(" → ")}.`, "bad");
+        ST.stat("or-o1", `${right} / ${tries}`);
+      }
+    }; });
+    $("or-undo").onclick = () => { pick.pop(); judged = false; draw(); };
+    $("or-hint").onclick = () => { const o = DB.joinOrder(pb.rels, pb.preds).best; msg(`동적 계획법의 답: ${o.order.join(" → ")}, C_out ${DB.big(o.cost)}. 작은 쪽에서 시작해 조건으로 이어진 이웃을 붙여 나간다.`); ST.stat("or-o3", DB.big(o.cost)); };
+    $("or-new").onclick = () => { seed++; fresh(); };
+    fresh();
+  }
+
+  /* ---------- 6. EXPLAIN ANALYZE ---------- */
+  {
+    const PRE = [
+      "SELECT m.name, o.order_id\nFROM members m JOIN orders o ON m.member_id = o.member_id\nWHERE m.city = '제주' AND o.status = 'cancelled';",
+      "SELECT b.title, COUNT(*)\nFROM order_items oi JOIN books b ON b.book_id = oi.book_id\nWHERE oi.book_id = 41\nGROUP BY b.title;",
+      "SELECT *\nFROM members\nWHERE member_id IN (SELECT member_id FROM orders WHERE status = 'cancelled');",
+    ];
+    const pre = ST.seg("ex-pre", (v) => { $("ex-sql").value = PRE[+v]; run(); });
+    function run() {
+      const e = DB.explain($("ex-sql").value, BIG);
+      if (e.ok === false) { $("ex-plan").textContent = ""; $("ex-tab").innerHTML = DB.renderResult(e); ["ex-o1", "ex-o2", "ex-o3"].forEach((id) => ST.stat(id, "—")); return; }
+      const nodes = [], walk = (p, d) => { nodes.push({ p, d }); p.children.forEach((c) => walk(c, d + 1)); };
+      walk(e, 0);
+      const lines = DB.planText(e).split("\n");
+      const qe = (p) => (p.estRows == null ? 1 : qError(p.estRows, p.loops > 1 ? p.actualRows / p.loops : p.actualRows));
+      $("ex-plan").innerHTML = lines.map((l, i) => (nodes[i] && qe(nodes[i].p) >= 10 ? `<span class="bad">${esc(l)}</span>` : esc(l))).join("\n");
+      const worst = nodes.reduce((a, n) => (qe(n.p) > qe(a.p) ? n : a), nodes[0]);
+      const deep = nodes.filter((n) => qe(n.p) >= 10).sort((a, b) => b.d - a.d)[0];
+      ST.stat("ex-o1", String(nodes.length)); ST.stat("ex-o2", qe(worst.p).toFixed(1) + "<small>배</small>");
+      ST.stat("ex-o3", deep ? `${esc(deep.p.op)} <small>${esc((deep.p.detail || "").slice(0, 24))}</small>` : "없음(10배 미만)");
+      $("ex-tab").innerHTML = `<div class="table-wrap"><table><tr><th>노드</th><th>예상 행</th><th>실제 행</th><th>q-오차</th></tr>${nodes.map((n) => `<tr><td>${"· ".repeat(n.d)}${esc(n.p.op)}</td><td class="num">${n.p.estRows == null ? "—" : DB.big(n.p.estRows)}</td><td class="num">${DB.big(n.p.actualRows)}${n.p.loops > 1 ? "<small> (" + n.p.loops + "번)</small>" : ""}</td><td class="num">${n.p.estRows == null ? "—" : qe(n.p).toFixed(1)}</td></tr>`).join("")}</table></div>`;
+    }
+    $("ex-run").onclick = run;
+    run();
+  }
+
+  /* ---------- 7. 오래된 통계 ---------- */
+  {
+    let view = null, M = null;
+    const dR = ST.range("st-d", (v) => v + "일", () => upd()), kR = ST.range("st-k", (v) => v + "일", () => upd());
+    const NM = { nl: "인덱스 중첩 루프", hash: "해시 조인" };
+    function upd() {
+      M = staleModel(dR(), kR());
+      const f = DB.big;
+      const plan = M.chosen === "nl"
+        ? `Nested Loop  (예상 ${f(M.estJoin)}행, 실제 ${f(M.actJoin)}행)\n  -> Index Scan orders\n       ordered_at ≥ 오늘 − ${kR()}일\n       (예상 ${f(M.est)}행, 실제 ${f(M.act)}행)\n  -> Index Scan order_items\n       order_id = o.order_id\n       (실제 2행 × ${f(M.act)}번)`
+        : `Hash Join  (예상 ${f(M.estJoin)}행, 실제 ${f(M.actJoin)}행)\n  -> Seq Scan order_items\n       (48,000,000행)\n  -> Hash\n    -> Index Scan orders\n         ordered_at ≥ 오늘 − ${kR()}일\n         (예상 ${f(M.est)}행, 실제 ${f(M.act)}행)`;
+      $("st-plan").textContent = `통계: ${dR() ? dR() + "일 전 ANALYZE" : "최신"}\n\n` + plan;
+      ST.stat("st-o1", `${f(M.est)} / ${f(M.act)}`); ST.stat("st-o2", NM[M.chosen]);
+      ST.stat("st-o3", M.slow < 1.0005 ? "최선을 골랐다" : M.slow.toFixed(1) + "<small>배</small>");
+      if (view) view.redraw();
+    }
+    upd();
+    view = ST.canvas("#cv-stale", (ctx, w, h) => {
+      const P = ST.palette(), rows = [["예상", "nl", M.e.nl], ["예상", "hash", M.e.hash], ["실제", "nl", M.a.nl], ["실제", "hash", M.a.hash]];
+      const x0 = w < 480 ? 74 : 96, W = w - x0 - 16, lo = 1, hi = 1e8, X = (v) => x0 + (Math.log10(Math.max(lo, v)) / Math.log10(hi)) * W, bh = (h - 70) / 5;
+      ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
+      [1, 100, 1e4, 1e6, 1e8].forEach((t) => { const x = X(t); ctx.beginPath(); ctx.moveTo(x, 10); ctx.lineTo(x, h - 30); ctx.stroke(); ST.text(ctx, t < 1e4 ? String(t) : "10" + DB.sup(Math.round(Math.log10(t))), x, h - 20, { align: "center", size: 10.5, color: P.dim }); });
+      ST.text(ctx, "비용(로그 눈금)", x0 + W / 2, h - 6, { align: "center", size: 10.5, color: P.dim });
+      rows.forEach(([g, pl, v], i) => {
+        const y = 12 + i * bh + (i >= 2 ? bh * 0.6 : 0), on = pl === M.chosen;
+        ctx.fillStyle = pl === "nl" ? P.c1 : P.c2; ctx.fillRect(x0, y, Math.max(2, X(v) - x0), bh * 0.7);
+        if (on) { ctx.strokeStyle = P.accent; ctx.lineWidth = 2.5; ctx.strokeRect(x0, y, Math.max(2, X(v) - x0), bh * 0.7); }
+        ST.text(ctx, `${g} · ${pl === "nl" ? "NL" : "해시"}`, 4, y + bh * 0.35, { size: 11, bold: on, color: P.text });
+        const lab = DB.big(v) + (on ? " ← 선택" : ""), inside = X(v) + 4 + lab.length * 7 > w - 4;
+        ST.text(ctx, lab, inside ? X(v) - 6 : X(v) + 4, y + bh * 0.35, { align: inside ? "right" : "left", size: 10.5, mono: true, color: inside ? P.onAccent : on ? P.accent : P.dim, bold: on });
+      });
+    }, { aspect: 0.62, minHeight: 230, maxHeight: 300 });
+    $("st-analyze").onclick = () => dR.set(0);
+  }
+})();
+</script>
+</body>
+</html>

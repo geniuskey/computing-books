@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>데이터베이스란 무엇인가 · DatabaseBook</title>
+<meta name="description" content="CSV 파일로 꾸리던 서점이 무너지는 장면에서 출발해 DBMS가 맡는 일, 스키마와 인스턴스, 3단계 구조와 데이터 독립성, 선언적 질의, DBMS의 구성 요소와 이 책의 지도를 직접 돌려 보며 익힌다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .ix-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 14px; }
+  .ix-grid h4 { margin: 0 0 6px; font-size: 13.5px; color: var(--text-dim); font-weight: 600; }
+  .ix-grid .table-wrap { margin: 0; }
+  @media (max-width: 720px) { .ix-grid { grid-template-columns: 1fr; } }
+  table.mini { font-family: var(--mono); font-size: 12.5px; border-collapse: collapse; white-space: nowrap; }
+  table.mini th, table.mini td { padding: 2px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  table.mini th { color: var(--text-dim); font-weight: 600; background: var(--surface-2); }
+  table.mini td.num { text-align: right; }
+  table.mini td.chg { background: var(--accent-soft); font-weight: 700; }
+  table.mini td.lost { background: color-mix(in srgb, var(--bad) 14%, transparent); font-weight: 700; }
+  table.mini td.click { cursor: pointer; text-decoration: underline dotted; }
+  table.mini tr.split td { background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  .scrollbox { max-height: 260px; overflow: auto; }
+  .cr-steps { display: grid; gap: 4px; padding: 10px 14px; }
+  .cr-steps .cell { text-align: left; white-space: normal; }
+  .verdict { font-weight: 700; }
+  .verdict.same { color: var(--ok); } .verdict.diff { color: var(--warn); } .verdict.error { color: var(--bad); }
+  .plan { font-family: var(--mono); font-size: 12.5px; white-space: pre; overflow-x: auto; margin: 6px 0 0; color: var(--text-dim); }
+  .pq-q { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 14.5px; }
+  .pq-q code { font-size: 13px; overflow-wrap: anywhere; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="intro">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 01</div>
+    <h1>데이터베이스란 무엇인가</h1>
+    <p class="lead">월요일 아침, 작은 온라인 서점의 직원 두 명이 공유 폴더의 같은 재고 파일을 연다. 한 사람은 주말에 팔린 책을 빼고, 다른 사람은 새로 들어온 책을 더한 뒤 각자 저장한다. 오후에 손님이 산 책은 창고에 없었다. 파일에는 저장이 두 번 되었지만 남은 것은 한 사람의 수정뿐이었기 때문이다. 이 장은 이런 일이 왜 생기는지, 그리고 데이터베이스 관리 시스템이 무엇을 대신 맡아 주는지를 직접 실험하며 살펴본다. 이 책 전체가 다룰 지도도 여기서 펼친다.</p>
+    <ul class="objectives">
+      <li>파일로 데이터를 다룰 때 생기는 문제(중복과 불일치, 동시 수정, 중간 장애, 질문마다 짜는 프로그램, 권한)를 실제 예로 설명한다.</li>
+      <li>DBMS가 맡는 일을 나열하고, 각 문제를 어떤 장치가 해결하는지 연결한다.</li>
+      <li>데이터 모델·스키마·인스턴스를 구분하고, 3단계 구조에서 물리적·논리적 데이터 독립성이 무엇을 지켜 주는지 판정한다.</li>
+      <li>선언적 질의가 “무엇을”만 말하고 “어떻게”는 DBMS에 맡긴다는 뜻을 실행 계획으로 확인한다.</li>
+      <li>DBMS의 구성 요소(질의 처리기·저장 관리자·트랜잭션 관리자)와 이 책의 각 장을 잇는다.</li>
+    </ul>
+  </header>
+
+  <section id="files">
+    <h2>파일로 꾸린 서점</h2>
+    <p>이 책은 처음부터 끝까지 가상의 온라인 서점 <b>‘책다락’</b>을 예로 든다. 사람도 책도 숫자도 모두 지어낸 것이다. 책다락이 처음 문을 열었을 때 직원은 셋이었고, 데이터는 공유 폴더의 CSV 파일 세 개였다. <code>books.csv</code>에는 도서 번호·제목·가격·재고가, <code>members.csv</code>에는 회원 번호·이름·연락처·도시가, <code>orders.csv</code>에는 주문 한 건이 한 줄씩 들어 있었다. 주문 줄에는 배송할 때 편하도록 회원의 이름과 주소도 함께 적었다. 스프레드시트 프로그램으로 열면 바로 보이고, 파이썬 몇 줄로 읽을 수 있었다. 처음 몇 달은 이것으로 충분했다.</p>
+    <p>문제는 하나씩 찾아왔다. 회원이 이사했다고 전화하자 직원은 최근 주문 줄의 주소만 고쳤고, 몇 주 뒤 예전 주소로 나간 택배가 돌아왔다. 두 직원이 같은 파일을 동시에 열고 저장하자 한 사람의 수정이 사라졌다. 주문을 처리하는 스크립트가 주문 파일에 줄을 쓰고 재고 파일을 고치기 직전에 노트북이 꺼졌다. 사장이 “지난달 서울 골드 회원이 몇 번 주문했지?”라고 물을 때마다 누군가 새 스크립트를 짰다. 배송 담당 아르바이트생에게 주소는 보여야 하지만 회원 전화번호까지 보일 필요는 없었는데, 파일은 통째로 열거나 못 열거나 둘 중 하나였다.</p>
+    <p>이 다섯 가지는 책다락만의 사정이 아니다. 데이터를 여러 사람과 여러 프로그램이 함께 쓰고, 오래 보관하고, 아무 때나 새로운 질문을 던지려 하면 어디서나 나타난다. 정리하면 다음과 같다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>문제</th><th>책다락에서 생긴 일</th><th>DBMS의 해결책</th><th>자세히</th></tr></thead>
+      <tbody>
+        <tr><td>중복과 불일치</td><td>주문마다 복사한 주소 중 일부만 고쳐짐</td><td>한 사실은 한 곳에(스키마 설계), 제약으로 검사</td><td><a href="relational.html">2장</a>, <a href="normal.html">8장</a></td></tr>
+        <tr><td>동시에 고치기</td><td>나중에 저장한 사람이 앞사람의 수정을 덮어씀</td><td>행 단위 갱신과 동시성 제어</td><td><a href="txn.html">15장</a>~<a href="mvcc.html">17장</a></td></tr>
+        <tr><td>중간에 꺼지기</td><td>주문은 있는데 재고는 그대로</td><td>트랜잭션의 원자성, 로그와 회복</td><td><a href="txn.html">15장</a>, <a href="recovery.html">18장</a></td></tr>
+        <tr><td>질문마다 프로그램</td><td>새 질문 = 새 스크립트</td><td>선언적 질의 언어(SQL)와 최적화기</td><td><a href="sql.html">4장</a>, <a href="optimizer.html">14장</a></td></tr>
+        <tr><td>권한</td><td>파일을 열면 전부 보인다</td><td>표·열 단위 권한, 뷰</td><td>이 장의 뒤, <a href="join.html">5장</a>(뷰)</td></tr>
+      </tbody>
+    </table></div>
+    <p>질문마다 프로그램을 짜야 한다는 문제를 먼저 보자. 다음은 “서울에 사는 골드 회원이 한 주문 수”를 구하는 파이썬 프로그램이다. 표준 라이브러리 <code>csv</code>만 쓰는 실제로 도는 코드다.</p>
+<pre class="codebox"><span class="k">import</span> csv
+<span class="k">from</span> collections <span class="k">import</span> Counter
+
+gold_seoul = set()                          <span class="c"># 1단계: 조건에 맞는 회원 번호를 모은다</span>
+<span class="k">with</span> open(<span class="s">"members.csv"</span>, newline=<span class="s">""</span>, encoding=<span class="s">"utf-8"</span>) <span class="k">as</span> f:
+    <span class="k">for</span> row <span class="k">in</span> csv.DictReader(f):
+        <span class="k">if</span> row[<span class="s">"city"</span>] == <span class="s">"서울"</span> <span class="k">and</span> row[<span class="s">"grade"</span>] == <span class="s">"골드"</span>:
+            gold_seoul.add(row[<span class="s">"member_id"</span>])
+
+count = Counter()                           <span class="c"># 2단계: 주문 파일을 끝까지 읽으며 센다</span>
+<span class="k">with</span> open(<span class="s">"orders.csv"</span>, newline=<span class="s">""</span>, encoding=<span class="s">"utf-8"</span>) <span class="k">as</span> f:
+    <span class="k">for</span> row <span class="k">in</span> csv.DictReader(f):
+        <span class="k">if</span> row[<span class="s">"member_id"</span>] <span class="k">in</span> gold_seoul:
+            count[row[<span class="s">"member_id"</span>]] += <span class="n">1</span>
+print(count)</pre>
+    <p>프로그램은 어떤 파일을 어떤 순서로 읽을지, 무엇을 메모리에 모아 둘지까지 정한다. 질문이 “서울 대신 부산”으로 바뀌면 고치기 쉽지만, “주문 금액 합계가 가장 큰 회원 세 명”으로 바뀌면 주문 상품 파일까지 읽는 새 프로그램이 된다. 데이터베이스에서는 같은 질문을 이렇게 쓴다.</p>
+<pre class="codebox"><span class="k">SELECT</span> m.member_id, <span class="k">COUNT</span>(*) <span class="k">AS</span> orders
+<span class="k">FROM</span> members m <span class="k">JOIN</span> orders o <span class="k">ON</span> o.member_id = m.member_id
+<span class="k">WHERE</span> m.city = <span class="s">'서울'</span> <span class="k">AND</span> m.grade = <span class="s">'골드'</span>
+<span class="k">GROUP BY</span> m.member_id;</pre>
+    <p>이 책의 시뮬레이터가 쓰는 작은 예제 데이터 ‘책다락 미니’(회원 12명, 도서 16권, 주문 32건)에서 이 질의의 답은 한 행, 회원 1번 김하늘의 주문 6건이다. SQL 문장은 어떤 파일을 어떤 순서로 읽으라고 말하지 않는다. 그 차이는 뒤의 <a href="#declarative">선언적 질의</a> 절에서 실행 계획으로 확인한다.</p>
+
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 300" style="min-width:560px" role="img" aria-label="왼쪽은 프로그램마다 자기 파일을 직접 읽고 쓰는 구조, 오른쪽은 모든 프로그램이 DBMS를 거쳐 하나의 데이터베이스를 쓰는 구조">
+        <rect x="8" y="8" width="380" height="284" rx="12" class="f-surface s-line"/>
+        <text x="198" y="32" text-anchor="middle" class="t" style="font-weight:700">파일로 운영할 때</text>
+        <rect x="22" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="76" y="73" text-anchor="middle" class="t">주문 처리</text>
+        <rect x="144" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="198" y="73" text-anchor="middle" class="t">재고 관리</text>
+        <rect x="266" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="320" y="73" text-anchor="middle" class="t">배송</text>
+        <line x1="76" y1="86" x2="76" y2="150" class="s-line" stroke-width="1.5"/><line x1="76" y1="86" x2="198" y2="150" class="s-line" stroke-width="1.5"/>
+        <line x1="198" y1="86" x2="198" y2="150" class="s-line" stroke-width="1.5"/>
+        <line x1="320" y1="86" x2="320" y2="150" class="s-line" stroke-width="1.5"/><line x1="320" y1="86" x2="76" y2="150" class="s-line" stroke-width="1.5"/>
+        <rect x="22" y="150" width="108" height="50" rx="4" class="f-elev s-line"/><text x="76" y="171" text-anchor="middle" class="t-mono" style="font-size:12px">orders.csv</text><text x="76" y="189" text-anchor="middle" class="t-acc" style="font-size:11.5px">이름·주소 복사</text>
+        <rect x="144" y="150" width="108" height="50" rx="4" class="f-elev s-line"/><text x="198" y="171" text-anchor="middle" class="t-mono" style="font-size:12px">books.csv</text><text x="198" y="189" text-anchor="middle" class="t-dim" style="font-size:11.5px">가격·재고</text>
+        <rect x="266" y="150" width="108" height="50" rx="4" class="f-elev s-line"/><text x="320" y="171" text-anchor="middle" class="t-mono" style="font-size:12px">members.csv</text><text x="320" y="189" text-anchor="middle" class="t-acc" style="font-size:11.5px">이름·주소</text>
+        <text x="198" y="232" text-anchor="middle" class="t-dim" style="font-size:12.5px">파일 형식·잠금·복구·권한을</text>
+        <text x="198" y="252" text-anchor="middle" class="t-dim" style="font-size:12.5px">프로그램마다 따로 짠다</text>
+        <text x="198" y="276" text-anchor="middle" class="t-dim" style="font-size:12.5px">같은 주소가 두 파일에 있다</text>
+        <rect x="412" y="8" width="380" height="284" rx="12" class="f-surface s-line"/>
+        <text x="602" y="32" text-anchor="middle" class="t" style="font-weight:700">DBMS를 쓸 때</text>
+        <rect x="426" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="480" y="73" text-anchor="middle" class="t">주문 처리</text>
+        <rect x="548" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="602" y="73" text-anchor="middle" class="t">재고 관리</text>
+        <rect x="670" y="50" width="108" height="36" rx="8" class="f-acc-soft s-acc"/><text x="724" y="73" text-anchor="middle" class="t">배송</text>
+        <line x1="480" y1="86" x2="520" y2="122" class="s-acc" stroke-width="1.5"/><line x1="602" y1="86" x2="602" y2="122" class="s-acc" stroke-width="1.5"/><line x1="724" y1="86" x2="684" y2="122" class="s-acc" stroke-width="1.5"/>
+        <rect x="436" y="122" width="332" height="66" rx="10" class="f-acc2-soft s-acc2"/>
+        <text x="602" y="146" text-anchor="middle" class="t" style="font-weight:700">DBMS</text>
+        <text x="602" y="170" text-anchor="middle" class="t-dim" style="font-size:12px">질의 · 동시성 제어 · 회복 · 권한 · 제약 검사</text>
+        <line x1="602" y1="188" x2="602" y2="214" class="s-acc2" stroke-width="1.5"/>
+        <ellipse cx="602" cy="222" rx="120" ry="10" class="f-elev s-line"/>
+        <path d="M482 222 V268 A120 10 0 0 0 722 268 V222" class="f-elev s-line"/>
+        <text x="602" y="250" text-anchor="middle" class="t" style="font-size:13px">데이터베이스</text>
+        <text x="602" y="268" text-anchor="middle" class="t-mono t-dim" style="font-size:11.5px">members · books · orders …</text>
+      </svg></div>
+      <figcaption><b>그림 1-1.</b> 파일 기반 구조와 DBMS 기반 구조. 왼쪽에서는 프로그램이 파일을 직접 읽고 쓰므로, 같은 데이터(회원 주소)가 여러 파일에 흩어지고 동시성·복구·권한 처리를 프로그램마다 따로 짠다. 오른쪽에서는 모든 프로그램이 DBMS에 요청하고, 공통 기능은 DBMS가 한 번 맡는다.</figcaption>
+    </figure>
+
+    <p>중복부터 실험해 보자. 아래 시트는 책다락 미니의 주문 32건을 주문 파일처럼 한 장에 펼친 것이다. 주문마다 회원의 이름과 도시가 복사되어 있다. 회원 2번 이도윤은 부산에 살고 주문이 3건(102, 111, 124)이다. 이도윤이 서울로 이사했다고 하자.</p>
+    <div class="sim" id="sim-dup">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>복사한 주소는 갈라진다: 시트 한 장 vs 표 두 개</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>저장 방식</span><div class="seg" id="dup-mode"><button data-value="sheet" class="on">시트 한 장(주문마다 복사)</button><button data-value="split">표 두 개(members + orders)</button></div></div>
+        <div class="btn-row"><button class="btn" id="dup-recent">이사: 최근 주문 줄만 고치기</button><button class="btn" id="dup-all">이사: 회원 2의 주소 전부 고치기</button><button class="btn" id="dup-reset">처음으로</button></div>
+      </div>
+      <div class="sim-panel"><div class="scrollbox" id="dup-view"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">저장된 도시 칸 수</span><span class="v" id="dup-o1">—</span></div>
+        <div class="stat"><span class="k">도시가 갈라진 회원</span><span class="v" id="dup-o2">—</span></div>
+        <div class="stat"><span class="k">“부산 회원은 몇 명?”</span><span class="v" id="dup-o3">—</span></div>
+        <div class="stat"><span class="k">회원 2의 도시</span><span class="v" id="dup-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 시트 방식에서 ‘최근 주문 줄만 고치기’를 누르면 회원 2의 도시가 서울과 부산 두 가지가 되고, 시트로 센 부산 회원 수(부산 줄이 하나라도 있는 회원)는 그대로 3명이다. ② 도시 칸을 눌러 마음대로 바꿔 보며 갈라진 회원 수를 보자. ③ 표 두 개 방식으로 바꾸면 도시는 members 표에 회원마다 한 칸뿐이고, 주문 목록은 조인으로 만들어 보여 준다. 한 칸을 고치면 그 회원의 모든 주문 줄이 함께 바뀐다. <b>모형:</b> 시트로 센 수는 “그 도시 줄이 하나라도 있는 회원 수”다. 계산은 <code>DB.sql</code>로 실제 질의를 돌려 한다.</div>
+    </div>
+    <p>시트에는 도시 칸이 주문 수만큼 32개 있고, 회원 표로 나누면 회원 수만큼 12개다. 칸이 많다는 것보다 더 큰 문제는 <b>같은 사실이 여러 곳에 있으면 언젠가 서로 달라진다</b>는 점이다. 그러면 “회원 2는 어디 사는가?”라는 질문에 답이 둘이 된다. 이런 현상을 <span class="term">데이터 불일치</span><span class="en">(data inconsistency)</span>라고 한다. 한 사실을 한 곳에만 두도록 표를 나누는 방법은 <a href="normal.html">8장</a>의 정규화에서 체계적으로 배운다. 다만 주문 당시의 배송 주소처럼 <b>그때의 값</b>을 남겨야 하는 경우에는 복사가 맞다. 무엇이 “같은 사실”인지 판단하는 것이 설계다.</p>
+  </section>
+
+  <section id="together">
+    <h2>여럿이 동시에, 그리고 장애가 나도</h2>
+    <p>이번에는 재고다. <code>books.csv</code>의 한 줄은 <code>7,별을 건너는 기차,15000,10</code>이다. 책 7은 이천 창고에 10권 있다. 직원 A는 주말에 팔린 2권을 빼려 하고, 직원 B는 출판사에서 들어온 5권을 더하려 한다. 둘 다 끝나면 13권이어야 한다. 스프레드시트 프로그램의 저장은 <b>파일 전체를 새로 쓰는 것</b>이다. 각자 파일을 열면 메모리에 자기 사본이 생기고, 저장하면 그 사본으로 파일 전체를 덮어쓴다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">A가 파일을 열고, B가 파일을 열고, A가 고쳐 저장한 뒤, B가 고쳐 저장했다. 책 7의 재고는?</p><p class="wi-hint">아래 시뮬레이터에서 ‘엇갈려서’를 눌러 확인하자.</p><div class="opts">
+      <button class="opt">13권. 두 수정이 모두 반영된다</button><button class="opt">8권. 먼저 저장한 A의 값이 남는다</button><button class="opt" data-correct>15권. B의 사본에는 A의 수정이 없다</button>
+    </div><div class="quiz-exp">B는 A가 저장하기 전에 파일을 열었으므로 B의 사본에서 책 7은 여전히 10권이다. B는 10 + 5 = 15로 고쳐 파일 전체를 덮어쓰고, A가 뺀 2권은 사라진다. 이것이 <span class="term">갱신 손실</span><span class="en">(lost update)</span>이다. B가 다른 책의 가격을 고쳤더라도 파일 전체를 덮어쓰므로 A의 수정은 똑같이 사라진다.</div></div>
+
+    <div class="sim" id="sim-lost">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>두 직원이 같은 데이터를 고칠 때: 파일 저장 vs DBMS 갱신</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>고치는 방법</span><div class="seg" id="lu-mode"><button data-value="file" class="on">파일을 열고 통째로 저장</button><button data-value="rmw">DBMS: 읽고 계산해 값 쓰기</button><button data-value="atomic">DBMS: qty = qty − 2 한 문장</button></div></div>
+        <div class="ctrl"><span>직원 B의 일</span><div class="seg" id="lu-job"><button data-value="same" class="on">같은 책 7을 5권 입고</button><button data-value="other">다른 책 3의 가격 2,000원 인하</button></div></div>
+        <div class="btn-row"><button class="btn primary" id="lu-a">직원 A 다음 단계 ▶</button><button class="btn primary" id="lu-b">직원 B 다음 단계 ▶</button></div>
+        <div class="btn-row"><button class="btn" id="lu-serial">차례로(A 다음 B)</button><button class="btn" id="lu-inter">엇갈려서</button><button class="btn" id="lu-reset">처음으로</button></div>
+      </div>
+      <div class="ix-grid" id="lu-view"></div>
+      <div class="log" id="lu-log"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">책 7 재고(지금 / 기대)</span><span class="v" id="lu-o1">—</span></div>
+        <div class="stat"><span class="k">책 3 가격(지금 / 기대)</span><span class="v" id="lu-o2">—</span></div>
+        <div class="stat"><span class="k">사라진 수정</span><span class="v" id="lu-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 파일 방식에서 A와 B의 단계를 여러 순서로 눌러 보자. 한 사람이 열고 저장하기 사이에 다른 사람이 열기만 해도 앞사람의 수정이 사라진다. ② B의 일을 ‘다른 책’으로 바꿔도 파일 방식은 수정을 잃는다. 저장 단위가 파일 전체이기 때문이다. ③ ‘읽고 계산해 값 쓰기’는 DBMS를 쓰지만 응용이 읽은 값으로 계산해 <code>SET qty = 8</code>처럼 쓴다. 다른 행은 안전하지만 같은 행이면 여전히 잃는다. ④ <code>qty = qty − 2</code> 한 문장은 DBMS가 읽기와 쓰기를 한꺼번에 하므로 어떤 순서에도 13권이다. <b>모형:</b> 단계마다 한 사람의 동작 하나가 끝까지 실행된다. 같은 행을 두 문장이 동시에 고치는 경우의 잠금은 <a href="locking.html">16장</a>에서 다룬다.</div>
+    </div>
+    <p>DBMS는 두 가지로 이 문제를 줄인다. 첫째, 저장 단위가 파일이 아니라 <b>행</b>이다. 서로 다른 행을 고치는 두 사람은 서로를 덮어쓰지 않는다. 둘째, <code>UPDATE stock SET qty = qty - 2 …</code>처럼 읽고 고치고 쓰는 일을 한 문장으로 맡기면 DBMS가 그 사이에 다른 갱신이 끼어들지 못하게 한다. 그러나 응용이 값을 읽어 와서 계산한 뒤 결과값을 쓰면 DBMS를 써도 갱신 손실이 생길 수 있다. 어떤 끼어들기를 막고 어떤 것을 허용할지는 격리 수준이 정하며, <a href="txn.html">15장</a>에서 자세히 다룬다.</p>
+
+    <h3>중간에 꺼지면</h3>
+    <p>주문 하나를 처리하는 일도 쓰기 여러 번으로 이루어진다. 회원 5번이 책 7을 2권, 책 3을 1권 주문하면 주문 표에 한 줄, 주문 상품 표에 두 줄을 넣고, 재고 표의 두 줄을 줄여야 한다. 쓰기는 다섯 번이다. 세 번째 쓰기를 마친 순간 전원이 나가면 어떻게 될까? 파일을 한 줄씩 고쳐 쓰는 방식에서는 앞의 세 번만 디스크에 남는다. 주문과 주문 상품은 있는데 재고는 줄지 않았으니, 창고에 없는 책을 또 팔게 된다. 파일을 고쳐 쓰는 도중에 꺼지면 파일 자체가 반쯤 쓰인 채 남을 수도 있다(운영체제 쪽 이야기는 OSBook의 <a href="../../os/chapters/crash.html">장애와 일관성</a>을 보라).</p>
+<pre class="codebox"><span class="k">BEGIN</span>;
+<span class="k">INSERT INTO</span> orders      <span class="k">VALUES</span> (<span class="n">133</span>, <span class="n">5</span>, <span class="s">'2025-06-30'</span>, <span class="s">'paid'</span>);
+<span class="k">INSERT INTO</span> order_items <span class="k">VALUES</span> (<span class="n">133</span>, <span class="n">7</span>, <span class="n">2</span>, <span class="n">15000</span>);
+<span class="k">INSERT INTO</span> order_items <span class="k">VALUES</span> (<span class="n">133</span>, <span class="n">3</span>, <span class="n">1</span>, <span class="n">32000</span>);
+<span class="k">UPDATE</span> stock <span class="k">SET</span> qty = qty - <span class="n">2</span> <span class="k">WHERE</span> book_id = <span class="n">7</span> <span class="k">AND</span> warehouse_id = <span class="n">1</span>;
+<span class="k">UPDATE</span> stock <span class="k">SET</span> qty = qty - <span class="n">1</span> <span class="k">WHERE</span> book_id = <span class="n">3</span> <span class="k">AND</span> warehouse_id = <span class="n">1</span>;
+<span class="k">COMMIT</span>;                     <span class="c">-- 여기까지 와야 다섯 쓰기가 한꺼번에 확정된다</span></pre>
+    <p>DBMS에서는 이 다섯 쓰기를 <span class="term">트랜잭션</span><span class="en">(transaction)</span> 하나로 묶는다. 트랜잭션은 <b>전부 반영되거나 하나도 반영되지 않는</b> 작업 단위다. <code>COMMIT</code>이 기록되기 전에 꺼지면 다시 켤 때 DBMS가 로그를 보고 반쯤 된 쓰기를 모두 되돌린다. 주문은 실패하지만 데이터는 앞뒤가 맞는 상태로 남는다. 이 성질을 원자성이라 하고, 로그로 이를 구현하는 방법은 <a href="recovery.html">18장</a>에서 배운다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">트랜잭션으로 묶었는데 다섯 쓰기를 모두 마치고 COMMIT 직전에 꺼졌다. 다시 켜면 주문 133은?</p><p class="wi-hint">아래 시뮬레이터에서 방식을 ‘트랜잭션’으로 두고 꺼지는 시점을 5로 옮겨 보자.</p><div class="opts">
+      <button class="opt">있다. 쓰기는 다섯 번 모두 끝났다</button><button class="opt" data-correct>없다. 커밋되지 않은 쓰기는 모두 되돌려진다</button><button class="opt">주문만 있고 재고는 되돌려진다</button>
+    </div><div class="quiz-exp">트랜잭션의 경계는 COMMIT이다. 쓰기를 몇 번 했든 COMMIT이 로그에 남기 전에 꺼지면 회복 과정이 그 트랜잭션을 통째로 취소한다. 반대로 COMMIT이 끝났다고 알린 뒤 꺼지면 다섯 쓰기는 모두 남아 있어야 한다. 이것이 지속성이다.</div></div>
+
+    <div class="sim" id="sim-crash">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>주문 처리 중 전원이 나가면: 한 줄씩 쓰기 vs 트랜잭션</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>쓰는 방식</span><div class="seg" id="cr-mode"><button data-value="file" class="on">한 줄씩 바로 쓰기</button><button data-value="txn">트랜잭션(BEGIN … COMMIT)</button></div></div>
+        <label class="ctrl"><span>꺼지는 시점: 쓰기 <output id="cr-k-out"></output></span><input type="range" id="cr-k" min="0" max="6" value="3"></label>
+      </div>
+      <div class="cr-steps" id="cr-steps"></div>
+      <div class="sim-panel" id="cr-view"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">주문 133 / 주문 상품</span><span class="v" id="cr-o1">—</span></div>
+        <div class="stat"><span class="k">이천 창고 재고(책 7, 책 3)</span><span class="v" id="cr-o2">—</span></div>
+        <div class="stat"><span class="k">앞뒤가 안 맞는 곳</span><span class="v" id="cr-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 한 줄씩 쓰기에서 꺼지는 시점을 1~4로 옮기면 “주문은 있는데 상품이 없다”, “팔린 책의 재고가 그대로다” 같은 문제가 생긴다. 0(시작 전)과 5(모두 끝)만 멀쩡하다. ② 트랜잭션 방식에서는 0~5 어디서 꺼져도 다시 켠 뒤의 상태가 처음과 같고, 6(COMMIT 뒤)에서만 주문이 남는다. <b>모형:</b> 쓰기 한 번은 원자적으로 디스크에 반영된다고 가정한다(실제로는 이것도 DBMS가 보장해야 한다). 검사는 재고 감소량과 주문 수량을 실제 질의로 맞춰 본다.</div>
+    </div>
+  </section>
+
+  <section id="dbms">
+    <h2>DBMS가 맡는 일</h2>
+    <p>이제 용어를 정리하자. <span class="term">데이터베이스</span><span class="en">(database)</span>는 한 조직이 함께 쓰려고 모아 둔, 서로 관련된 데이터의 모음이다. <span class="term">데이터베이스 관리 시스템</span><span class="en">(database management system, DBMS)</span>은 데이터베이스를 정의하고, 저장하고, 질의하고, 고치고, 지켜 주는 소프트웨어다. PostgreSQL, MySQL, SQLite, Oracle Database, Microsoft SQL Server가 널리 쓰이는 관계형 DBMS다. 흔히 둘을 묶어 그냥 “데이터베이스”라고 부르지만, 이 책에서는 데이터(데이터베이스)와 그것을 다루는 프로그램(DBMS)을 구분해서 쓴다.</p>
+    <p>앞 절의 문제들에 대응해 DBMS가 맡는 일은 다음과 같다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>일</th><th>내용</th><th>파일이었다면</th></tr></thead>
+      <tbody>
+        <tr><td>데이터 정의</td><td>표·열·자료형·제약을 선언하고 카탈로그에 보관한다</td><td>형식은 프로그램 코드 속에 흩어진다</td></tr>
+        <tr><td>질의와 갱신</td><td>선언적 언어로 묻고 고친다. 실행 방법은 DBMS가 고른다</td><td>질문마다 읽는 순서까지 짠다</td></tr>
+        <tr><td>무결성 검사</td><td>기본 키·외래 키·CHECK 같은 제약을 어기는 쓰기를 거절한다</td><td>재고 칸에 “열 권”이 들어가도 막을 수 없다</td></tr>
+        <tr><td>동시성 제어</td><td>여럿이 동시에 써도 하나씩 한 것과 같은 결과가 되게 한다</td><td>나중 저장이 이긴다</td></tr>
+        <tr><td>회복</td><td>장애가 나도 커밋된 것은 남고, 커밋되지 않은 것은 사라진다</td><td>반쯤 쓴 파일이 남는다</td></tr>
+        <tr><td>보안과 권한</td><td>사용자마다 표·열·행 단위로 읽기·쓰기 권한을 준다</td><td>파일 전체를 열거나 못 열거나</td></tr>
+        <tr><td>효율</td><td>인덱스·버퍼·실행 계획으로 큰 데이터에서도 빨리 찾는다</td><td>매번 파일을 처음부터 끝까지 읽는다</td></tr>
+      </tbody>
+    </table></div>
+    <p>권한 이야기를 하나만 보자. 배송 담당에게 이름과 도시만 보여 주려면 그 열만 고른 <b>뷰</b>를 만들고 뷰에만 읽기 권한을 준다. 아래는 PostgreSQL 문법이다(이 책의 시뮬레이터 엔진은 사용자와 권한을 다루지 않는다).</p>
+<pre class="codebox"><span class="k">CREATE VIEW</span> shipping_members <span class="k">AS</span>
+  <span class="k">SELECT</span> member_id, name, city <span class="k">FROM</span> members;      <span class="c">-- 전화번호·이메일은 뺀다</span>
+<span class="k">CREATE ROLE</span> shipper <span class="k">LOGIN</span>;
+<span class="k">GRANT SELECT ON</span> shipping_members <span class="k">TO</span> shipper;     <span class="c">-- members 표 자체에는 권한이 없다</span></pre>
+    <div class="callout warn"><strong>DBMS가 모든 것을 막아 주지는 않는다</strong><p>DBMS는 선언한 제약만 검사하고, 고른 격리 수준만큼만 끼어들기를 막는다. “재고는 음수가 될 수 없다”를 선언하지 않으면 음수 재고도 받아들인다. 회원 주소를 주문마다 복사하도록 표를 설계하면 DBMS 안에서도 주소는 갈라진다. 도구가 주는 보장과 설계자가 져야 할 책임을 구분하는 것이 이 책의 큰 줄기다.</p></div>
+  </section>
+
+  <section id="schema">
+    <h2>데이터 모델, 스키마, 인스턴스</h2>
+    <p>데이터를 어떤 모양으로 보고 어떤 연산으로 다룰지 정한 틀을 <span class="term">데이터 모델</span><span class="en">(data model)</span>이라고 한다. 이 책의 대부분을 차지하는 <b>관계형 모델</b>은 모든 데이터를 이름 붙은 열을 가진 표(릴레이션)로 보고, 표를 입력받아 표를 내놓는 연산으로 다룬다(<a href="relational.html">2장</a>, <a href="algebra.html">3장</a>). 이 밖에 키 하나로 값 하나를 찾는 키-값 모델, JSON 같은 중첩 문서를 저장하는 문서 모델, 정점과 간선으로 관계를 따라가는 그래프 모델이 있다(<a href="nosql.html">22장</a>).</p>
+    <p>데이터 모델 안에서 “이 데이터베이스에는 어떤 표가 있고, 각 표에는 어떤 열이 어떤 자료형으로 있으며, 어떤 제약을 지켜야 하는가”를 적은 설계도가 <span class="term">스키마</span><span class="en">(schema)</span>다. 어느 한 순간 데이터베이스에 실제로 들어 있는 행들의 모음은 <span class="term">인스턴스</span><span class="en">(instance)</span>다. 스키마는 드물게 바뀌고, 인스턴스는 주문이 들어올 때마다 바뀐다. 프로그래밍에 빗대면 스키마는 클래스 정의, 인스턴스는 지금 메모리에 있는 객체들이다. 다만 이 비유는 한 군데서 어긋난다. 데이터베이스의 스키마는 데이터가 이미 들어 있는 채로 <code>ALTER TABLE</code>로 고칠 수 있고, 그때 DBMS가 기존 행을 새 스키마에 맞춰 준다.</p>
+    <p>스키마는 <span class="term">데이터 정의 언어</span><span class="en">(data definition language, DDL)</span>로 쓰고, 인스턴스는 <span class="term">데이터 조작 언어</span><span class="en">(data manipulation language, DML)</span>로 읽고 고친다. SQL에서 <code>CREATE</code>·<code>ALTER</code>·<code>DROP</code>이 DDL, <code>SELECT</code>·<code>INSERT</code>·<code>UPDATE</code>·<code>DELETE</code>가 DML이다. 책다락 미니의 회원 표 스키마는 다음과 같다.</p>
+<pre class="codebox"><span class="k">CREATE TABLE</span> members (
+  member_id <span class="k">INTEGER PRIMARY KEY</span>,
+  name      <span class="k">VARCHAR</span>(<span class="n">20</span>) <span class="k">NOT NULL</span>,
+  email     <span class="k">VARCHAR</span>(<span class="n">50</span>) <span class="k">UNIQUE</span>,
+  phone     <span class="k">VARCHAR</span>(<span class="n">20</span>),
+  city      <span class="k">VARCHAR</span>(<span class="n">10</span>) <span class="k">NOT NULL</span>,
+  joined_at <span class="k">DATE NOT NULL</span>,
+  grade     <span class="k">VARCHAR</span>(<span class="n">10</span>) <span class="k">NOT NULL DEFAULT</span> <span class="s">'일반'</span> <span class="k">CHECK</span> (grade <span class="k">IN</span> (<span class="s">'일반'</span>, <span class="s">'실버'</span>, <span class="s">'골드'</span>))
+);</pre>
+    <p>스키마의 정의는 DBMS 안의 <span class="term">카탈로그</span><span class="en">(catalog)</span>에 저장된다. 카탈로그도 표이므로 질의할 수 있다. 파일 시절에는 “세 번째 칸이 가격”이라는 사실이 프로그램 코드 안에만 있었다면, 이제는 데이터베이스가 스스로 자기 모양을 안다.</p>
+
+    <div class="sim" id="sim-schema">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>스키마와 인스턴스: 무엇이 바뀌는가</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>표</span><div class="seg" id="sc-table"><button data-value="members" class="on">members</button><button data-value="books">books</button><button data-value="orders">orders</button></div></div>
+        <div class="btn-row"><button class="btn" id="sc-ins">행 넣기(INSERT)</button><button class="btn" id="sc-del">첫 행 지우기(DELETE)</button><button class="btn" id="sc-bad">규칙을 어기는 행 넣기</button><button class="btn" id="sc-alter">열 더하기(ALTER TABLE)</button><button class="btn" id="sc-reset">처음으로</button></div>
+      </div>
+      <div class="sim-panel"><div class="vars" id="sc-last" style="border-top:0;padding:0 0 8px"></div><pre class="plan" id="sc-ddl"></pre><div id="sc-rows"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">스키마 변경 횟수</span><span class="v" id="sc-o1">—</span></div>
+        <div class="stat"><span class="k">인스턴스 변경 횟수</span><span class="v" id="sc-o2">—</span></div>
+        <div class="stat"><span class="k">지금 행 수</span><span class="v" id="sc-o3">—</span></div>
+        <div class="stat"><span class="k">거절된 문장</span><span class="v" id="sc-o4">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 행을 넣고 지우면 위의 CREATE TABLE(스키마)은 그대로이고 아래 행(인스턴스)만 바뀐다. ② 열을 더하면 스키마가 바뀌고, 이미 있던 행에는 새 열이 NULL로 채워진다. ③ ‘규칙을 어기는 행’은 CHECK나 NOT NULL을 어기므로 DBMS가 거절한다. 스키마가 인스턴스가 될 수 있는 모양을 정한다. ④ members의 첫 행(회원 1)은 주문이 있어 지울 수 없다. 외래 키가 막는다(<a href="relational.html">2장</a>). <b>모형:</b> 모든 문장은 <code>DB.sql</code>이 책다락 미니의 사본에서 실제로 실행한다.</div>
+    </div>
+  </section>
+
+  <section id="independence">
+    <h2>3단계 구조와 데이터 독립성</h2>
+    <p>파일 시절의 배송 프로그램은 <code>members.csv</code>의 다섯 번째 칸이 도시라는 것을 알고 있었다. 누군가 파일에 칸을 하나 끼워 넣으면 배송 프로그램은 이메일 주소를 도시로 읽는다. 저장 방식을 바꾸는 사람과 데이터를 쓰는 사람이 서로의 사정을 다 알아야 하는 셈이다. 데이터베이스는 이 결합을 끊기 위해 데이터를 세 단계로 나누어 본다. 1970년대 미국 표준 위원회 ANSI/SPARC가 정리해 흔히 ANSI/SPARC 3단계 구조라고 부른다.</p>
+    <ul>
+      <li><span class="term">외부 스키마</span><span class="en">(external schema)</span>: 사용자나 응용 하나가 보는 데이터의 모습. 배송팀은 이름과 도시만, 분석팀은 월별 매출만 본다. SQL에서는 주로 뷰로 만든다.</li>
+      <li><span class="term">개념 스키마</span><span class="en">(conceptual schema)</span>: 조직 전체의 데이터를 논리적으로 정의한 것. 어떤 표와 열, 키와 제약이 있는지. 앞 절의 CREATE TABLE이 여기에 해당한다. 논리 스키마라고도 한다.</li>
+      <li><span class="term">내부 스키마</span><span class="en">(internal schema)</span>: 데이터가 디스크에 실제로 놓이는 방식. 페이지 배치, 인덱스, 압축, 파일 나누기. 물리 스키마라고도 한다.</li>
+    </ul>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 330" style="min-width:560px" role="img" aria-label="외부 단계의 여러 뷰, 개념 단계의 표 정의, 내부 단계의 저장 구조를 위아래로 놓고, 단계 사이의 사상이 논리적·물리적 데이터 독립성을 준다는 것을 보인 그림">
+        <text x="14" y="48" class="t" style="font-weight:700">외부 단계</text>
+        <rect x="120" y="22" width="170" height="52" rx="8" class="f-acc-soft s-acc"/><text x="205" y="44" text-anchor="middle" class="t" style="font-size:13px">배송팀 뷰</text><text x="205" y="63" text-anchor="middle" class="t-dim" style="font-size:11.5px">이름 · 도시 · 주문 번호</text>
+        <rect x="304" y="22" width="170" height="52" rx="8" class="f-acc-soft s-acc"/><text x="389" y="44" text-anchor="middle" class="t" style="font-size:13px">분석팀 뷰</text><text x="389" y="63" text-anchor="middle" class="t-dim" style="font-size:11.5px">월 · 분류 · 매출 합계</text>
+        <rect x="488" y="22" width="170" height="52" rx="8" class="f-acc-soft s-acc"/><text x="573" y="44" text-anchor="middle" class="t" style="font-size:13px">회원 앱</text><text x="573" y="63" text-anchor="middle" class="t-dim" style="font-size:11.5px">내 주문 내역</text>
+        <line x1="205" y1="74" x2="300" y2="140" class="s-line" stroke-width="1.5"/><line x1="389" y1="74" x2="389" y2="140" class="s-line" stroke-width="1.5"/><line x1="573" y1="74" x2="478" y2="140" class="s-line" stroke-width="1.5"/>
+        <text x="14" y="172" class="t" style="font-weight:700">개념 단계</text>
+        <rect x="120" y="140" width="538" height="56" rx="8" class="f-acc2-soft s-acc2"/>
+        <text x="389" y="164" text-anchor="middle" class="t-mono" style="font-size:12.5px">members · books · orders · order_items · reviews …</text>
+        <text x="389" y="184" text-anchor="middle" class="t-dim" style="font-size:11.5px">열 이름과 자료형 · 기본 키와 외래 키 · CHECK 제약</text>
+        <line x1="389" y1="196" x2="389" y2="250" class="s-line" stroke-width="1.5"/>
+        <text x="14" y="282" class="t" style="font-weight:700">내부 단계</text>
+        <rect x="120" y="250" width="538" height="56" rx="8" class="f-elev s-line"/>
+        <text x="389" y="274" text-anchor="middle" class="t" style="font-size:12.5px">8 KB 페이지 · 힙 파일 · B+트리 인덱스 · 행 배치와 압축</text>
+        <text x="389" y="294" text-anchor="middle" class="t-dim" style="font-size:11.5px">9~12장</text>
+        <path d="M672 50 H690 V168 H672" class="s-acc" fill="none" stroke-width="1.8"/>
+        <text x="698" y="100" class="t-acc" style="font-size:12px;font-weight:700">논리적</text><text x="698" y="117" class="t-acc" style="font-size:12px;font-weight:700">데이터</text><text x="698" y="134" class="t-acc" style="font-size:12px;font-weight:700">독립성</text>
+        <path d="M672 176 H690 V278 H672" class="s-acc2" fill="none" stroke-width="1.8"/>
+        <text x="698" y="218" class="t" style="font-size:12px;font-weight:700">물리적</text><text x="698" y="235" class="t" style="font-size:12px;font-weight:700">데이터</text><text x="698" y="252" class="t" style="font-size:12px;font-weight:700">독립성</text>
+      </svg></div>
+      <figcaption><b>그림 1-2.</b> 3단계 구조. 단계 사이에는 사상(mapping)이 있어서, 한 단계를 바꾸고 사상만 고치면 위 단계는 그대로다. 개념 단계를 바꿔도 외부 단계가 그대로인 것이 논리적 데이터 독립성, 내부 단계를 바꿔도 개념 단계가 그대로인 것이 물리적 데이터 독립성이다.</figcaption>
+    </figure>
+    <p>단계 사이에는 <b>사상</b><span class="en">(mapping)</span>이 있다. 외부 스키마의 뷰는 개념 스키마의 표로 정의되고, 개념 스키마의 표는 내부 스키마의 파일과 인덱스로 구현된다. 그래서 다음 두 가지 독립성이 생긴다.</p>
+    <ul>
+      <li><span class="term">물리적 데이터 독립성</span><span class="en">(physical data independence)</span>: 인덱스를 더하거나, 행을 다른 순서로 다시 저장하거나, 파일을 여러 디스크로 나눠도 개념 스키마와 응용은 바뀌지 않는다. 관계형 DBMS는 이것을 거의 완전하게 지켜 준다. 바뀌는 것은 속도뿐이다.</li>
+      <li><span class="term">논리적 데이터 독립성</span><span class="en">(logical data independence)</span>: 표에 열을 더하거나 표를 둘로 나눠도, 뷰로 옛 모습을 다시 만들어 주면 응용은 바뀌지 않는다. 이쪽은 부분적으로만 지켜진다. 열을 지우면 그 열을 쓰던 응용은 고쳐야 한다.</li>
+    </ul>
+    <p>응용이 어떻게 질의를 쓰느냐에 따라서도 독립성의 크기가 달라진다. <code>SELECT *</code>는 표의 열 목록에 그대로 묶이므로 열을 더하거나 순서를 바꾸면 결과 모양이 달라진다. <code>ORDER BY</code> 없이 <code>LIMIT</code>으로 앞의 몇 행을 가져오는 응용은 저장 순서에 묶인다. SQL은 ORDER BY가 없으면 행 순서를 보장하지 않으므로, 행을 다시 저장하는 물리적 변경만으로도 결과가 달라질 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">members 표의 열 순서를 (member_id, name, grade, city, …)로 바꿔 다시 만들었다. 다음 중 결과가 달라지는 응용은?</p><p class="wi-hint">아래 시뮬레이터에서 ‘열 순서 바꾸기’를 골라 확인하자.</p><div class="opts">
+      <button class="opt">SELECT name, city FROM members WHERE grade = '골드' ORDER BY member_id</button><button class="opt" data-correct>CSV로 내려받아 다섯 번째 칸을 도시로 읽는 프로그램</button><button class="opt">둘 다 그대로다</button>
+    </div><div class="quiz-exp">SQL 질의는 열을 이름으로 가리키므로 열 순서와 상관없다. 열 위치로 읽는 프로그램은 다섯 번째 칸이 이제 이메일이므로 이메일을 도시로 읽는다. SELECT *로 모든 열을 받아 쓰는 관리 화면도 결과 모양이 바뀐다.</div></div>
+
+    <div class="sim" id="sim-indep">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>스키마를 바꾸면 응용은 버티는가</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>바꾸는 것</span><div class="seg" id="ix-change"><button data-value="idx" class="on">인덱스 만들기</button><button data-value="reorder">행 다시 저장</button><button data-value="addcol">열 더하기</button><button data-value="colorder">열 순서 바꾸기</button><button data-value="splitview">표 나누고 뷰</button><button data-value="split">표 나누기(뷰 없음)</button></div></div>
+      </div>
+      <div class="vars" id="ix-desc"></div>
+      <div class="sim-panel"><div class="table-wrap"><table id="ix-table">
+        <thead><tr><th>응용</th><th>질의</th><th>바꾼 뒤</th></tr></thead><tbody id="ix-body"></tbody>
+      </table></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">바뀐 단계</span><span class="v" id="ix-o1">—</span></div>
+        <div class="stat"><span class="k">그대로 / 달라짐 / 오류</span><span class="v" id="ix-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 인덱스와 행 다시 저장은 내부 단계의 변경이다. ORDER BY 없이 LIMIT을 쓰는 응용만 영향을 받는다. ② 열 더하기와 열 순서 바꾸기는 이름으로 열을 고르는 응용에는 영향이 없고, SELECT *와 열 위치로 읽는 프로그램이 흔들린다. ③ 연락처를 다른 표로 떼어 낸 뒤 옛 이름의 뷰를 만들면 모든 응용이 그대로다. 뷰를 만들지 않으면 이메일 응용이 오류로 멈춘다. <b>모형:</b> 변경과 응용 질의는 모두 <code>DB.sql</code>로 실제로 실행하고, 결과를 바꾸기 전과 비교한다(ORDER BY가 있는 응용은 순서까지 비교).</div>
+    </div>
+    <p>논리적 데이터 독립성을 지키는 실무 습관은 단순하다. 응용에서는 필요한 열을 이름으로 쓰고, 순서가 필요하면 ORDER BY를 쓰며, 표 구조를 크게 바꿀 때는 옛 모습을 뷰로 남겨 두고 응용을 천천히 옮긴다. 운영 중인 서비스의 스키마를 바꾸는 방법은 <a href="apps.html">23장</a>에서 다룬다. 이제 직접 판정해 보자.</p>
+
+    <div class="sim" id="sim-indepq">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 변경 뒤에 응용은 어떻게 되는가</h3></div>
+      <div class="pq-q" id="iq-q"></div>
+      <div class="sim-controls">
+        <div class="btn-row"><button class="btn" id="iq-same">결과 그대로</button><button class="btn" id="iq-diff">결과가 달라진다</button><button class="btn" id="iq-error">오류로 멈춘다</button></div>
+        <div class="btn-row"><button class="btn" id="iq-hint">힌트</button><button class="btn primary" id="iq-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="iq-msg">변경과 응용을 읽고 세 가지 중 하나를 고르자.</div>
+      <div class="sim-panel" id="iq-detail"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="iq-o1">—</span></div>
+        <div class="stat"><span class="k">이 변경의 단계</span><span class="v" id="iq-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 변경 하나와 응용 하나가 나온다. 변경을 책다락 미니의 사본에 실제로 적용한 뒤 응용을 다시 돌려, 바꾸기 전 결과와 같은지(ORDER BY가 있으면 순서까지), 달라졌는지, 오류가 나는지 비교해 채점한다. 답을 고르면 두 결과를 보여 준다. 힌트는 변경이 어느 단계인지와 응용이 무엇에 묶여 있는지를 알려 준다.</div>
+    </div>
+  </section>
+
+  <section id="declarative">
+    <h2>선언적 질의: 무엇을, 그리고 어떻게</h2>
+    <p>앞의 파이썬 프로그램과 SQL 문장을 다시 비교해 보자. 파이썬 프로그램은 <b>어떻게</b> 답을 구할지 적었다. 회원 파일을 먼저 읽어 집합을 만들고, 주문 파일을 처음부터 끝까지 읽으며 집합에 있는지 확인한다. SQL은 <b>무엇을</b> 원하는지만 적었다. 회원과 주문을 회원 번호로 잇고, 서울 골드 회원만 남겨, 회원별로 세라. 이런 언어를 <span class="term">선언적 질의 언어</span><span class="en">(declarative query language)</span>라고 한다. 어떤 순서로 어떤 표를 읽고 어떤 알고리즘으로 이을지는 DBMS가 정하고, 그 결과를 <span class="term">실행 계획</span><span class="en">(execution plan)</span>이라고 한다.</p>
+    <p>그것이 왜 중요할까? 같은 질문에도 좋은 방법은 데이터에 따라 다르다. 회원이 12명이면 무엇을 해도 빠르지만 1,200,000명이면 인덱스로 서울 골드 회원만 골라 읽는 편이 낫고, 골드 회원이 절반이라면 전체를 읽는 편이 낫다. 프로그램에 방법을 박아 두면 데이터가 자랄 때마다 프로그램을 고쳐야 한다. 선언적 질의에서는 DBMS가 통계를 보고 그때그때 방법을 다시 고른다(<a href="optimizer.html">14장</a>). 이 생각은 IBM의 System R 연구에서 관계형 언어 SEQUEL(1974년, 나중의 SQL)과 비용 기반 최적화로 구현되었다.</p>
+    <p>아래 시뮬레이터에서 SQL을 고쳐 돌리면, 결과와 함께 DBMS가 고른 실행 계획과 실제로 읽은 행 수가 나온다. 예를 들어 서울 회원별 주문 수를 구하는 기본 질의에서 엔진은 서울 회원 5명만 먼저 걸러 주문 32건과 해시 조인으로 잇는다. 같은 회원 번호끼리만 비교하므로 실제로 비교한 쌍은 15쌍이고, 모든 쌍을 비교하는 중첩 루프였다면 160쌍이었다. 질의 문장에는 해시도, 거르는 순서도 쓰지 않았다.</p>
+
+    <div class="sim" id="sim-decl">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>무엇을 묻고, DBMS는 어떻게 답하나</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예제 질문</span><div class="seg" id="dq-pre"><button data-value="0" class="on">서울 회원별 주문 수</button><button data-value="1">평점 평균 4.5 이상인 책</button><button data-value="2">주문이 없는 회원</button><button data-value="3">출판사별 책 수</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="dq-sql" spellcheck="false" rows="5">SELECT m.name, COUNT(*) AS orders
+FROM members m JOIN orders o ON o.member_id = m.member_id
+WHERE m.city = '서울'
+GROUP BY m.name
+ORDER BY orders DESC, m.name;</textarea>
+        <div class="btn-row" style="margin-top:8px"><button class="btn primary" id="dq-run">실행</button></div>
+        <div id="dq-out"></div>
+        <pre class="plan" id="dq-plan"></pre>
+      </div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="dq-o1">—</span></div>
+        <div class="stat"><span class="k">표에서 읽은 행</span><span class="v" id="dq-o2">—</span></div>
+        <div class="stat"><span class="k">조인 비교 쌍(실제 / 중첩 루프였다면)</span><span class="v" id="dq-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① WHERE 조건을 지우거나 <code>'부산'</code>으로 바꾸면 계획의 행 수와 비교 쌍이 어떻게 변하는지 보자. ② 일부러 틀린 SQL(예: <code>SELEC</code>, 없는 열 이름)을 넣으면 오류 위치를 알려 준다. ③ 주문이 없는 회원은 NOT EXISTS로도, LEFT JOIN으로도 쓸 수 있다. 다르게 써도 결과가 같다는 것이 선언적 언어의 특징이다(<a href="join.html">5장</a>). <b>모형:</b> 이 책의 엔진은 PostgreSQL 문법의 부분 집합을 메모리에서 실행한다. 계획의 ‘예상’은 교과서식 추정, ‘실제’는 실행해 센 값이다.</div>
+    </div>
+    <div class="callout tip"><strong>SQL은 쓴 순서대로 실행되지 않는다</strong><p>SQL 문장은 SELECT로 시작하지만 논리적으로는 FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY → LIMIT 순서로 처리된다고 보고 의미를 정한다(<a href="sql.html">4장</a>). 실제 실행 순서는 그와도 다를 수 있다. 결과가 같은 한 옵티마이저는 조건을 조인 아래로 내리거나 조인 순서를 바꾼다.</p></div>
+  </section>
+
+  <section id="system">
+    <h2>DBMS의 구성 요소와 사람들</h2>
+    <p>질의 하나가 DBMS 안에서 지나가는 길을 따라가 보자. 문장이 들어오면 <b>질의 처리기</b>가 문법을 검사하고(파서), 카탈로그를 보고 표와 열 이름을 확인한 뒤, 가능한 실행 계획 중 비용이 가장 낮아 보이는 것을 고르고(최적화기), 계획을 실행한다(실행기). 실행기가 행을 달라고 하면 <b>저장 관리자</b>가 필요한 페이지를 디스크에서 메모리의 버퍼 풀로 올리고, 인덱스를 따라 원하는 행을 찾는다. 갱신이라면 <b>트랜잭션 관리자</b>가 다른 트랜잭션과 부딪히지 않게 잠금이나 버전을 관리하고, 바뀐 내용을 로그에 먼저 적어 장애가 나도 되살릴 수 있게 한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 360" style="min-width:560px" role="img" aria-label="응용이 보낸 SQL이 질의 처리기의 파서, 최적화기, 실행기를 거쳐 저장 관리자와 트랜잭션 관리자로 내려가고, 맨 아래 디스크에 데이터 파일, 인덱스, 로그, 카탈로그가 있는 DBMS 구성도">
+        <rect x="250" y="10" width="300" height="38" rx="8" class="f-acc-soft s-acc"/><text x="400" y="34" text-anchor="middle" class="t">응용 프로그램 · 사용자 (SQL)</text>
+        <line x1="400" y1="48" x2="400" y2="70" class="s-line" stroke-width="1.5"/>
+        <rect x="40" y="70" width="720" height="78" rx="10" class="f-surface s-line"/>
+        <text x="56" y="92" class="t" style="font-weight:700">질의 처리기</text>
+        <rect x="120" y="102" width="150" height="34" rx="6" class="f-elev s-line"/><text x="195" y="124" text-anchor="middle" class="t" style="font-size:13px">파서 · 검사</text>
+        <rect x="325" y="102" width="150" height="34" rx="6" class="f-elev s-line"/><text x="400" y="124" text-anchor="middle" class="t" style="font-size:13px">최적화기 (14장)</text>
+        <rect x="530" y="102" width="150" height="34" rx="6" class="f-elev s-line"/><text x="605" y="124" text-anchor="middle" class="t" style="font-size:13px">실행기 (13장)</text>
+        <line x1="270" y1="119" x2="321" y2="119" class="s-line" stroke-width="1.5"/><polygon points="325,119 317,115 317,123" style="fill:var(--text-dim)"/>
+        <line x1="475" y1="119" x2="526" y2="119" class="s-line" stroke-width="1.5"/><polygon points="530,119 522,115 522,123" style="fill:var(--text-dim)"/>
+        <line x1="230" y1="148" x2="230" y2="172" class="s-line" stroke-width="1.5"/><line x1="570" y1="148" x2="570" y2="172" class="s-line" stroke-width="1.5"/>
+        <rect x="40" y="172" width="370" height="98" rx="10" class="f-acc2-soft s-acc2"/>
+        <text x="56" y="194" class="t" style="font-weight:700">저장 관리자</text>
+        <rect x="56" y="206" width="160" height="50" rx="6" class="f-elev s-line"/><text x="136" y="227" text-anchor="middle" class="t" style="font-size:13px">버퍼 관리자</text><text x="136" y="245" text-anchor="middle" class="t-dim" style="font-size:11.5px">9장</text>
+        <rect x="232" y="206" width="162" height="50" rx="6" class="f-elev s-line"/><text x="313" y="227" text-anchor="middle" class="t" style="font-size:13px">파일 · 인덱스 관리자</text><text x="313" y="245" text-anchor="middle" class="t-dim" style="font-size:11.5px">9~12장</text>
+        <rect x="430" y="172" width="330" height="98" rx="10" class="f-acc-soft s-acc"/>
+        <text x="446" y="194" class="t" style="font-weight:700">트랜잭션 관리자</text>
+        <rect x="446" y="206" width="146" height="50" rx="6" class="f-elev s-line"/><text x="519" y="227" text-anchor="middle" class="t" style="font-size:13px">동시성 제어</text><text x="519" y="245" text-anchor="middle" class="t-dim" style="font-size:11.5px">15~17장</text>
+        <rect x="602" y="206" width="146" height="50" rx="6" class="f-elev s-line"/><text x="675" y="227" text-anchor="middle" class="t" style="font-size:13px">회복 관리자</text><text x="675" y="245" text-anchor="middle" class="t-dim" style="font-size:11.5px">18장</text>
+        <line x1="225" y1="270" x2="225" y2="296" class="s-line" stroke-width="1.5"/><line x1="595" y1="270" x2="595" y2="296" class="s-line" stroke-width="1.5"/>
+        <rect x="40" y="296" width="720" height="52" rx="10" class="f-elev s-line"/>
+        <text x="400" y="318" text-anchor="middle" class="t" style="font-weight:700">디스크</text>
+        <text x="400" y="338" text-anchor="middle" class="t-mono t-dim" style="font-size:12px">데이터 파일 · 인덱스 · 로그 · 카탈로그</text>
+      </svg></div>
+      <figcaption><b>그림 1-3.</b> DBMS의 구성 요소. 질의 처리기는 SQL을 실행 계획으로 바꿔 실행하고, 저장 관리자는 페이지를 디스크와 메모리 사이로 옮기며, 트랜잭션 관리자는 동시에 도는 작업을 조율하고 장애에 대비해 로그를 남긴다. 괄호 안은 이 책에서 다루는 장이다.</figcaption>
+    </figure>
+    <p>데이터베이스 주변에는 여러 역할이 있다. <span class="term">데이터베이스 관리자</span><span class="en">(database administrator, DBA)</span>는 DBMS를 설치·설정하고 백업과 권한, 성능을 관리한다. 데이터베이스 설계자는 요구 사항에서 표와 제약을 정한다(<a href="er.html">7장</a>, <a href="normal.html">8장</a>). 응용 프로그래머는 SQL을 담은 프로그램을 짜고(<a href="apps.html">23장</a>), 분석가는 SQL로 직접 질문을 던진다. 작은 팀에서는 한 사람이 이 역할을 다 맡는다. 이 책은 그 한 사람이 각 역할에서 내려야 할 판단을 돕는 것을 목표로 한다.</p>
+    <h3>데이터베이스의 종류</h3>
+    <p>관계형 DBMS가 이 책의 중심이지만, 다른 모델을 쓰는 시스템도 많다. 처음에는 관계형으로 시작하고 필요가 분명할 때 다른 모델을 더하는 것이 보통이다. 고르는 판단은 <a href="nosql.html">22장</a>에서 자세히 한다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>종류</th><th>데이터의 모양</th><th>잘 맞는 일</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td>관계형</td><td>열 이름이 있는 표, 키로 잇는다</td><td>주문·회계처럼 정확성과 다양한 질의가 중요한 일</td><td>PostgreSQL, MySQL, SQLite</td></tr>
+        <tr><td>키-값</td><td>키 하나 → 값 하나</td><td>세션, 캐시, 장바구니</td><td>Redis</td></tr>
+        <tr><td>문서</td><td>JSON 같은 중첩 문서</td><td>모양이 자주 바뀌는 상품 정보, 한 번에 읽는 묶음</td><td>MongoDB</td></tr>
+        <tr><td>와이드 컬럼</td><td>파티션 키로 나눈 넓은 행</td><td>쓰기가 아주 많은 기록</td><td>Cassandra</td></tr>
+        <tr><td>그래프</td><td>정점과 간선</td><td>“친구의 친구”처럼 관계를 여러 번 따라가는 질의</td><td>Neo4j</td></tr>
+        <tr><td>분석용(열 저장)</td><td>열마다 따로 저장한 표</td><td>수억 행을 훑는 집계(<a href="olap.html">21장</a>)</td><td>ClickHouse, DuckDB</td></tr>
+      </tbody>
+    </table></div>
+    <p>파일이 늘 틀린 선택은 아니다. 한 사람이 혼자 쓰고, 통째로 읽고 통째로 쓰며, 잃어도 다시 만들 수 있는 데이터라면 파일이 단순하고 좋다. 판단은 다음 순서로 한다.</p>
+    <ol class="steps-box">
+      <li><b>여럿이 동시에 쓰는가?</b> 사람이든 프로그램이든 둘 이상이 같은 데이터를 고친다면 동시성 제어가 필요하다. DBMS를 쓴다.</li>
+      <li><b>쓰기 도중 장애가 나면 곤란한가?</b> 여러 곳을 함께 고쳐야 앞뒤가 맞는 데이터(주문과 재고, 이체)라면 트랜잭션이 필요하다.</li>
+      <li><b>질문이 미리 정해져 있지 않은가?</b> 새 질문이 자주 생기면 선언적 질의 언어가 개발 시간을 줄인다.</li>
+      <li><b>데이터가 메모리보다 커질 수 있는가?</b> 일부만 골라 읽으려면 인덱스와 버퍼 관리가 필요하다.</li>
+      <li><b>모두 아니라면</b> 파일이나 내장형 DB로 충분하다. 한 프로그램이 혼자 쓰는 데이터라면 서버가 필요 없는 SQLite가 좋은 중간 지점이다. 파일 하나에 담기면서 트랜잭션과 SQL을 준다.</li>
+    </ol>
+  </section>
+
+  <section id="map">
+    <h2>책다락과 이 책의 지도</h2>
+    <p>책다락은 이제 직원 수십 명의 가상 서점으로 자랐다고 하자. 이 책이 시간과 크기를 어림할 때 쓰는 기준 숫자는 다음과 같다. 숫자도 모두 가정한 값이다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>항목</th><th>값</th><th>항목</th><th>값</th></tr></thead>
+      <tbody>
+        <tr><td>회원</td><td class="num">1,200,000명</td><td>누적 주문</td><td class="num">24,000,000건</td></tr>
+        <tr><td>도서</td><td class="num">300,000종</td><td>주문 상품 행</td><td class="num">48,000,000행</td></tr>
+        <tr><td>저자</td><td class="num">150,000명</td><td>리뷰</td><td class="num">5,000,000건</td></tr>
+        <tr><td>출판사</td><td class="num">6,000곳</td><td>하루 주문</td><td class="num">약 30,000건</td></tr>
+        <tr><td>물류 창고</td><td class="num">3곳</td><td>피크 때 초당 주문 / 페이지 조회</td><td class="num">40건 / 2,500건</td></tr>
+      </tbody>
+    </table></div>
+    <p>이 크기에서는 파일로 버틸 수 없다. 주문 24,000,000건을 담은 파일에서 회원 한 명의 주문을 찾으려고 매번 처음부터 읽는다고 해 보자. 한 줄을 100바이트로 잡으면 2.4 GB이고, 순차 읽기 1 GB/s를 가정한 SSD에서도 한 번에 2.4초다. 초당 페이지 조회 2,500건을 이렇게 처리할 수는 없다. <a href="btree.html">10장</a>의 B+트리 인덱스는 이것을 페이지 몇 개 읽기로 줄인다. 시뮬레이터에서는 이 큰 숫자 대신 작은 ‘책다락 미니’(회원 12명, 도서 16권, 주문 32건, 주문 상품 55행)를 실제로 돌린다.</p>
+    <p>이 책은 일곱 부분으로 나뉜다. 앞쪽은 데이터베이스를 <b>쓰는</b> 사람의 관점이고, 뒤로 갈수록 데이터베이스를 <b>만드는</b> 사람의 관점이 된다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 900 390" style="min-width:640px" role="img" aria-label="이 책 23개 장을 일곱 부분으로 묶은 지도. 관계형 모델과 SQL, 데이터베이스 설계, 저장과 인덱스, 쿼리 처리, 트랜잭션, 분산 데이터베이스, 현대의 데이터베이스"><rect x="6" y="14" width="888" height="80" rx="8" class="f-elev s-line"/><text x="16" y="59" class="t" style="font-size:13px;font-weight:700">관계형 모델과 SQL</text><rect x="150" y="22" width="179" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="40" class="t-acc t-mono" style="font-size:12px;font-weight:700">1</text><text x="178" y="40" class="t" style="font-size:12px">데이터베이스란 무엇인가</text><rect x="337" y="22" width="107" height="26" rx="13" class="f-acc-soft s-acc"/><text x="351" y="40" class="t-acc t-mono" style="font-size:12px;font-weight:700">2</text><text x="365" y="40" class="t" style="font-size:12px">관계형 모델</text><rect x="452" y="22" width="95" height="26" rx="13" class="f-acc-soft s-acc"/><text x="466" y="40" class="t-acc t-mono" style="font-size:12px;font-weight:700">3</text><text x="480" y="40" class="t" style="font-size:12px">관계 대수</text><rect x="555" y="22" width="104" height="26" rx="13" class="f-acc-soft s-acc"/><text x="569" y="40" class="t-acc t-mono" style="font-size:12px;font-weight:700">4</text><text x="583" y="40" class="t" style="font-size:12px">SQL로 묻기</text><rect x="667" y="22" width="131" height="26" rx="13" class="f-acc-soft s-acc"/><text x="681" y="40" class="t-acc t-mono" style="font-size:12px;font-weight:700">5</text><text x="695" y="40" class="t" style="font-size:12px">조인과 서브쿼리</text><rect x="150" y="62" width="169" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="80" class="t-acc t-mono" style="font-size:12px;font-weight:700">6</text><text x="178" y="80" class="t" style="font-size:12px">윈도 함수와 재귀 쿼리</text><rect x="6" y="102" width="888" height="40" rx="8" class="f-surface s-line"/><text x="16" y="127" class="t" style="font-size:13px;font-weight:700">데이터베이스 설계</text><rect x="150" y="110" width="159" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="128" class="t-acc t-mono" style="font-size:12px;font-weight:700">7</text><text x="178" y="128" class="t" style="font-size:12px">개념 설계와 ER 모델</text><rect x="317" y="110" width="150" height="26" rx="13" class="f-acc-soft s-acc"/><text x="331" y="128" class="t-acc t-mono" style="font-size:12px;font-weight:700">8</text><text x="345" y="128" class="t" style="font-size:12px">함수 종속과 정규화</text><rect x="6" y="150" width="888" height="40" rx="8" class="f-elev s-line"/><text x="16" y="175" class="t" style="font-size:13px;font-weight:700">저장과 인덱스</text><rect x="150" y="158" width="138" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="176" class="t-acc t-mono" style="font-size:12px;font-weight:700">9</text><text x="178" y="176" class="t" style="font-size:12px">페이지와 버퍼 풀</text><rect x="296" y="158" width="128" height="26" rx="13" class="f-acc-soft s-acc"/><text x="310" y="176" class="t-acc t-mono" style="font-size:12px;font-weight:700">10</text><text x="331" y="176" class="t" style="font-size:12px">B+트리 인덱스</text><rect x="432" y="158" width="114" height="26" rx="13" class="f-acc-soft s-acc"/><text x="446" y="176" class="t-acc t-mono" style="font-size:12px;font-weight:700">11</text><text x="467" y="176" class="t" style="font-size:12px">인덱스 설계</text><rect x="554" y="158" width="185" height="26" rx="13" class="f-acc-soft s-acc"/><text x="568" y="176" class="t-acc t-mono" style="font-size:12px;font-weight:700">12</text><text x="589" y="176" class="t" style="font-size:12px">LSM 트리와 쓰기 최적화</text><rect x="6" y="198" width="888" height="40" rx="8" class="f-surface s-line"/><text x="16" y="223" class="t" style="font-size:13px;font-weight:700">쿼리 처리</text><rect x="150" y="206" width="200" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="224" class="t-acc t-mono" style="font-size:12px;font-weight:700">13</text><text x="185" y="224" class="t" style="font-size:12px">쿼리 실행과 조인 알고리즘</text><rect x="358" y="206" width="114" height="26" rx="13" class="f-acc-soft s-acc"/><text x="372" y="224" class="t-acc t-mono" style="font-size:12px;font-weight:700">14</text><text x="393" y="224" class="t" style="font-size:12px">쿼리 최적화</text><rect x="6" y="246" width="888" height="40" rx="8" class="f-elev s-line"/><text x="16" y="271" class="t" style="font-size:13px;font-weight:700">트랜잭션</text><rect x="150" y="254" width="169" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="272" class="t-acc t-mono" style="font-size:12px;font-weight:700">15</text><text x="185" y="272" class="t" style="font-size:12px">트랜잭션과 격리 수준</text><rect x="327" y="254" width="157" height="26" rx="13" class="f-acc-soft s-acc"/><text x="341" y="272" class="t-acc t-mono" style="font-size:12px;font-weight:700">16</text><text x="362" y="272" class="t" style="font-size:12px">잠금과 직렬 가능성</text><rect x="492" y="254" width="161" height="26" rx="13" class="f-acc-soft s-acc"/><text x="506" y="272" class="t-acc t-mono" style="font-size:12px;font-weight:700">17</text><text x="527" y="272" class="t" style="font-size:12px">MVCC와 스냅숏 격리</text><rect x="661" y="254" width="145" height="26" rx="13" class="f-acc-soft s-acc"/><text x="675" y="272" class="t-acc t-mono" style="font-size:12px;font-weight:700">18</text><text x="696" y="272" class="t" style="font-size:12px">로그와 장애 회복</text><rect x="6" y="294" width="888" height="40" rx="8" class="f-surface s-line"/><text x="16" y="319" class="t" style="font-size:13px;font-weight:700">분산 데이터베이스</text><rect x="150" y="302" width="71" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="320" class="t-acc t-mono" style="font-size:12px;font-weight:700">19</text><text x="185" y="320" class="t" style="font-size:12px">복제</text><rect x="229" y="302" width="193" height="26" rx="13" class="f-acc-soft s-acc"/><text x="243" y="320" class="t-acc t-mono" style="font-size:12px;font-weight:700">20</text><text x="264" y="320" class="t" style="font-size:12px">파티셔닝과 분산 트랜잭션</text><rect x="6" y="342" width="888" height="40" rx="8" class="f-elev s-line"/><text x="16" y="367" class="t" style="font-size:13px;font-weight:700">현대의 데이터베이스</text><rect x="150" y="350" width="162" height="26" rx="13" class="f-acc-soft s-acc"/><text x="164" y="368" class="t-acc t-mono" style="font-size:12px;font-weight:700">21</text><text x="185" y="368" class="t" style="font-size:12px">분석용 데이터베이스</text><rect x="320" y="350" width="157" height="26" rx="13" class="f-acc-soft s-acc"/><text x="334" y="368" class="t-acc t-mono" style="font-size:12px;font-weight:700">22</text><text x="355" y="368" class="t" style="font-size:12px">다양한 데이터 모델</text><rect x="485" y="350" width="210" height="26" rx="13" class="f-acc-soft s-acc"/><text x="499" y="368" class="t-acc t-mono" style="font-size:12px;font-weight:700">23</text><text x="520" y="368" class="t" style="font-size:12px">애플리케이션과 데이터베이스</text></svg></div>
+      <figcaption><b>그림 1-4.</b> 이 책의 지도. 위에서부터 관계형 모델과 SQL로 데이터를 다루는 법(1~6장), 표를 설계하는 법(7~8장), 표가 디스크에 놓이고 인덱스로 찾아지는 방식(9~12장), 질의가 실행되고 최적화되는 방식(13~14장), 여럿이 동시에 쓰고 장애에서 살아남는 방법(15~18장), 여러 대로 나누는 방법(19~20장), 그리고 분석·다른 모델·응용 개발(21~23장)이다.</figcaption>
+    </figure>
+    <p>각 장은 하나의 장면이나 질문에서 시작해, 시뮬레이터로 먼저 손을 대 보고, 정확한 정의와 동작 원리, 비용과 실무 판단으로 이어진다. SQL을 처음 보는 독자는 <a href="relational.html">2장</a>부터 차례로 읽으면 되고, SQL을 이미 쓰는 개발자는 <a href="sql.html">4장</a>의 처리 순서와 NULL 절을 훑은 뒤 관심 있는 부분으로 건너뛰어도 된다. 다음 장에서는 이 책의 중심인 관계형 모델을 정확하게 정의한다.</p>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>파일로 데이터를 다루면 중복된 값이 갈라지고, 동시 저장이 서로를 덮어쓰며, 중간 장애가 반쯤 된 상태를 남기고, 질문마다 프로그램을 짜야 하고, 권한을 세밀하게 줄 수 없다.</li>
+    <li>DBMS는 데이터 정의, 질의와 갱신, 무결성 검사, 동시성 제어, 회복, 권한, 효율적인 접근을 한곳에서 맡는다. 다만 선언하지 않은 제약과 잘못된 설계까지 막아 주지는 않는다.</li>
+    <li>트랜잭션은 여러 쓰기를 전부 반영하거나 전혀 반영하지 않는 단위다. COMMIT 전에 꺼지면 모두 되돌려지고, COMMIT 뒤에는 남는다.</li>
+    <li>데이터 모델은 데이터를 보는 틀, 스키마는 그 틀로 쓴 설계도(DDL), 인스턴스는 어느 순간의 실제 행들(DML로 바뀐다)이다.</li>
+    <li>3단계 구조(외부·개념·내부)와 단계 사이의 사상 덕분에 물리적 데이터 독립성(저장 방식이 바뀌어도 그대로)과 논리적 데이터 독립성(표 구조가 바뀌어도 뷰로 그대로)이 생긴다. SELECT *와 ORDER BY 없는 LIMIT은 독립성을 스스로 깎는다.</li>
+    <li>선언적 질의는 무엇을 원하는지만 말하고, 실행 계획은 DBMS가 데이터와 통계를 보고 고른다. 같은 결과를 내는 여러 SQL이 있을 수 있다.</li>
+    <li>DBMS는 질의 처리기(파서·최적화기·실행기), 저장 관리자(버퍼·파일·인덱스), 트랜잭션 관리자(동시성 제어·회복)로 나뉘고, 이 책의 뒤쪽 장들이 각 부품을 하나씩 연다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>두 직원이 같은 CSV 파일을 열었다. A는 책 3의 가격을, B는 책 9의 재고를 고쳐 A, B 순서로 저장했다. 결과는?</p><div class="opts">
+      <button class="opt">서로 다른 줄을 고쳤으므로 둘 다 남는다</button><button class="opt">A의 수정만 남는다</button><button class="opt" data-correct>B의 수정만 남는다</button><button class="opt">파일이 깨져 둘 다 사라진다</button>
+    </div><div class="quiz-exp">파일 저장은 사본 전체로 파일을 덮어쓴다. B의 사본은 A가 저장하기 전에 연 것이라 책 3의 가격이 옛 값이므로, B가 저장하는 순간 A의 수정이 사라진다. DBMS는 행 단위로 고치므로 서로 다른 행이라면 둘 다 남는다. 파일이 깨지는 것은 저장 도중에 꺼졌을 때의 이야기다.</div></div>
+    <div class="quiz-q"><p>다음 중 <b>물리적</b> 데이터 독립성 덕분에 응용을 고치지 않아도 되는 변경은?</p><div class="opts">
+      <button class="opt" data-correct>자주 찾는 열에 인덱스를 만든다</button><button class="opt">members 표에서 phone 열을 지운다</button><button class="opt">orders 표를 둘로 나누고 뷰를 만든다</button><button class="opt">새 표 coupons를 만든다</button>
+    </div><div class="quiz-exp">인덱스는 내부 단계(저장 구조)의 변경이라 개념 스키마와 응용 질의는 그대로이고 속도만 달라진다. 열 지우기와 표 나누기는 개념 단계의 변경이다. 표를 나누고 뷰를 만드는 것은 논리적 데이터 독립성의 예이고, 열을 지우면 그 열을 쓰던 응용은 고쳐야 한다. 새 표를 만드는 것도 개념 스키마의 변경이다.</div></div>
+    <div class="quiz-q"><p>응용이 <code>SELECT name FROM members LIMIT 10</code>으로 “처음 가입한 10명”을 보여 준다. 무엇이 문제인가?</p><div class="opts">
+      <button class="opt">LIMIT은 표준 SQL이 아니다</button><button class="opt">name 열에 인덱스가 없으면 오류가 난다</button><button class="opt">10명보다 적으면 오류가 난다</button><button class="opt" data-correct>ORDER BY가 없어 어떤 10명이 나올지 보장되지 않는다</button>
+    </div><div class="quiz-exp">ORDER BY가 없으면 SQL은 행 순서를 보장하지 않는다. 지금은 넣은 순서로 나오더라도 행을 다시 저장하거나 계획이 바뀌면 다른 10명이 나올 수 있다. ORDER BY joined_at을 붙여야 한다. 행이 10개보다 적으면 있는 만큼만 나온다. 인덱스는 결과를 바꾸지 않는다.</div></div>
+    <div class="quiz-q"><p>주문 처리 트랜잭션이 쓰기 다섯 번 중 네 번을 마친 뒤 DBMS 서버가 꺼졌다. 다시 켠 뒤의 상태는?</p><div class="opts">
+      <button class="opt">네 번의 쓰기가 남아 있다</button><button class="opt" data-correct>다섯 쓰기 모두 반영되지 않은 상태다</button><button class="opt">DBA가 로그를 보고 손으로 고쳐야 한다</button><button class="opt">마지막 쓰기만 다시 실행된다</button>
+    </div><div class="quiz-exp">커밋되지 않은 트랜잭션은 회복 과정에서 통째로 취소된다(원자성). 남은 네 번의 쓰기가 디스크에 일부 반영되었더라도 로그를 이용해 자동으로 되돌린다. 마지막 쓰기를 대신 실행해 주지는 않는다. 응용은 주문이 실패했음을 알고 다시 시도해야 한다.</div></div>
+    <div class="quiz-q"><p>“스키마”와 “인스턴스”를 바르게 짝지은 것은?</p><div class="opts">
+      <button class="opt">스키마는 INSERT로 바뀌고, 인스턴스는 CREATE TABLE로 바뀐다</button><button class="opt">스키마는 행의 모음이고, 인스턴스는 열의 모음이다</button><button class="opt" data-correct>스키마는 표·열·제약의 정의이고, 인스턴스는 어느 순간 들어 있는 행들이다</button><button class="opt">한 스키마에는 인스턴스가 하나만 있을 수 있다</button>
+    </div><div class="quiz-exp">스키마는 DDL(CREATE·ALTER)로 정하는 설계도이고, 인스턴스는 DML(INSERT·UPDATE·DELETE)로 바뀌는 실제 데이터다. 같은 스키마로 시간에 따라 수많은 인스턴스가 생기고, 개발용·운영용처럼 같은 스키마의 데이터베이스가 여럿 있을 수도 있다.</div></div>
+    <div class="quiz-q"><p>배송 담당에게 회원의 이름과 도시만 보여 주고 전화번호는 숨기려 한다. 가장 알맞은 방법은?</p><div class="opts">
+      <button class="opt">members.csv를 복사해 전화번호 열을 지운 파일을 준다</button><button class="opt" data-correct>이름과 도시만 고른 뷰를 만들고 그 뷰에만 SELECT 권한을 준다</button><button class="opt">응용 화면에서 전화번호 칸만 숨긴다</button><button class="opt">members 표에서 phone 열을 지운다</button>
+    </div><div class="quiz-exp">뷰는 외부 스키마를 만드는 도구이고, 권한을 뷰에만 주면 바탕 표는 보이지 않는다. 복사한 파일은 원본과 갈라지는 중복을 만들고, 화면에서 숨기면 응용을 거치지 않고 데이터베이스에 접속하는 사람을 막지 못한다. 열을 지우면 다른 업무에 필요한 데이터가 사라진다.</div></div>
+    <div class="quiz-q"><p>혼자 쓰는 메모 앱이 노트 수천 개를 저장한다. 앱이 꺼질 때 노트를 반쯤 쓴 채로 잃고 싶지 않고, 제목으로 찾기도 하고 싶다. 서버를 따로 두기는 싫다. 가장 알맞은 선택은?</p><div class="opts">
+      <button class="opt">노트마다 텍스트 파일 하나</button><button class="opt">분산 SQL 데이터베이스 클러스터</button><button class="opt">CSV 파일 하나에 모두 넣고 저장할 때마다 덮어쓰기</button><button class="opt" data-correct>SQLite 같은 내장형 관계형 DB</button>
+    </div><div class="quiz-exp">사용자는 한 명이지만 쓰기 도중 장애에서 살아남아야 하고(트랜잭션) 질의도 필요하다. SQLite는 서버 없이 파일 하나에 담기면서 트랜잭션과 SQL을 준다. 텍스트 파일과 CSV 덮어쓰기는 반쯤 쓴 상태를 남길 수 있고, 분산 클러스터는 이 규모에 지나치다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const won = (v) => ST.num(v) + "원";
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  function fileRows() {
+    const r = DB.sql("SELECT b.book_id, b.title, b.price, s.qty FROM books b JOIN stock s ON s.book_id = b.book_id AND s.warehouse_id = 1 WHERE b.book_id IN (1, 3, 7, 9) ORDER BY b.book_id", DB.sample());
+    return r.rows;
+  }
+  function staffJobs(job) {
+    const A = { who: "A", book: 7, col: 3, delta: -2, text: "책 7 두 권 판매(재고 −2)" };
+    const B = job === "same" ? { who: "B", book: 7, col: 3, delta: 5, text: "책 7 다섯 권 입고(재고 +5)" } : { who: "B", book: 3, col: 2, delta: -2000, text: "책 3 가격 2,000원 인하" };
+    return [A, B];
+  }
+  function lostUpdate(order, mode, job) {
+    const rows0 = fileRows(), jobs = staffJobs(job), N = mode === "atomic" ? 1 : 3, colName = ["", "", "가격", "재고"];
+    let file = rows0.map((r) => r.slice());
+    const pc = [0, 0], copy = [null, null], states = [];
+    const at = (rows, b) => rows.findIndex((r) => r[0] === b);
+    const snap = (who, text, cell) => states.push({ who, text, cell, file: file.map((r) => r.slice()), copy: copy.map((c) => (c === null ? null : Array.isArray(c) ? c.map((r) => r.slice()) : c)), pc: pc.slice() });
+    snap(-1, "처음 상태", null);
+    for (const ch of String(order)) {
+      const i = ch === "A" ? 0 : ch === "B" ? 1 : -1;
+      if (i < 0 || pc[i] >= N) continue;
+      const J = jobs[i], s = pc[i], k = at(file, J.book), cell = [J.book, J.col];
+      pc[i]++;
+      if (mode === "file") {
+        if (s === 0) { copy[i] = file.map((r) => r.slice()); snap(i, `${J.who}: books.csv를 열어 메모리에 사본을 만든다`, null); }
+        else if (s === 1) { const c = copy[i][at(copy[i], J.book)]; c[J.col] += J.delta; snap(i, `${J.who}: 사본에서 책 ${J.book}의 ${colName[J.col]}를 ${c[J.col]}(으)로 고친다`, cell); }
+        else { file = copy[i].map((r) => r.slice()); copy[i] = null; snap(i, `${J.who}: 사본으로 파일 전체를 덮어쓴다`, cell); }
+      } else if (mode === "rmw") {
+        if (s === 0) { copy[i] = file[k][J.col]; snap(i, `${J.who}: SELECT로 책 ${J.book}의 ${colName[J.col]} ${copy[i]}을(를) 읽는다`, null); }
+        else if (s === 1) { copy[i] += J.delta; snap(i, `${J.who}: 응용에서 ${copy[i]}(으)로 계산한다`, null); }
+        else { file[k][J.col] = copy[i]; snap(i, `${J.who}: UPDATE … SET ${J.col === 3 ? "qty" : "price"} = ${copy[i]} (그 행만)`, cell); copy[i] = null; }
+      } else {
+        file[k][J.col] += J.delta;
+        snap(i, `${J.who}: UPDATE … SET ${J.col === 3 ? "qty = qty" : "price = price"} ${J.delta < 0 ? "−" : "+"} ${Math.abs(J.delta)} → ${file[k][J.col]}`, cell);
+      }
+    }
+    const expected = rows0.map((r) => r.slice());
+    jobs.forEach((J) => { expected[at(expected, J.book)][J.col] += J.delta; });
+    const val = (rows, J) => rows[at(rows, J.book)][J.col], done = pc[0] === N && pc[1] === N, lost = [];
+    if (done) {
+      if (job === "same") { const d = val(file, jobs[0]) - val(expected, jobs[0]); if (d !== 0) { const J = jobs.find((x) => x.delta === -d); if (J) lost.push(J.who); } }
+      else jobs.forEach((J) => { if (val(file, J) !== val(expected, J)) lost.push(J.who); });
+    }
+    return { states, final: file, expected, done, lost, N, jobs };
+  }
+  function crashWrites() {
+    return [
+    "INSERT INTO orders VALUES (133, 5, '2025-06-30', 'paid')",
+    "INSERT INTO order_items VALUES (133, 7, 2, 15000)",
+    "INSERT INTO order_items VALUES (133, 3, 1, 32000)",
+    "UPDATE stock SET qty = qty - 2 WHERE book_id = 7 AND warehouse_id = 1",
+    "UPDATE stock SET qty = qty - 1 WHERE book_id = 3 AND warehouse_id = 1",
+    ];
+  }
+  function crashRun(k, mode) {
+    const CR_W = crashWrites(), db = DB.sample(), nW = CR_W.length;
+    const stockSql = "SELECT book_id, qty FROM stock WHERE warehouse_id = 1 AND book_id IN (3, 7) ORDER BY book_id DESC";
+    const init = DB.sql(stockSql, db).rows;
+    let applied = 0;
+    if (mode === "file") { for (let i = 0; i < Math.min(k, nW); i++) { if (DB.sql(CR_W[i], db).ok) applied++; } }
+    else {
+      DB.sql("BEGIN", db);
+      for (let i = 0; i < Math.min(k, nW); i++) DB.sql(CR_W[i], db);
+      if (k > nW) { DB.sql("COMMIT", db); applied = nW; } else DB.sql("ROLLBACK", db);
+    }
+    const one = (q) => DB.sql(q, db).rows[0][0];
+    const orders = one("SELECT COUNT(*) FROM orders WHERE order_id = 133"), items = one("SELECT COUNT(*) FROM order_items WHERE order_id = 133");
+    const stock = DB.sql("SELECT s.book_id, s.qty, COALESCE((SELECT SUM(i.qty) FROM order_items i WHERE i.order_id = 133 AND i.book_id = s.book_id), 0) AS sold FROM stock s WHERE s.warehouse_id = 1 AND s.book_id IN (3, 7) ORDER BY s.book_id DESC", db).rows;
+    const problems = [];
+    if (orders && !items) problems.push("주문 133은 있는데 주문 상품이 하나도 없다");
+    stock.forEach(([b, q, sold], j) => { const down = init[j][1] - q; if (down !== sold) problems.push(`책 ${b}: 주문된 수량은 ${sold}권인데 재고는 ${down}권 줄었다`); });
+    return { applied, orders, items, stock, init, problems };
+  }
+  function sheetRows(db) {
+    return DB.sql("SELECT o.order_id, o.member_id, m.name, m.city FROM orders o JOIN members m ON o.member_id = m.member_id ORDER BY o.order_id", db).rows;
+  }
+  function sheetStats(rows, city) {
+    const by = new Map();
+    rows.forEach(([, id, , c]) => { if (!by.has(id)) by.set(id, new Set()); by.get(id).add(c); });
+    const split = [...by.entries()].filter(([, s]) => s.size > 1).map(([id]) => id);
+    const inCity = [...by.values()].filter((s) => s.has(city)).length;
+    return { cells: rows.length, members: by.size, split, inCity, citiesOf: (id) => (by.has(id) ? [...by.get(id)] : []) };
+  }
+  function ixChanges() {
+    return {
+    idx: { level: "내부", label: "city 열에 인덱스를 만든다", sql: "CREATE INDEX members_city_idx ON members (city)" },
+    reorder: { level: "내부", label: "members의 행을 이름 순서로 다시 저장한다", sql: null },
+    addcol: { level: "개념", label: "members에 birth_year 열을 더한다", sql: "ALTER TABLE members ADD COLUMN birth_year INTEGER" },
+    colorder: { level: "개념", label: "members를 열 순서 (member_id, name, grade, city, email, phone, joined_at)로 다시 만든다", sql: "CREATE TABLE m2 AS SELECT member_id, name, grade, city, email, phone, joined_at FROM members; DROP TABLE members CASCADE; CREATE TABLE members AS SELECT * FROM m2; DROP TABLE m2" },
+    splitview: { level: "개념", label: "이메일·전화를 member_contacts로 떼어 내고, 옛 이름 members의 뷰를 만든다", sql: "CREATE TABLE member_contacts AS SELECT member_id, email, phone FROM members; CREATE TABLE member_core AS SELECT member_id, name, city, joined_at, grade FROM members; DROP TABLE members CASCADE; CREATE VIEW members AS SELECT c.member_id, c.name, k.email, k.phone, c.city, c.joined_at, c.grade FROM member_core c JOIN member_contacts k ON c.member_id = k.member_id" },
+    split: { level: "개념", label: "이메일·전화를 member_contacts로 떼어 내고 members에서 지운다(뷰 없음)", sql: "CREATE TABLE member_contacts AS SELECT member_id, email, phone FROM members; ALTER TABLE members DROP COLUMN email; ALTER TABLE members DROP COLUMN phone" },
+    };
+  }
+  function ixApps() {
+    return [
+    { id: "ship", name: "배송팀 화면", sql: "SELECT name, city FROM members WHERE grade = '골드' ORDER BY member_id", ordered: true, tie: "필요한 열을 이름으로 고르고 ORDER BY로 순서를 정한다" },
+    { id: "mail", name: "메일 발송", sql: "SELECT name, email FROM members WHERE email IS NOT NULL ORDER BY member_id", ordered: true, tie: "email 열을 이름으로 쓴다" },
+    { id: "admin", name: "관리 화면", sql: "SELECT * FROM members ORDER BY member_id", ordered: true, tie: "SELECT *라서 열 목록과 열 순서에 묶여 있다" },
+    { id: "first", name: "새 회원 3명", sql: "SELECT name FROM members LIMIT 3", ordered: true, tie: "ORDER BY 없이 LIMIT을 써서 저장 순서에 묶여 있다" },
+    { id: "csv", name: "CSV 프로그램", sql: "SELECT * FROM members ORDER BY member_id", ordered: true, pick: [1, 4], tie: "CSV로 받아 2번째·5번째 칸을 이름·도시로 읽는다(열 위치에 묶여 있다)" },
+    ];
+  }
+  const IX_CHANGES = ixChanges(), IX_APPS = ixApps();
+  function applyChange(db, id) {
+    const ch = ixChanges()[id];
+    if (!ch) return { ok: false, error: "모르는 변경" };
+    if (id === "reorder") { const t = db.tables.members; t.rows = t.rows.slice().sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)); return { ok: true }; }
+    const r = DB.sql(ch.sql, db);
+    return r.ok ? { ok: true } : { ok: false, error: r.error };
+  }
+  function runApp(db, app) {
+    const r = DB.sql(app.sql, db);
+    if (!r.ok || !app.pick) return r;
+    return Object.assign({}, r, { columns: app.pick.map((i) => "칸" + (i + 1)), rows: r.rows.map((row) => app.pick.map((i) => (i < row.length ? row[i] : null))) });
+  }
+  function indepOutcome(changeId, appId) {
+    const app = ixApps().find((a) => a.id === appId), db = DB.sample();
+    const before = runApp(db, app), ch = applyChange(db, changeId);
+    if (!ch.ok) return { verdict: "error", before, after: { ok: false, error: ch.error } };
+    const after = runApp(db, app);
+    if (!after.ok) return { verdict: "error", before, after };
+    return { verdict: DB.sameResult(after, before, { ordered: app.ordered }).ok ? "same" : "diff", before, after };
+  }
+  function judgeIndep(changeId, appId, answer) {
+    const o = indepOutcome(changeId, appId), T = { same: "결과가 그대로다", diff: "결과가 달라진다", error: "오류로 멈춘다" };
+    if (answer === o.verdict) return { ok: true, verdict: o.verdict, why: `맞다. ${T[o.verdict]}.` };
+    const app = ixApps().find((a) => a.id === appId), lv = ixChanges()[changeId].level;
+    const why = o.verdict === "error" ? `이 응용이 쓰는 열이 없어져 실행되지 않는다: ${o.after.error}` :
+      o.verdict === "diff" ? `${lv} 단계의 변경이 이 응용에 닿는다. 응용은 ${app.tie}.` :
+      `이 응용은 ${app.tie}. ${lv === "내부" ? "저장 방식이 바뀌어도" : "바뀐 부분을 쓰지 않으므로"} 결과는 같다.`;
+    return { ok: false, verdict: o.verdict, why: `틀렸다. 실제로는 ${T[o.verdict]}. ${why}` };
+  }
+
+  /* ---------- 중복 시트 ---------- */
+  {
+    let mode = "sheet", db = DB.sample(), sheet = sheetRows(db);
+    const CITIES = ["서울", "부산", "대전", "광주", "인천", "대구"];
+    const cycle = (c) => CITIES[(CITIES.indexOf(c) + 1) % CITIES.length];
+    const draw = () => {
+      const view = $("dup-view");
+      if (mode === "sheet") {
+        const st = sheetStats(sheet, "부산"), splitSet = new Set(st.split);
+        view.innerHTML = `<table class="mini"><thead><tr><th>주문</th><th>회원</th><th>이름</th><th>도시(복사)</th></tr></thead><tbody>${sheet.map((r, i) => `<tr class="${splitSet.has(r[1]) ? "split" : ""}"><td class="num">${r[0]}</td><td class="num">${r[1]}</td><td>${esc(r[2])}</td><td class="click" data-i="${i}">${esc(r[3])}</td></tr>`).join("")}</tbody></table>`;
+        ST.stat("dup-o1", `${st.cells}<small>칸</small>`); ST.stat("dup-o2", `${st.split.length}<small>명</small>`); ST.stat("dup-o3", `${st.inCity}<small>명</small>`);
+        ST.stat("dup-o4", st.citiesOf(2).join(" · ") || "—");
+      } else {
+        const mem = DB.sql("SELECT member_id, name, city FROM members ORDER BY member_id", db).rows, joined = sheetRows(db);
+        const busan = DB.sql("SELECT COUNT(*) FROM members WHERE city = '부산'", db).rows[0][0];
+        view.innerHTML = `<div class="ix-grid" style="padding:0"><div><h4>members(도시는 여기에만)</h4><table class="mini"><thead><tr><th>회원</th><th>이름</th><th>도시</th></tr></thead><tbody>${mem.map((r) => `<tr><td class="num">${r[0]}</td><td>${esc(r[1])}</td><td class="click" data-m="${r[0]}">${esc(r[2])}</td></tr>`).join("")}</tbody></table></div><div style="grid-column:span 2"><h4>orders ⋈ members(조인으로 만든 주문 목록)</h4><table class="mini"><thead><tr><th>주문</th><th>회원</th><th>이름</th><th>도시</th></tr></thead><tbody>${joined.map((r) => `<tr><td class="num">${r[0]}</td><td class="num">${r[1]}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join("")}</tbody></table></div></div>`;
+        ST.stat("dup-o1", `${mem.length}<small>칸</small>`); ST.stat("dup-o2", "0<small>명</small>"); ST.stat("dup-o3", `${busan}<small>명</small>`);
+        ST.stat("dup-o4", esc(mem.find((r) => r[0] === 2)[2]));
+      }
+    };
+    $("dup-view").addEventListener("click", (e) => {
+      const td = e.target.closest("td.click"); if (!td) return;
+      if (td.dataset.i != null) { const r = sheet[+td.dataset.i]; r[3] = cycle(r[3]); }
+      else if (td.dataset.m != null) { const id = +td.dataset.m, cur = DB.sql(`SELECT city FROM members WHERE member_id = ${id}`, db).rows[0][0]; DB.sql(`UPDATE members SET city = '${cycle(cur)}' WHERE member_id = ${id}`, db); }
+      draw();
+    });
+    ST.seg("dup-mode", (v) => { mode = v; draw(); });
+    $("dup-recent").onclick = () => {
+      if (mode === "sheet") { const mine = sheet.filter((r) => r[1] === 2); mine[mine.length - 1][3] = "서울"; }
+      else DB.sql("UPDATE members SET city = '서울' WHERE member_id = 2", db);
+      draw();
+    };
+    $("dup-all").onclick = () => {
+      if (mode === "sheet") sheet.forEach((r) => { if (r[1] === 2) r[3] = "서울"; });
+      else DB.sql("UPDATE members SET city = '서울' WHERE member_id = 2", db);
+      draw();
+    };
+    $("dup-reset").onclick = () => { db = DB.sample(); sheet = sheetRows(db); draw(); };
+    draw();
+  }
+
+  /* ---------- 두 직원 ---------- */
+  {
+    let order = "", mode = "file", job = "same";
+    const tbl = (rows, hl, cls) => `<div class="table-wrap"><table class="mini"><thead><tr><th>책</th><th>가격</th><th>재고</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="num">${r[0]}</td>${[2, 3].map((c) => `<td class="num${hl && hl[0] === r[0] && hl[1] === c ? " " + cls : ""}">${ST.num(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    const draw = () => {
+      const R = lostUpdate(order, mode, job), st = R.states[R.states.length - 1], last = st.cell;
+      const copyHtml = (i) => {
+        const c = st.copy[i];
+        if (c === null) return `<div class="scale-note">${st.pc[i] >= R.N ? "끝났다" : st.pc[i] === 0 ? "아직 시작 전" : "—"}</div>`;
+        if (Array.isArray(c)) return tbl(c, st.who === i ? last : null, "chg");
+        return `<div class="vars" style="border:0;padding:0">응용 변수 = <b>${ST.num(c)}</b></div>`;
+      };
+      const lostCls = R.done && R.lost.length ? "lost" : "chg";
+      $("lu-view").innerHTML = `<div><h4>${mode === "file" ? "공유 폴더의 books.csv" : "DBMS의 표"}</h4>${tbl(st.file, last, lostCls)}</div><div><h4>직원 A · ${esc(R.jobs[0].text)}</h4>${copyHtml(0)}</div><div><h4>직원 B · ${esc(R.jobs[1].text)}</h4>${copyHtml(1)}</div>`;
+      $("lu-log").innerHTML = R.states.map((s, i) => `<div class="${i === R.states.length - 1 ? "new" : ""}">${i}. ${esc(s.text)}</div>`).join("");
+      $("lu-log").scrollTop = 1e6;
+      const v = (rows, b, c) => rows.find((r) => r[0] === b)[c];
+      ST.stat("lu-o1", `${v(st.file, 7, 3)} / ${v(R.expected, 7, 3)}<small>권</small>`);
+      ST.stat("lu-o2", `${ST.num(v(st.file, 3, 2))} / ${ST.num(v(R.expected, 3, 2))}`);
+      ST.stat("lu-o3", R.done ? (R.lost.length ? `<span style="color:var(--bad)">직원 ${R.lost.join(", ")}의 수정</span>` : `<span style="color:var(--ok)">없음 ✓</span>`) : "진행 중");
+      $("lu-a").disabled = st.pc[0] >= R.N; $("lu-b").disabled = st.pc[1] >= R.N;
+    };
+    $("lu-a").onclick = () => { order += "A"; draw(); };
+    $("lu-b").onclick = () => { order += "B"; draw(); };
+    $("lu-serial").onclick = () => { order = "AAABBB"; draw(); };
+    $("lu-inter").onclick = () => { order = mode === "atomic" ? "AB" : "ABAABB"; draw(); };
+    $("lu-reset").onclick = () => { order = ""; draw(); };
+    ST.seg("lu-mode", (v) => { mode = v; order = ""; draw(); });
+    ST.seg("lu-job", (v) => { job = v; order = ""; draw(); });
+    order = "ABAABB"; draw();
+  }
+
+  /* ---------- 장애 ---------- */
+  {
+    let mode = "file";
+    const LABEL = ["주문 133 추가", "주문 상품 (133, 책 7, 2권)", "주문 상품 (133, 책 3, 1권)", "책 7 재고 −2", "책 3 재고 −1", "COMMIT"];
+    const kk = ST.range("cr-k", (v) => (v === 0 ? "0(시작 전)" : v === 6 ? "6(COMMIT 뒤)" : v + "번째 뒤"), () => draw());
+    const draw = () => {
+      const k = kk(), R = crashRun(k, mode);
+      $("cr-steps").innerHTML = LABEL.map((t, i) => {
+        if (mode === "file" && i === 5) return "";
+        const ran = i < k, kept = mode === "file" ? ran : k === 6;
+        const cls = ran ? (kept ? "ok" : "warn") : "";
+        const tag = ran ? (kept ? "디스크에 남음" : "회복 때 취소") : "실행 안 됨";
+        return `<div class="cell ${cls}">${i + 1}. ${esc(t)} — <b>${tag}</b></div>`;
+      }).join("") + `<div class="cell bad">⚡ ${k === 0 ? "시작 전에" : k >= (mode === "file" ? 5 : 6) ? "모두 끝난 뒤에" : `${k}번째 쓰기 직후에`} 전원이 나갔다가 다시 켰다</div>`;
+      $("cr-view").innerHTML = R.problems.length ? `<div class="practice-msg bad" style="border:0;padding:0">${R.problems.map(esc).join("<br>")}</div>` : `<div class="practice-msg ok" style="border:0;padding:0">앞뒤가 맞는다. ${R.orders ? "주문 133이 모두 반영되었다." : "주문 133은 없다(처음 상태 그대로)."}</div>`;
+      ST.stat("cr-o1", `${R.orders}<small>건</small> / ${R.items}<small>행</small>`);
+      ST.stat("cr-o2", R.stock.map(([b, q], j) => `${q}<small>(처음 ${R.init[j][1]})</small>`).join(", "));
+      ST.stat("cr-o3", R.problems.length ? `<span style="color:var(--bad)">${R.problems.length}곳</span>` : `<span style="color:var(--ok)">0곳 ✓</span>`);
+    };
+    ST.seg("cr-mode", (v) => { mode = v; draw(); });
+    draw();
+  }
+
+  /* ---------- 스키마와 인스턴스 ---------- */
+  {
+    let db = DB.sample(), table = "members", nSchema = 0, nInst = 0, nBad = 0, seq = 0, last = "";
+    const INS = {
+      members: (n) => `INSERT INTO members (member_id, name, city, joined_at) VALUES (${100 + n}, '새회원${n}', '서울', '2025-07-01')`,
+      books: (n) => `INSERT INTO books (book_id, title, publisher_id, category_id, price) VALUES (${100 + n}, '새 책 ${n}', 1, 5, 20000)`,
+      orders: (n) => `INSERT INTO orders VALUES (${200 + n}, 10, '2025-07-01', 'paid')`,
+    };
+    const BAD = {
+      members: "INSERT INTO members (member_id, name, city, joined_at, grade) VALUES (99, '규칙위반', '서울', '2025-07-01', '플래티넘')",
+      books: "INSERT INTO books (book_id, title, publisher_id, category_id, price) VALUES (99, '음수 가격', 1, 5, -5000)",
+      orders: "INSERT INTO orders VALUES (299, 1, NULL, 'paid')",
+    };
+    const PK = { members: "member_id", books: "book_id", orders: "order_id" };
+    const run = (sql, kind) => {
+      const r = DB.sql(sql, db);
+      if (r.ok) { if (kind === "schema") nSchema++; else nInst++; } else nBad++;
+      last = `<span>${esc(sql)}</span><span>→ <b>${r.ok ? esc(r.message || "완료") : "거절: " + esc(r.error)}</b></span>`;
+      draw();
+    };
+    const draw = () => {
+      $("sc-ddl").textContent = DB.ddl(db, table);
+      const r = DB.sql(`SELECT * FROM ${table} ORDER BY ${PK[table]}`, db);
+      $("sc-rows").innerHTML = DB.renderResult(r, { maxRows: 6 });
+      $("sc-last").innerHTML = last || "<span>버튼을 눌러 문장을 실행해 보자.</span>";
+      ST.stat("sc-o1", nSchema + "<small>번</small>"); ST.stat("sc-o2", nInst + "<small>번</small>"); ST.stat("sc-o3", (r.ok ? r.rowCount : 0) + "<small>행</small>"); ST.stat("sc-o4", nBad + "<small>개</small>");
+    };
+    ST.seg("sc-table", (v) => { table = v; last = ""; draw(); });
+    $("sc-ins").onclick = () => { seq++; run(INS[table](seq), "inst"); };
+    $("sc-del").onclick = () => { const r = DB.sql(`SELECT ${PK[table]} FROM ${table} ORDER BY ${PK[table]} LIMIT 1`, db); if (r.ok && r.rows.length) run(`DELETE FROM ${table} WHERE ${PK[table]} = ${r.rows[0][0]}`, "inst"); };
+    $("sc-bad").onclick = () => run(BAD[table], "inst");
+    $("sc-alter").onclick = () => { const cols = db.tables[table].columns.map((c) => c.name); let i = 1; while (cols.includes("memo" + i)) i++; run(`ALTER TABLE ${table} ADD COLUMN memo${i} TEXT`, "schema"); };
+    $("sc-reset").onclick = () => { db = DB.sample(); nSchema = nInst = nBad = seq = 0; last = ""; draw(); };
+    draw();
+  }
+
+  /* ---------- 데이터 독립성 ---------- */
+  const VTXT = { same: "그대로", diff: "결과가 달라짐", error: "오류" };
+  {
+    const draw = (id) => {
+      const ch = IX_CHANGES[id], cnt = { same: 0, diff: 0, error: 0 };
+      $("ix-desc").innerHTML = `<span>변경: <b>${esc(ch.label)}</b></span>`;
+      $("ix-body").innerHTML = IX_APPS.map((a) => {
+        const o = indepOutcome(id, a.id); cnt[o.verdict]++;
+        const extra = o.verdict === "error" ? `<div class="scale-note">${esc(o.after.error)}</div>` : o.verdict === "diff" ? `<div class="scale-note">${esc(DB.sameResult(o.after, o.before, { ordered: a.ordered }).reason)}</div>` : "";
+        return `<tr><td>${esc(a.name)}</td><td><code>${esc(a.sql)}</code>${a.pick ? `<div class="scale-note">→ ${a.pick.map((i) => i + 1).join("번째·")}번째 칸을 읽는다</div>` : ""}</td><td><span class="verdict ${o.verdict}">${VTXT[o.verdict]}</span>${extra}</td></tr>`;
+      }).join("");
+      ST.stat("ix-o1", ch.level + " 단계");
+      ST.stat("ix-o2", `${cnt.same} / ${cnt.diff} / ${cnt.error}`);
+    };
+    ST.seg("ix-change", draw);
+    draw("idx");
+  }
+
+  /* ---------- 직접 해보기: 독립성 판정 ---------- */
+  {
+    let seed = 1, cur = null, done = false, right = 0, tries = 0;
+    const ids = Object.keys(IX_CHANGES);
+    const pick = () => {
+      const r = DB.rng(seed);
+      let c, a, guard = 0;
+      do { c = ids[r.int(ids.length)]; a = IX_APPS[r.int(IX_APPS.length)].id; guard++; } while (cur && c === cur.c && a === cur.a && guard < 20);
+      cur = { c, a }; done = false;
+      const app = IX_APPS.find((x) => x.id === a);
+      $("iq-q").innerHTML = `<div><b>변경</b> ${esc(IX_CHANGES[c].label)}</div><div style="margin-top:6px"><b>응용</b> ${esc(app.name)}: <code>${esc(app.sql)}</code>${app.pick ? " → 2번째·5번째 칸을 이름·도시로 읽는다" : ""}</div>`;
+      $("iq-msg").className = "practice-msg"; $("iq-msg").textContent = "세 가지 중 하나를 고르자.";
+      $("iq-detail").innerHTML = ""; ST.stat("iq-o2", "?");
+    };
+    const show = (o) => {
+      const app = IX_APPS.find((x) => x.id === cur.a);
+      $("iq-detail").innerHTML = `<div class="ix-grid" style="padding:0;grid-template-columns:repeat(2,minmax(0,1fr))"><div><h4>바꾸기 전</h4>${DB.renderResult(o.before, { maxRows: 4 })}</div><div><h4>바꾼 뒤</h4>${DB.renderResult(o.after, { maxRows: 4 })}</div></div>`;
+      ST.stat("iq-o2", IX_CHANGES[cur.c].level + " 단계"); void app;
+    };
+    const answer = (v) => {
+      if (!cur || done) return;
+      const j = judgeIndep(cur.c, cur.a, v); tries++; if (j.ok) { right++; done = true; }
+      $("iq-msg").className = "practice-msg " + (j.ok ? "ok" : "bad"); $("iq-msg").textContent = j.why;
+      if (j.ok) show(indepOutcome(cur.c, cur.a));
+      ST.stat("iq-o1", `${right} / ${tries}`);
+    };
+    $("iq-same").onclick = () => answer("same"); $("iq-diff").onclick = () => answer("diff"); $("iq-error").onclick = () => answer("error");
+    $("iq-hint").onclick = () => {
+      if (!cur) return;
+      const app = IX_APPS.find((x) => x.id === cur.a);
+      $("iq-msg").className = "practice-msg"; $("iq-msg").textContent = `힌트: ${IX_CHANGES[cur.c].level} 단계의 변경이다. 이 응용은 ${app.tie}.`;
+      ST.stat("iq-o2", IX_CHANGES[cur.c].level + " 단계");
+    };
+    $("iq-new").onclick = () => { seed++; pick(); };
+    pick(); ST.stat("iq-o1", "0 / 0");
+  }
+
+  /* ---------- 선언적 질의 ---------- */
+  {
+    const PRE = [
+      "SELECT m.name, COUNT(*) AS orders\nFROM members m JOIN orders o ON o.member_id = m.member_id\nWHERE m.city = '서울'\nGROUP BY m.name\nORDER BY orders DESC, m.name;",
+      "SELECT b.title, AVG(r.rating) AS avg_rating, COUNT(*) AS reviews\nFROM books b JOIN reviews r ON r.book_id = b.book_id\nGROUP BY b.title\nHAVING AVG(r.rating) >= 4.5\nORDER BY avg_rating DESC, b.title;",
+      "SELECT m.member_id, m.name\nFROM members m\nWHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.member_id = m.member_id)\nORDER BY m.member_id;",
+      "SELECT p.name, COUNT(*) AS books\nFROM publishers p JOIN books b ON b.publisher_id = p.publisher_id\nGROUP BY p.name\nORDER BY books DESC, p.name;",
+    ];
+    const db = DB.sample();
+    const run = () => {
+      const text = $("dq-sql").value, r = DB.sql(text, db);
+      $("dq-out").innerHTML = DB.renderResult(r, { maxRows: 12 });
+      if (!r.ok) { $("dq-plan").textContent = ""; ST.stat("dq-o1", "—"); ST.stat("dq-o2", "—"); ST.stat("dq-o3", "—"); return; }
+      let plan = "";
+      if (r.columns && r.columns.length) { try { plan = DB.planText(DB.explain(text, db)); } catch (e) { plan = ""; } }
+      $("dq-plan").textContent = plan ? "실행 계획(DBMS가 고른 방법)\n" + plan : "";
+      const s = r.stats || {};
+      ST.stat("dq-o1", (r.rowCount || 0) + "<small>행</small>");
+      ST.stat("dq-o2", (s.rowsScanned || 0) + "<small>행</small>");
+      ST.stat("dq-o3", s.nlPairs ? `${s.joinPairs || 0} / ${s.nlPairs}<small>쌍</small>` : "조인 없음");
+    };
+    ST.seg("dq-pre", (v) => { $("dq-sql").value = PRE[+v]; run(); });
+    $("dq-run").onclick = run;
+    run();
+  }
+})();
+</script>
+</body>
+</html>

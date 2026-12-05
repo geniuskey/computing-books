@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<title>조인과 서브쿼리 · DatabaseBook</title>
+<meta name="description" content="내부·외부·셀프 조인이 행을 짝짓고 NULL로 채우는 모습을 직접 보고, 다대다 조인이 SUM을 부풀리는 팬아웃, 상관 서브쿼리의 실행 횟수, NOT IN과 NULL의 함정, 집합 연산과 뷰를 실행해 본다.">
+<link rel="stylesheet" href="../css/style.css">
+<script src="../js/common.js"></script>
+<script src="../js/db.js"></script>
+<script src="../js/sql.js"></script>
+<style>
+  .sql-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .sql-row .btn { font-size: 13px; }
+  .sql-row .hint { font-size: 12.5px; color: var(--text-dim); }
+  .gen-sql { margin: 0 0 8px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .prob { font-size: 15px; line-height: 1.6; margin: 0 0 8px; }
+  .cap { font-size: 12.5px; color: var(--text-dim); margin: 10px 0 2px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 720px) { .two { grid-template-columns: 1fr; } }
+  .evalline { font-family: var(--mono); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+  .evalline .vT { color: var(--ok); font-weight: 700; } .evalline .vF { color: var(--bad); font-weight: 700; } .evalline .vU { color: var(--warn); font-weight: 700; }
+  .opts-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .opts-row .btn { min-width: 64px; font-family: var(--mono); }
+  .fan-bars { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; align-items: center; font-size: 13px; }
+  .fan-bars .bar { height: 12px; border-radius: 3px; }
+  .fan-bars .lbl { color: var(--text-dim); white-space: nowrap; }
+</style>
+<link rel="stylesheet" href="../../shared/css/book-shell.css">
+<script defer src="../../shared/js/book-shell.js" data-book="database"></script>
+</head>
+<body data-chapter="join">
+<main class="chapter">
+  <header class="chapter-hero">
+    <div class="eyebrow">Chapter 05</div>
+    <h1>조인과 서브쿼리</h1>
+    <p class="lead">책다락의 주문 테이블에는 회원 번호만 있고 이름은 없다. 이름은 회원 테이블에, 책 제목은 도서 테이블에, 저자는 또 다른 테이블에 있다. <a href="normal.html">8장</a>에서 볼 정규화가 데이터를 이렇게 나누어 두기 때문에, 쓸모 있는 질문은 대부분 여러 테이블을 다시 이어야 답할 수 있다. 이 장은 그 잇기, 조인을 다룬다. 조인은 짝을 찾는 일이라 짝이 없을 때(외부 조인), 짝이 여럿일 때(팬아웃), 짝을 찾는 조건에 NULL이 끼었을 때(NOT IN) 결과가 직관과 달라진다. 행이 어떻게 짝지어지고 몇 행이 되는지 직접 세어 보며 익힌다.</p>
+    <ul class="objectives">
+      <li>내부 조인(ON·USING)을 쓰고, 조인 조건을 빠뜨리면 카티션 곱이 되는 것을 행 수로 설명한다.</li>
+      <li>왼쪽·오른쪽·완전 외부 조인이 짝 없는 행을 NULL로 채우는 규칙과, 외부 조인에서 ON과 WHERE의 차이를 안다.</li>
+      <li>다대다 조인 뒤 SUM이 부푸는 팬아웃을 찾아내고, 먼저 집계하거나 EXISTS를 써서 고친다.</li>
+      <li>스칼라·IN·EXISTS·상관 서브쿼리를 쓰고, 상관 서브쿼리가 바깥 행마다 다시 실행되는 비용을 센다.</li>
+      <li>NOT IN의 목록에 NULL이 섞이면 결과가 비는 이유를 3값 논리로 설명하고 NOT EXISTS로 바꾼다.</li>
+      <li>UNION·INTERSECT·EXCEPT와 파생 테이블·뷰로 질의를 조립한다.</li>
+    </ul>
+  </header>
+
+  <section id="inner">
+    <h2>내부 조인: 짝이 맞는 행끼리 잇기</h2>
+    <p>1월 주문 목록에 주문한 회원의 이름을 붙이고 싶다. 주문 테이블의 member_id와 회원 테이블의 member_id가 같은 행끼리 이으면 된다. 이것이 <span class="term">내부 조인</span><span class="en">(inner join)</span>이다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> o.order_id, o.ordered_at, m.name
+<span class="k">FROM</span> orders <span class="k">AS</span> o
+<span class="k">JOIN</span> members <span class="k">AS</span> m <span class="k">ON</span> o.member_id = m.member_id
+<span class="k">WHERE</span> o.ordered_at &lt; <span class="s">'2025-02-01'</span>
+<span class="k">ORDER</span> <span class="k">BY</span> o.order_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">order_id</th><th>ordered_at</th><th>name</th></tr></thead><tbody><tr><td class="num">101</td><td>2025-01-05</td><td>김하늘</td></tr><tr><td class="num">102</td><td>2025-01-09</td><td>이도윤</td></tr><tr><td class="num">103</td><td>2025-01-14</td><td>박서연</td></tr><tr><td class="num">104</td><td>2025-01-22</td><td>김하늘</td></tr><tr><td class="num">105</td><td>2025-01-28</td><td>최민준</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p><code>JOIN … ON 조건</code>은 왼쪽 테이블의 행과 오른쪽 테이블의 행으로 만들 수 있는 모든 쌍 중에서 조건이 TRUE인 쌍만 남긴다. <code>INNER JOIN</code>이라고 써도 같다. <code>AS o</code>, <code>AS m</code>은 테이블 별칭이고, 두 테이블에 같은 이름의 열이 있으므로 <code>o.member_id</code>처럼 어느 테이블의 열인지 밝혀야 한다. 조인할 열의 이름이 양쪽에서 같으면 <code>JOIN members USING (member_id)</code>로 줄여 쓸 수 있고, 이때 결과에는 member_id 열이 하나만 남는다. 관계 대수(<a href="algebra.html">3장</a>)로는 카티션 곱 뒤의 선택, 곧 세타 조인이다.</p>
+    <p>“모든 쌍 중에서 고른다”는 정의가 중요하다. 조인 조건을 빠뜨리면 고르는 단계가 사라지고 모든 쌍이 남는다. 예전 문법인 <code>FROM orders, members</code>에 WHERE를 깜빡하면 주문 32건 × 회원 12명 = <b>384행</b>이 나온다. 한 주문이 모든 회원과 이어진 무의미한 결과다. 책다락의 실제 규모(주문 24,000,000건, 회원 1,200,000명)라면 곱은 2.88 × 10¹³행이라 끝나지 않는 질의가 된다. 결과 행 수가 두 테이블 행 수의 곱과 같다면 조인 조건부터 의심한다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> COUNT(*) <span class="k">AS</span> pairs <span class="k">FROM</span> orders, members</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">pairs</th></tr></thead><tbody><tr><td class="num">384</td></tr></tbody></table></div><div class="result-foot">1행</div>
+    <p>조건을 만족하는 짝을 찾는 방법이 “모든 쌍을 만들어 본다”일 필요는 없다. 위 1월 주문 질의를 이 책의 엔진은 회원 번호로 해시 표를 만들어 5쌍만 비교했다. 모든 쌍을 비교하는 중첩 루프였다면 5 × 12 = 60쌍이다. 이런 조인 알고리즘은 <a href="exec.html">13장</a>에서 다룬다. 이 장에서는 조인이 <b>무엇을</b> 돌려주는지에 집중한다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:640px" data-fig="f1" role="img" aria-label="회원 네 명과 1월 주문 다섯 건 사이의 짝을 선으로 잇고, 조인 종류마다 결과 행 수를 적은 그림">
+<text x="20" y="26" class="t" style="font-weight:700;font-size:13px">members (1, 2, 10, 11)</text><text x="300" y="26" class="t" style="font-weight:700;font-size:13px">orders (1월)</text><line x1="190" y1="59" x2="300" y2="59" class="s-acc" stroke-width="2"/><line x1="190" y1="59" x2="300" y2="173" class="s-acc" stroke-width="2"/><line x1="190" y1="97" x2="300" y2="97" class="s-acc" stroke-width="2"/><rect x="20" y="44" width="170" height="30" rx="5" class="f-acc-soft s-acc"/><text x="30" y="64" class="t-mono" style="font-size:12.5px">1 · 김하늘</text><rect x="20" y="82" width="170" height="30" rx="5" class="f-acc-soft s-acc"/><text x="30" y="102" class="t-mono" style="font-size:12.5px">2 · 이도윤</text><rect x="20" y="120" width="170" height="30" rx="5" class="f-warn-soft s-line"/><text x="30" y="140" class="t-mono" style="font-size:12.5px">10 · 임재원</text><rect x="20" y="158" width="170" height="30" rx="5" class="f-warn-soft s-line"/><text x="30" y="178" class="t-mono" style="font-size:12.5px">11 · 한소율</text><rect x="300" y="44" width="190" height="30" rx="5" class="f-acc-soft s-acc"/><text x="310" y="64" class="t-mono" style="font-size:12.5px">주문 101 · member_id 1</text><rect x="300" y="82" width="190" height="30" rx="5" class="f-acc-soft s-acc"/><text x="310" y="102" class="t-mono" style="font-size:12.5px">주문 102 · member_id 2</text><rect x="300" y="120" width="190" height="30" rx="5" class="f-warn-soft s-line"/><text x="310" y="140" class="t-mono" style="font-size:12.5px">주문 103 · member_id 3</text><rect x="300" y="158" width="190" height="30" rx="5" class="f-acc-soft s-acc"/><text x="310" y="178" class="t-mono" style="font-size:12.5px">주문 104 · member_id 1</text><rect x="300" y="196" width="190" height="30" rx="5" class="f-warn-soft s-line"/><text x="310" y="216" class="t-mono" style="font-size:12.5px">주문 105 · member_id 4</text><text x="560" y="26" class="t-dim" style="font-size:12px">조인 종류</text><text x="770" y="26" class="t-dim" text-anchor="end" style="font-size:12px">결과 행</text><line x1="560" y1="36" x2="775" y2="36" class="s-line"/><text x="560" y="60" class="t-mono" style="font-size:13px;font-weight:700">INNER JOIN</text><text x="770" y="60" class="t-acc" text-anchor="end" style="font-size:14px;font-weight:700">3행</text><line x1="560" y1="74" x2="775" y2="74" class="s-line"/><text x="560" y="98" class="t-mono" style="font-size:13px;font-weight:700">LEFT JOIN</text><text x="770" y="98" class="t-acc" text-anchor="end" style="font-size:14px;font-weight:700">5행</text><line x1="560" y1="112" x2="775" y2="112" class="s-line"/><text x="560" y="136" class="t-mono" style="font-size:13px;font-weight:700">RIGHT JOIN</text><text x="770" y="136" class="t-acc" text-anchor="end" style="font-size:14px;font-weight:700">5행</text><line x1="560" y1="150" x2="775" y2="150" class="s-line"/><text x="560" y="174" class="t-mono" style="font-size:13px;font-weight:700">FULL JOIN</text><text x="770" y="174" class="t-acc" text-anchor="end" style="font-size:14px;font-weight:700">7행</text><line x1="560" y1="188" x2="775" y2="188" class="s-line"/><text x="560" y="212" class="t-mono" style="font-size:13px;font-weight:700">CROSS (조건 없음)</text><text x="770" y="212" class="t-acc" text-anchor="end" style="font-size:14px;font-weight:700">20행</text><text x="20" y="238" class="t-dim" style="font-size:11.5px">선 = member_id가 같은 짝 · 노란 상자 = 짝이 없는 행</text>
+</svg></div>
+      <figcaption><b>그림 5-1.</b> 회원 4명(1, 2, 10, 11)과 1월 주문 5건의 짝. 선이 member_id가 같은 짝이다. 내부 조인은 선의 수만큼, 왼쪽 외부 조인은 짝 없는 회원을, 오른쪽 외부 조인은 짝 없는 주문을, 완전 외부 조인은 둘 다를 NULL로 채워 더한다. 조건 없는 곱(CROSS JOIN)은 모든 쌍이다.</figcaption>
+    </figure>
+  </section>
+
+  <section id="outer">
+    <h2>외부 조인: 짝이 없는 행도 남기기</h2>
+    <p>회원별 주문 수를 내부 조인으로 세면 주문이 한 번도 없는 회원 10 임재원과 11 한소율은 결과에서 사라진다. 이어 줄 주문 행이 없으니 남을 쌍도 없다. “주문이 0건”이라는 정보가 필요하다면 짝이 없는 행도 남겨야 한다. <span class="term">왼쪽 외부 조인</span><span class="en">(left outer join)</span> <code>LEFT JOIN</code>은 내부 조인의 결과에 더해, 왼쪽 테이블에서 짝을 하나도 찾지 못한 행을 오른쪽 열을 모두 NULL로 채워 한 번씩 남긴다. <code>RIGHT JOIN</code>은 방향만 반대이고, <code>FULL JOIN</code>은 양쪽의 짝 없는 행을 모두 남긴다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> m.member_id, m.name, o.order_id
+<span class="k">FROM</span> members <span class="k">AS</span> m
+<span class="k">LEFT</span> <span class="k">JOIN</span> orders <span class="k">AS</span> o <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">WHERE</span> o.order_id <span class="k">IS</span> <span class="k">NULL</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th class="num">order_id</th></tr></thead><tbody><tr><td class="num">10</td><td>임재원</td><td class="num"><span class="null">NULL</span></td></tr><tr><td class="num">11</td><td>한소율</td><td class="num"><span class="null">NULL</span></td></tr></tbody></table></div><div class="result-foot">2행</div>
+    <p>LEFT JOIN 뒤에 <code>WHERE o.order_id IS NULL</code>을 거는 것은 “짝이 없는 왼쪽 행”만 고르는 관용구다. 관계 대수의 안티 조인(<a href="algebra.html">3장</a>)에 해당하고, 아래에서 볼 NOT EXISTS와 같은 결과를 낸다. 외부 조인 뒤에 수를 셀 때는 무엇을 세는지 조심해야 한다. 짝이 없는 회원도 NULL로 채운 한 행이 있으므로 <code>COUNT(*)</code>는 1이고, NULL을 건너뛰는 <code>COUNT(o.order_id)</code>라야 0이다.</p>
+<pre class="codebox" data-sql data-max="4"><span class="k">SELECT</span> m.member_id, m.name,
+       COUNT(o.order_id) <span class="k">AS</span> n_orders, COUNT(*) <span class="k">AS</span> n_rows
+<span class="k">FROM</span> members <span class="k">AS</span> m
+<span class="k">LEFT</span> <span class="k">JOIN</span> orders <span class="k">AS</span> o <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">GROUP</span> <span class="k">BY</span> m.member_id, m.name
+<span class="k">ORDER</span> <span class="k">BY</span> n_orders, m.member_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th class="num">n_orders</th><th class="num">n_rows</th></tr></thead><tbody><tr><td class="num">10</td><td>임재원</td><td class="num">0</td><td class="num">1</td></tr><tr><td class="num">11</td><td>한소율</td><td class="num">0</td><td class="num">1</td></tr><tr><td class="num">7</td><td>조은서</td><td class="num">2</td><td class="num">2</td></tr><tr><td class="num">8</td><td>윤태오</td><td class="num">2</td><td class="num">2</td></tr></tbody></table></div><div class="result-foot">12행 · 앞 4행만 표시</div>
+    <p>members 12행과 orders 32행의 LEFT JOIN은 34행이다. 주문이 있는 회원은 주문 수만큼, 없는 회원 2명은 한 행씩이다. 외부 조인의 결과 행 수는 언제나 왼쪽 테이블 행 수 이상이라는 점도 확인해 두자.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">아래 시뮬레이터의 기본 예(회원 1, 2, 10, 11과 1월 주문 5건)에서 FULL JOIN의 결과는 몇 행일까? 짝은 회원 1과 주문 2건, 회원 2와 주문 1건이다.</p><p class="wi-hint">조인 종류를 FULL로 바꿔 확인하자.</p><div class="opts">
+      <button class="opt">5행. 주문 수와 같다</button><button class="opt">9행. 4 + 5다</button><button class="opt" data-correct>7행. 짝 3쌍 + 짝 없는 회원 2명 + 짝 없는 주문 2건</button><button class="opt">20행. 4 × 5다</button>
+    </div><div class="quiz-exp">짝은 (1, 101), (1, 104), (2, 102)의 3쌍이다. 짝 없는 회원은 10, 11의 2명, 짝 없는 주문은 회원 3과 4의 주문 103, 105의 2건이다. 3 + 2 + 2 = 7행이다. 9행은 짝이 있는 행도 따로 센 답이고, 20행은 조건 없는 곱이다.</div></div>
+
+    <div class="sim" id="sim-joinviz">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>조인 종류마다 짝지어지는 행과 NULL로 채우는 행</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>예</span><div class="seg" id="jv-s"><button data-value="A" class="on">회원 ⋈ 1월 주문</button><button data-value="B">책 13~16 ⋈ 리뷰</button></div></div>
+        <div class="ctrl"><span>조인</span><div class="seg" id="jv-t"><button data-value="INNER" class="on">INNER</button><button data-value="LEFT">LEFT</button><button data-value="RIGHT">RIGHT</button><button data-value="FULL">FULL</button><button data-value="CROSS">CROSS</button></div></div>
+      </div>
+      <div class="sim-view"><canvas id="cv-jv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>조건이 맞는 짝</span><span><i style="background:var(--warn)"></i>짝이 없어 NULL로 채워 남는 행</span><span><i style="background:var(--text-faint)"></i>짝이 없어 버려지는 행</span></div>
+      <div class="sim-panel"><pre class="codebox gen-sql" id="jv-sql"></pre><div id="jv-out"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="jv-o1">—</span></div>
+        <div class="stat"><span class="k">짝(조건 TRUE)</span><span class="v" id="jv-o2">—</span></div>
+        <div class="stat"><span class="k">NULL로 채운 행</span><span class="v" id="jv-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① INNER → LEFT → RIGHT → FULL 순서로 눌러 결과 행 수가 짝 수 + 짝 없는 행으로 늘어나는 것을 보자. ② CROSS는 조건이 없어 모든 쌍이다. 선이 가득 찬다. ③ 둘째 예에서 리뷰 12는 책 12의 리뷰라 왼쪽(책 13~16)에 짝이 없다. 아래 결과표는 엔진이 실제로 실행한 결과이고, 그림의 선은 같은 짝을 장 안의 함수로 다시 찾아 그린 것이다(두 결과가 같은지 검사 스크립트가 확인한다).</div>
+    </div>
+
+    <h3>외부 조인에서 ON과 WHERE는 다르다</h3>
+    <p>“회원마다 취소한 주문이 있으면 그 번호를 붙여서” 전체 회원 목록을 보고 싶다. 취소 조건을 어디에 쓰느냐에 따라 결과가 크게 다르다.</p>
+<pre class="codebox"><span class="c">-- (가) 조건을 ON에: 12행. 취소 주문이 없는 회원은 order_id가 NULL로 남는다</span>
+<span class="k">SELECT</span> m.name, o.order_id <span class="k">FROM</span> members m
+<span class="k">LEFT</span> <span class="k">JOIN</span> orders o <span class="k">ON</span> m.member_id = o.member_id <span class="k">AND</span> o.status = <span class="s">'cancelled'</span>;
+<span class="c">-- (나) 조건을 WHERE에: 3행. 사실상 내부 조인이 되었다</span>
+<span class="k">SELECT</span> m.name, o.order_id <span class="k">FROM</span> members m
+<span class="k">LEFT</span> <span class="k">JOIN</span> orders o <span class="k">ON</span> m.member_id = o.member_id
+<span class="k">WHERE</span> o.status = <span class="s">'cancelled'</span>;</pre>
+    <p>ON의 조건은 <b>짝을 찾는 기준</b>이다. (가)에서 취소 주문이 없는 회원은 짝을 못 찾았을 뿐이므로 LEFT JOIN 규칙대로 NULL로 채워 남는다. WHERE의 조건은 <b>조인이 끝난 결과를 거르는</b> 기준이다. (나)에서는 먼저 모든 주문과 이은 뒤 status가 'cancelled'인 행만 남기는데, NULL로 채운 행의 o.status는 NULL이라 조건이 UNKNOWN이 되어 버려진다. 그래서 LEFT JOIN을 써 놓고 오른쪽 테이블의 열을 WHERE에서 거르면 외부 조인이 조용히 내부 조인으로 바뀐다. 내부 조인에서는 두 위치가 같은 결과를 내지만, 외부 조인에서는 오른쪽 테이블에 대한 조건을 ON에 쓰는 것이 보통의 의도다.</p>
+    <div class="sim" id="sim-onwhere">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>LEFT JOIN의 조건을 ON에 둘까 WHERE에 둘까</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>오른쪽 조건</span><div class="seg" id="ow-c"><button data-value="o.status = 'cancelled'" class="on">취소 주문</button><button data-value="o.ordered_at &gt;= '2025-06-01'">6월 주문</button><button data-value="o.status = 'paid' AND o.member_id &lt;&gt; 1">결제만 된 주문(회원 1 제외)</button></div></div>
+        <div class="ctrl"><span>위치</span><div class="seg" id="ow-p"><button data-value="ON" class="on">ON</button><button data-value="WHERE">WHERE</button></div></div>
+      </div>
+      <div class="sim-panel"><pre class="codebox gen-sql" id="ow-sql"></pre><div id="ow-out"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="ow-o1">—</span></div>
+        <div class="stat"><span class="k">결과에 남은 회원</span><span class="v" id="ow-o2">—</span></div>
+        <div class="stat"><span class="k">NULL로 채운 행</span><span class="v" id="ow-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> 조건마다 ON과 WHERE를 번갈아 누르자. ON이면 회원 12명이 모두 남고(짝이 여럿이면 그만큼 행이 늘어난다), WHERE면 조건에 맞는 주문이 있는 회원만 남아 NULL로 채운 행이 0이 된다. 강조한 행이 NULL로 채운 행이다.</div>
+    </div>
+  </section>
+
+  <section id="self">
+    <h2>셀프 조인: 한 테이블을 두 번 읽기</h2>
+    <p>직원 테이블의 manager_id는 같은 테이블의 employee_id를 가리킨다. 직원 이름 옆에 상사 이름을 붙이려면 employees를 두 번, 서로 다른 별칭으로 읽어 잇는다. 이것을 <span class="term">셀프 조인</span><span class="en">(self join)</span>이라고 한다. 테이블이 하나여도 조인의 규칙은 그대로다. 별칭 e는 “부하로서의 직원”, m은 “상사로서의 직원” 역할을 한다.</p>
+<pre class="codebox" data-sql data-max="5"><span class="k">SELECT</span> e.name <span class="k">AS</span> employee, e.title, m.name <span class="k">AS</span> manager
+<span class="k">FROM</span> employees <span class="k">AS</span> e
+<span class="k">LEFT</span> <span class="k">JOIN</span> employees <span class="k">AS</span> m <span class="k">ON</span> e.manager_id = m.employee_id
+<span class="k">ORDER</span> <span class="k">BY</span> e.employee_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>employee</th><th>title</th><th>manager</th></tr></thead><tbody><tr><td>문태성</td><td>대표</td><td><span class="null">NULL</span></td></tr><tr><td>송지아</td><td>개발팀장</td><td>문태성</td></tr><tr><td>권도훈</td><td>물류팀장</td><td>문태성</td></tr><tr><td>백하은</td><td>마케팅팀장</td><td>문태성</td></tr><tr><td>허준서</td><td>개발자</td><td>송지아</td></tr></tbody></table></div><div class="result-foot">12행 · 앞 5행만 표시</div>
+    <p>내부 조인이라면 상사가 없는 대표 문태성(manager_id NULL)이 빠져 11행이 되고, LEFT JOIN이라 12행이 모두 남았다. 셀프 조인은 한 단계 위만 본다. 상사의 상사, 그 위의 상사까지 따라가는 질의는 단계 수를 미리 알 수 없어 조인을 몇 번 써야 할지 정할 수 없다. 이런 계층은 <a href="window.html">6장</a>의 재귀 CTE로 푼다.</p>
+    <p>셀프 조인의 또 다른 쓰임은 같은 테이블 안에서 짝을 찾는 것이다. 가격이 같은 책의 쌍을 찾을 때 <code>b1.book_id &lt; b2.book_id</code>를 조건에 넣으면 자기 자신과의 쌍과, (A, B)와 (B, A)처럼 순서만 바뀐 중복 쌍이 함께 사라진다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> b1.title, b2.title <span class="k">AS</span> same_price_title, b1.price
+<span class="k">FROM</span> books <span class="k">AS</span> b1
+<span class="k">JOIN</span> books <span class="k">AS</span> b2 <span class="k">ON</span> b1.price = b2.price <span class="k">AND</span> b1.book_id &lt; b2.book_id
+<span class="k">ORDER</span> <span class="k">BY</span> b1.price <span class="k">DESC</span></pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th>same_price_title</th><th class="num">price</th></tr></thead><tbody><tr><td>인덱스 설계 실전</td><td>분산 시스템 입문</td><td class="num">32000</td></tr><tr><td>관계형 모델의 이해</td><td>파이썬으로 배우는 데이터 분석</td><td class="num">28000</td></tr><tr><td>처음 만나는 SQL</td><td>알고리즘 산책</td><td class="num">22000</td></tr><tr><td>별을 건너는 기차</td><td>달의 뒷면에서</td><td class="num">15000</td></tr><tr><td>고요한 항구</td><td>여름밤의 소설집</td><td class="num">13500</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p><code>&lt;</code> 대신 <code>&lt;&gt;</code>를 쓰면 같은 쌍이 두 번씩 나와 10행이 되고, 조건을 아예 빼면 자기 자신과의 쌍(가격이 있는 15권)까지 더해 25행이 된다. 셀프 조인에서 비대칭 조건은 거의 언제나 필요하다.</p>
+  </section>
+
+  <section id="fanout">
+    <h2>다대다 조인과 팬아웃: SUM이 부푸는 이유</h2>
+    <p>출판사별 매출 보고서를 만들던 분석가가 저자 수도 한 열에 같이 보여 주려고 book_authors를 조인에 더했다. 숫자를 보니 다락출판의 매출이 540000원에서 932000원으로 늘었다. 데이터는 그대로인데 조인 하나를 더했을 뿐이다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> p.name,
+       SUM(oi.qty * oi.unit_price) <span class="k">AS</span> revenue,
+       COUNT(<span class="k">DISTINCT</span> ba.author_id) <span class="k">AS</span> authors
+<span class="k">FROM</span> publishers <span class="k">AS</span> p
+<span class="k">JOIN</span> books <span class="k">AS</span> b <span class="k">ON</span> b.publisher_id = p.publisher_id
+<span class="k">JOIN</span> order_items <span class="k">AS</span> oi <span class="k">ON</span> oi.book_id = b.book_id
+<span class="k">JOIN</span> book_authors <span class="k">AS</span> ba <span class="k">ON</span> ba.book_id = b.book_id
+<span class="k">GROUP</span> <span class="k">BY</span> p.publisher_id, p.name
+<span class="k">ORDER</span> <span class="k">BY</span> p.publisher_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>name</th><th class="num">revenue</th><th class="num">authors</th></tr></thead><tbody><tr><td>다락출판</td><td class="num">932000</td><td class="num">4</td></tr><tr><td>새벽나루</td><td class="num">440000</td><td class="num">3</td></tr><tr><td>모래시계북스</td><td class="num">515000</td><td class="num">2</td></tr><tr><td>파란돛</td><td class="num">211500</td><td class="num">2</td></tr><tr><td>둥근달책방</td><td class="num">67000</td><td class="num">2</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p>원인은 조인의 정의에 있다. 책 하나에 주문 상품 행이 여러 개, 저자 행도 여러 개면, 그 책을 통해 이어지는 쌍은 주문 행 수 × 저자 수만큼 생긴다. 이것을 <span class="term">팬아웃</span><span class="en">(fan-out)</span>이라고 한다. 저자가 세 명인 책 11 ‘트랜잭션의 모든 것’은 4건의 주문에서 팔렸는데, 저자와 이으면 4 × 3 = 12행이 되고 매출 140000원이 420000원으로 세 번 더해진다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 260" style="min-width:640px" data-fig="f2" role="img" aria-label="책 11의 주문 상품 4행과 저자 3행을 이으면 12행이 되어 매출 합계가 세 배가 되는 그림">
+<text x="20" y="26" class="t" style="font-weight:700;font-size:13px">order_items · 책 11 (4행)</text><text x="330" y="26" class="t" style="font-weight:700;font-size:13px">book_authors · 책 11 (3행)</text><line x1="210" y1="62" x2="330" y2="84" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="62" x2="330" y2="128" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="62" x2="330" y2="172" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="106" x2="330" y2="84" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="106" x2="330" y2="128" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="106" x2="330" y2="172" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="150" x2="330" y2="84" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="150" x2="330" y2="128" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="150" x2="330" y2="172" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="194" x2="330" y2="84" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="194" x2="330" y2="128" class="s-acc2" stroke-width="1.3" opacity="0.8"/><line x1="210" y1="194" x2="330" y2="172" class="s-acc2" stroke-width="1.3" opacity="0.8"/><rect x="20" y="46" width="190" height="32" rx="5" class="f-surface s-line"/><text x="30" y="67" class="t-mono" style="font-size:12.5px">주문 105 · 35000원</text><rect x="20" y="90" width="190" height="32" rx="5" class="f-surface s-line"/><text x="30" y="111" class="t-mono" style="font-size:12.5px">주문 112 · 35000원</text><rect x="20" y="134" width="190" height="32" rx="5" class="f-surface s-line"/><text x="30" y="155" class="t-mono" style="font-size:12.5px">주문 123 · 35000원</text><rect x="20" y="178" width="190" height="32" rx="5" class="f-surface s-line"/><text x="30" y="199" class="t-mono" style="font-size:12.5px">주문 131 · 35000원</text><rect x="330" y="68" width="140" height="32" rx="5" class="f-surface s-line"/><text x="342" y="89" class="t" style="font-size:13px">남궁별</text><rect x="330" y="112" width="140" height="32" rx="5" class="f-surface s-line"/><text x="342" y="133" class="t" style="font-size:13px">문채원</text><rect x="330" y="156" width="140" height="32" rx="5" class="f-surface s-line"/><text x="342" y="177" class="t" style="font-size:13px">배도현</text><rect x="540" y="54" width="240" height="150" rx="5" class="f-warn-soft s-line"/><text x="556" y="84" class="t" style="font-weight:700;font-size:16px">4 × 3 = 12행</text><text x="556" y="116" class="t-mono" style="font-size:13px">참 매출 140000원</text><text x="556" y="142" class="t-mono" style="font-size:13px;font-weight:700">조인 뒤 SUM 420000원</text><text x="556" y="172" class="t-dim" style="font-size:11.5px">주문 금액이 저자 수(3)만큼 반복된다</text>
+</svg></div>
+      <figcaption><b>그림 5-2.</b> 팬아웃. 책 11의 주문 상품 4행과 저자 3행은 book_id 하나로만 이어져 있어 모든 조합 12행이 생긴다. 이 위에서 금액을 SUM하면 각 주문 금액이 저자 수만큼 반복해 더해진다. COUNT(DISTINCT …)는 중복을 걸러 맞는 답을 내지만 SUM에는 그런 보호가 없다.</figcaption>
+    </figure>
+    <p>책다락 미니 전체로 보면 order_items 55행이 book_authors와 이어 78행이 되고, 총매출 1433000원이 2165500원으로 부푼다. 문제는 오류가 나지 않는다는 것이다. 결과는 그럴듯한 숫자이고, 저자가 한 명인 책만 있는 출판사(둥근달책방)는 숫자가 그대로라 검산에서도 놓치기 쉽다.</p>
+    <p>팬아웃은 조인 자체의 잘못이 아니다. “저자별 매출”을 물으면 공저한 책의 매출을 저자마다 온전히 세는 것이 맞을 수 있다(그 대신 저자별 매출을 모두 더하면 총매출보다 크다). 잘못은 <b>서로 관계없는 두 다(多) 쪽</b>, 여기서는 주문 상품과 저자를 한 번에 이은 뒤 한쪽의 값을 합하는 데 있다. 고치는 방법은 세 가지다.</p>
+    <ol>
+      <li><b>먼저 집계하고 잇는다.</b> 매출은 책별로, 저자 수는 출판사별로 각각 파생 테이블에서 집계해 한 행씩으로 줄인 뒤 출판사에 잇는다. 이어지는 쪽이 키당 한 행이라 팬아웃이 없다.</li>
+      <li><b>필터에만 쓰는 테이블은 EXISTS로 바꾼다.</b> “저자가 등록된 책의 매출”처럼 다른 테이블을 존재 확인에만 쓴다면 조인 대신 <code>WHERE EXISTS (…)</code>를 쓴다. EXISTS는 짝이 몇 개든 바깥 행을 한 번만 남긴다.</li>
+      <li><b>스칼라 서브쿼리로 붙인다.</b> 저자 수 같은 부가 열은 SELECT 목록의 상관 서브쿼리로 붙이면 행을 늘리지 않는다.</li>
+    </ol>
+<pre class="codebox" data-sql><span class="k">SELECT</span> p.name, r.revenue, a.authors
+<span class="k">FROM</span> publishers <span class="k">AS</span> p
+<span class="k">JOIN</span> (<span class="k">SELECT</span> b.publisher_id, SUM(oi.qty * oi.unit_price) <span class="k">AS</span> revenue
+      <span class="k">FROM</span> books <span class="k">AS</span> b <span class="k">JOIN</span> order_items <span class="k">AS</span> oi <span class="k">ON</span> oi.book_id = b.book_id
+      <span class="k">GROUP</span> <span class="k">BY</span> b.publisher_id) <span class="k">AS</span> r <span class="k">ON</span> r.publisher_id = p.publisher_id
+<span class="k">JOIN</span> (<span class="k">SELECT</span> b.publisher_id, COUNT(<span class="k">DISTINCT</span> ba.author_id) <span class="k">AS</span> authors
+      <span class="k">FROM</span> books <span class="k">AS</span> b <span class="k">JOIN</span> book_authors <span class="k">AS</span> ba <span class="k">ON</span> ba.book_id = b.book_id
+      <span class="k">GROUP</span> <span class="k">BY</span> b.publisher_id) <span class="k">AS</span> a <span class="k">ON</span> a.publisher_id = p.publisher_id
+<span class="k">ORDER</span> <span class="k">BY</span> p.publisher_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>name</th><th class="num">revenue</th><th class="num">authors</th></tr></thead><tbody><tr><td>다락출판</td><td class="num">540000</td><td class="num">4</td></tr><tr><td>새벽나루</td><td class="num">300000</td><td class="num">3</td></tr><tr><td>모래시계북스</td><td class="num">355000</td><td class="num">3</td></tr><tr><td>파란돛</td><td class="num">171000</td><td class="num">2</td></tr><tr><td>둥근달책방</td><td class="num">67000</td><td class="num">2</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p>이렇게 FROM 안에 쓴 질의를 <span class="term">파생 테이블</span><span class="en">(derived table)</span>이라고 한다. 이름(별칭)을 붙이면 보통 테이블처럼 조인할 수 있다. 조인을 더할 때마다 “이 조인으로 행이 늘어날 수 있는가?”를 묻는 습관이 팬아웃을 막는다. 잇는 열이 상대 테이블의 키(기본 키나 UNIQUE)라면 늘어나지 않고, 키가 아니라면 늘어날 수 있다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">출판사 둥근달책방의 책은 9 ‘달의 뒷면에서’와 10 ‘바람이 머무는 시’이고 저자는 각각 한 명이다. book_authors를 조인에 더하면 이 출판사의 매출은 어떻게 될까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘한 번에 조인’을 고르고 둥근달책방 막대를 보자.</p><div class="opts">
+      <button class="opt" data-correct>그대로다. 저자가 한 명이라 행이 늘지 않는다</button><button class="opt">두 배가 된다. 책이 두 권이다</button><button class="opt">0이 된다. 저자 테이블에 매출이 없다</button>
+    </div><div class="quiz-exp">팬아웃은 짝이 둘 이상일 때만 생긴다. 책 9와 10은 저자가 한 명씩이라 주문 상품 행 하나가 저자 행 하나와만 이어져 행 수도 매출도 그대로 67000원이다. 그래서 공저 책이 없는 출판사만 검산하면 오류를 놓친다.</div></div>
+
+    <div class="sim" id="sim-fanout">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>팬아웃: 다대다 조인 뒤의 SUM과 세 가지 고침</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>질의</span><div class="seg" id="fo-v"><button data-value="naive" class="on">한 번에 조인</button><button data-value="pre">먼저 집계하고 잇기</button><button data-value="exists">EXISTS로 거르기</button><button data-value="scalar">저자 수는 스칼라 서브쿼리</button></div></div>
+      </div>
+      <div class="sim-panel"><pre class="codebox gen-sql" id="fo-sql"></pre></div>
+      <div class="sim-panel"><div class="fan-bars" id="fo-bars"></div></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>참값: order_items만으로 계산한 매출</span><span><i style="background:var(--c2)"></i>이 질의의 매출</span></div>
+      <div class="sim-panel" id="fo-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">조인 뒤 집계 전 행 수</span><span class="v" id="fo-o1">—</span></div>
+        <div class="stat"><span class="k">총매출(이 질의 / 참값)</span><span class="v" id="fo-o2">—</span></div>
+        <div class="stat"><span class="k">부풀린 비율</span><span class="v" id="fo-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘한 번에 조인’에서 다락출판 막대가 참값보다 긴 것을 보자. 이 출판사의 책 2와 11에는 공저자가 있다. ② 세 가지 고침이 모두 참값과 같은지 보자. ③ ‘EXISTS로 거르기’는 저자 수 열을 내지 않는다. 존재 확인만 하기 때문이다. ‘조인 뒤 집계 전 행 수’는 GROUP BY 직전 행 수로, 질의를 <code>COUNT(*)</code>로 바꿔 엔진에서 실제로 센 값이다.</div>
+    </div>
+  </section>
+
+  <section id="subquery">
+    <h2>서브쿼리: 질의 안의 질의</h2>
+    <p>“평균보다 비싼 책”을 찾으려면 평균을 먼저 알아야 한다. 괄호 안에 SELECT를 넣어 그 결과를 값처럼 쓰는 것이 <span class="term">서브쿼리</span><span class="en">(subquery)</span>다. 결과가 한 행 한 열이면 <b>스칼라 서브쿼리</b>로 비교식에 바로 쓸 수 있다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> title, price <span class="k">FROM</span> books
+<span class="k">WHERE</span> price &gt; (<span class="k">SELECT</span> AVG(price) <span class="k">FROM</span> books)
+<span class="k">ORDER</span> <span class="k">BY</span> book_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td>관계형 모델의 이해</td><td class="num">28000</td></tr><tr><td>인덱스 설계 실전</td><td class="num">32000</td></tr><tr><td>NoSQL 첫걸음</td><td class="num">25000</td></tr><tr><td>파이썬으로 배우는 데이터 분석</td><td class="num">28000</td></tr><tr><td>트랜잭션의 모든 것</td><td class="num">35000</td></tr><tr><td>쿼리 튜닝 노트</td><td class="num">30000</td></tr><tr><td>분산 시스템 입문</td><td class="num">32000</td></tr></tbody></table></div><div class="result-foot">7행</div>
+    <p>평균 가격(약 22667원)보다 비싼 책 7권이다. 이 서브쿼리는 바깥 질의와 상관없이 값이 하나로 정해지므로 한 번만 실행하면 된다. 결과가 한 열 여러 행이면 <code>IN</code>으로 목록처럼 쓰고, 행이 있는지만 중요하면 <code>EXISTS</code>를 쓴다. 취소 주문이 있는 회원(1, 6, 9)은 두 방법 모두로 찾을 수 있다.</p>
+<pre class="codebox"><span class="k">SELECT</span> member_id, name <span class="k">FROM</span> members
+<span class="k">WHERE</span> member_id <span class="k">IN</span> (<span class="k">SELECT</span> member_id <span class="k">FROM</span> orders <span class="k">WHERE</span> status = <span class="s">'cancelled'</span>);
+
+<span class="k">SELECT</span> m.member_id, m.name <span class="k">FROM</span> members m
+<span class="k">WHERE</span> <span class="k">EXISTS</span> (<span class="k">SELECT</span> <span class="n">1</span> <span class="k">FROM</span> orders o
+              <span class="k">WHERE</span> o.member_id = m.member_id <span class="k">AND</span> o.status = <span class="s">'cancelled'</span>);</pre>
+    <p>둘째 질의의 서브쿼리는 바깥 행의 <code>m.member_id</code>를 참조한다. 이렇게 바깥 질의의 열을 쓰는 서브쿼리를 <span class="term">상관 서브쿼리</span><span class="en">(correlated subquery)</span>라고 한다. 의미상으로는 <b>바깥 행마다 다시 실행된다.</b> 바깥 행이 바뀌면 m.member_id가 바뀌고 서브쿼리의 결과도 바뀌기 때문이다. EXISTS의 SELECT 목록(<code>1</code>)은 아무 의미가 없다. 행이 하나라도 나오는지만 본다.</p>
+    <p>상관 서브쿼리는 “자기 분류의 평균보다 비싼 책”처럼 행마다 기준이 다른 질문을 자연스럽게 쓰게 해 준다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> b.title, b.price <span class="k">FROM</span> books <span class="k">AS</span> b
+<span class="k">WHERE</span> b.price &gt; (<span class="k">SELECT</span> AVG(price) <span class="k">FROM</span> books
+                 <span class="k">WHERE</span> category_id = b.category_id)
+<span class="k">ORDER</span> <span class="k">BY</span> b.book_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td>인덱스 설계 실전</td><td class="num">32000</td></tr><tr><td>파이썬으로 배우는 데이터 분석</td><td class="num">28000</td></tr><tr><td>트랜잭션의 모든 것</td><td class="num">35000</td></tr><tr><td>쿼리 튜닝 노트</td><td class="num">30000</td></tr><tr><td>분산 시스템 입문</td><td class="num">32000</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <p>이 엔진으로 실행하면 서브쿼리가 <b>15번</b> 실행되고 테이블에서 읽은 행은 256행이다. 바깥에서 books 16행을 읽고, 가격이 NULL인 책 16을 뺀 15권마다 서브쿼리가 books 16행을 다시 읽었다(16 + 15 × 16 = 256). 책 16은 비교 결과가 어차피 UNKNOWN이라 엔진이 서브쿼리를 건너뛰었다. 바깥 행이 n개, 서브쿼리가 읽는 행이 m개면 비용은 n × m에 비례한다. 같은 질문을 분류별 평균을 한 번만 계산하는 파생 테이블로 바꾸면 읽은 행이 32행이고 서브쿼리 실행은 0번이다.</p>
+<pre class="codebox" data-sql><span class="k">SELECT</span> b.title, b.price
+<span class="k">FROM</span> books <span class="k">AS</span> b
+<span class="k">JOIN</span> (<span class="k">SELECT</span> category_id, AVG(price) <span class="k">AS</span> avg_price
+      <span class="k">FROM</span> books <span class="k">GROUP</span> <span class="k">BY</span> category_id) <span class="k">AS</span> c <span class="k">ON</span> c.category_id = b.category_id
+<span class="k">WHERE</span> b.price &gt; c.avg_price
+<span class="k">ORDER</span> <span class="k">BY</span> b.book_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>title</th><th class="num">price</th></tr></thead><tbody><tr><td>인덱스 설계 실전</td><td class="num">32000</td></tr><tr><td>파이썬으로 배우는 데이터 분석</td><td class="num">28000</td></tr><tr><td>트랜잭션의 모든 것</td><td class="num">35000</td></tr><tr><td>쿼리 튜닝 노트</td><td class="num">30000</td></tr><tr><td>분산 시스템 입문</td><td class="num">32000</td></tr></tbody></table></div><div class="result-foot">5행</div>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 250" style="min-width:640px" data-fig="f4" role="img" aria-label="상관 서브쿼리는 바깥 행마다 서브쿼리를 실행하고, 파생 테이블은 분류별 평균을 한 번 계산해 잇는 것을 비교한 그림">
+<text x="20" y="24" class="t" style="font-weight:700;font-size:13px">상관 서브쿼리: 바깥 행(책 → 분류)마다 실행</text><rect x="20" y="38" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="60" y="55" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 1 → 5</text><rect x="108" y="38" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="148" y="55" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 2 → 3</text><rect x="196" y="38" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="236" y="55" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 3 → 5</text><rect x="284" y="38" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="324" y="55" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 4 → 6</text><rect x="20" y="72" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="60" y="89" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 5 → 7</text><rect x="108" y="72" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="148" y="89" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 6 → 4</text><rect x="196" y="72" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="236" y="89" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 7 → 10</text><rect x="284" y="72" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="324" y="89" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 8 → 8</text><rect x="20" y="106" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="60" y="123" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 9 → 10</text><rect x="108" y="106" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="148" y="123" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 10 → 9</text><rect x="196" y="106" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="236" y="123" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 11 → 3</text><rect x="284" y="106" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="324" y="123" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 12 → 5</text><rect x="20" y="140" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="60" y="157" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 13 → 7</text><rect x="108" y="140" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="148" y="157" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 14 → 8</text><rect x="196" y="140" width="80" height="26" rx="5" class="f-acc-soft s-acc"/><text x="236" y="157" class="t-mono" text-anchor="middle" style="font-size:11.5px">책 15 → 3</text><rect x="284" y="140" width="80" height="26" rx="5" class="f-surface s-line" stroke-dasharray="4 3"/><text x="324" y="157" class="t-dim" text-anchor="middle" style="font-size:11.5px">책 16 → 3</text><text x="20" y="188" class="t" style="font-size:12.5px">서브쿼리 15번 실행(가격 NULL인 책 16은 건너뜀)</text><text x="20" y="210" class="t-acc" style="font-size:13px;font-weight:700">읽은 행 256 = 16 + 15 × 16</text><line x1="390" y1="30" x2="390" y2="230" class="s-line" stroke-dasharray="4 4"/><text x="420" y="24" class="t" style="font-weight:700;font-size:13px">파생 테이블: 분류별 평균을 한 번 계산</text><rect x="420" y="38" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="430" y="55" class="t-mono" style="font-size:11.5px">분류 3 · 평균 31667</text><rect x="420" y="72" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="430" y="89" class="t-mono" style="font-size:11.5px">분류 4 · 평균 22000</text><rect x="420" y="106" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="430" y="123" class="t-mono" style="font-size:11.5px">분류 5 · 평균 28000</text><rect x="420" y="140" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="430" y="157" class="t-mono" style="font-size:11.5px">분류 6 · 평균 25000</text><rect x="600" y="38" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="610" y="55" class="t-mono" style="font-size:11.5px">분류 7 · 평균 23000</text><rect x="600" y="72" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="610" y="89" class="t-mono" style="font-size:11.5px">분류 8 · 평균 13500</text><rect x="600" y="106" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="610" y="123" class="t-mono" style="font-size:11.5px">분류 9 · 평균 11000</text><rect x="600" y="140" width="168" height="26" rx="5" class="f-ok-soft s-line"/><text x="610" y="157" class="t-mono" style="font-size:11.5px">분류 10 · 평균 15000</text><text x="420" y="188" class="t" style="font-size:12.5px">8행을 바깥 행과 잇는다 · 서브쿼리 실행 0번</text><text x="420" y="210" class="t-acc" style="font-size:13px;font-weight:700">읽은 행 32 = 16 + 16</text>
+</svg></div>
+      <figcaption><b>그림 5-3.</b> 같은 질문의 두 실행 방식(이 책의 엔진 기준). 왼쪽 상관 서브쿼리는 바깥 행마다 books 전체를 다시 읽는다. 오른쪽 파생 테이블은 books를 한 번 읽어 분류별 평균 8행을 만들고 바깥 행과 잇는다. 실제 DBMS의 옵티마이저는 상관 서브쿼리를 이런 조인으로 스스로 바꾸기도 한다(<a href="optimizer.html">14장</a>).</figcaption>
+    </figure>
+    <p>그러니 “상관 서브쿼리는 느리다”는 반만 맞는 말이다. PostgreSQL·SQL Server·Oracle 같은 DBMS의 옵티마이저는 EXISTS와 IN 서브쿼리를 세미 조인이나 안티 조인으로 바꾸는 일이 많고, 서브쿼리가 인덱스로 한 행만 찾는다면 바깥 행마다 실행해도 빠르다. 하지만 스칼라 서브쿼리가 큰 테이블을 훑는데 바깥 행이 수백만 개라면 위의 n × m이 그대로 나타날 수 있다. 실행 계획(<a href="exec.html">13장</a>)으로 확인하는 것이 답이다.</p>
+    <div class="sim" id="sim-corr">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>서브쿼리는 몇 번 실행될까</h3></div>
+      <div class="sim-controls">
+        <div class="ctrl"><span>질의</span><div class="seg" id="co-v"><button data-value="0" class="on">상관 스칼라</button><button data-value="1">파생 테이블로</button><button data-value="2">상관 없는 스칼라</button><button data-value="3">EXISTS(상관)</button><button data-value="4">IN(상관 없음)</button><button data-value="5">SELECT 목록의 상관</button></div></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="co-sql" spellcheck="false" rows="5" aria-label="SQL 입력"></textarea>
+        <div class="sql-row"><button class="btn primary" id="co-run">실행 (Ctrl+Enter)</button><span class="hint">질의를 고쳐 실행해도 된다.</span></div>
+      </div>
+      <div class="sim-panel" id="co-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">서브쿼리 실행 횟수</span><span class="v" id="co-o1">—</span></div>
+        <div class="stat"><span class="k">테이블에서 읽은 행</span><span class="v" id="co-o2">—</span></div>
+        <div class="stat"><span class="k">결과 행</span><span class="v" id="co-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① ‘상관 스칼라’와 ‘파생 테이블로’는 결과가 같고 읽은 행 수가 크게 다르다. ② ‘EXISTS(상관)’는 회원 12명마다 한 번씩 12번, ‘IN(상관 없음)’은 한 번 실행된다. ③ 바깥 WHERE에 <code>AND b.category_id = 3</code>을 더하면 상관 서브쿼리의 실행 횟수가 줄어든다. 이 엔진은 서브쿼리를 다른 형태로 바꾸지 않고 정의대로 실행하는 모형이다. 그래서 상관 서브쿼리의 비용이 그대로 보인다.</div>
+    </div>
+  </section>
+
+  <section id="notin">
+    <h2>NOT IN과 NULL의 함정</h2>
+    <p>리뷰를 한 번도 쓰지 않은 회원에게 리뷰 쿠폰을 보내려 한다. <code>member_id NOT IN (SELECT member_id FROM reviews)</code>로 찾으면 회원 8, 9, 10, 11의 4명이 나온다. 그런데 어느 날 탈퇴한 회원의 리뷰가 생기면서(reviews.member_id는 회원이 탈퇴하면 NULL이 되는 열이다) 같은 질의가 <b>0명</b>을 돌려주기 시작했다. 오류는 없다.</p>
+<pre class="codebox" data-sql><span class="k">INSERT</span> <span class="k">INTO</span> reviews <span class="k">VALUES</span> (<span class="n">23</span>, <span class="n">3</span>, <span class="k">NULL</span>, <span class="n">4</span>, <span class="s">'2025-06-01'</span>);
+<span class="k">SELECT</span> member_id, name <span class="k">FROM</span> members
+<span class="k">WHERE</span> member_id <span class="k">NOT</span> <span class="k">IN</span> (<span class="k">SELECT</span> member_id <span class="k">FROM</span> reviews)</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th></tr></thead><tbody><tr><td class="empty" colspan="2">결과 행이 없다</td></tr></tbody></table></div><div class="result-foot">0행</div>
+    <p>3값 논리(<a href="relational.html">2장</a>)로 펼쳐 보면 이유가 보인다. <code>x NOT IN (a, b, c)</code>는 <code>x &lt;&gt; a AND x &lt;&gt; b AND x &lt;&gt; c</code>와 같다. 목록에 NULL이 있으면 <code>x &lt;&gt; NULL</code>이 UNKNOWN이고, AND는 하나라도 FALSE면 FALSE, 아니면서 UNKNOWN이 있으면 UNKNOWN이다. 그래서 x가 목록의 어떤 값과 같으면 FALSE, 같은 값이 없어도 TRUE가 아니라 UNKNOWN이다. <b>어떤 x도 TRUE가 될 수 없으므로</b> WHERE를 통과하는 행이 없다.</p>
+    <figure class="diagram">
+      <div style="overflow-x:auto"><svg viewBox="0 0 800 220" style="min-width:640px" data-fig="f3" role="img" aria-label="회원 9에 대해 NOT IN 목록을 하나씩 비교한 결과와, 목록의 NULL 때문에 전체가 UNKNOWN이 되는 과정, NOT EXISTS는 TRUE가 되는 것을 비교한 그림">
+<text x="20" y="26" class="t-mono" style="font-size:13px;font-weight:700">9 NOT IN (1, 2, 3, 4, 5, 6, 7, 12, NULL)  =  9개 비교의 AND</text><rect x="20" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="59" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 1</text><text x="59" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="104" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="143" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 2</text><text x="143" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="188" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="227" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 3</text><text x="227" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="272" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="311" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 4</text><text x="311" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="356" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="395" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 5</text><text x="395" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="440" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="479" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 6</text><text x="479" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="524" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="563" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 7</text><text x="563" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="608" y="44" width="78" height="50" rx="5" class="f-ok-soft s-line"/><text x="647" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; 12</text><text x="647" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">TRUE</text><rect x="692" y="44" width="78" height="50" rx="5" class="f-warn-soft s-line"/><text x="731" y="64" class="t-mono" text-anchor="middle" style="font-size:12px">9 &lt;&gt; NULL</text><text x="731" y="84" class="t-mono" text-anchor="middle" style="font-size:11.5px;font-weight:700">UNKNOWN</text><text x="20" y="122" class="t" style="font-size:13.5px;font-weight:700">AND 결과: UNKNOWN  →  WHERE가 버린다(회원 9는 리뷰를 쓰지 않았는데도)</text><line x1="20" y1="140" x2="780" y2="140" class="s-line" stroke-dasharray="4 4"/><text x="20" y="168" class="t-mono" style="font-size:13px;font-weight:700">NOT EXISTS (SELECT 1 FROM reviews r WHERE r.member_id = 9)</text><text x="20" y="196" class="t" style="font-size:12.5px">r.member_id = 9이 TRUE인 리뷰: 0행 (NULL인 리뷰에서는 UNKNOWN이라 짝이 아니다)  →  TRUE, 결과에 남는다</text>
+</svg></div>
+      <figcaption><b>그림 5-4.</b> 회원 9에 대한 판정. 리뷰를 쓴 회원 번호와 하나씩 비교하면 모두 TRUE(같지 않음)지만 마지막 NULL과의 비교가 UNKNOWN이라 AND 전체가 UNKNOWN이 된다. NOT EXISTS는 “회원 9와 같은 member_id를 가진 리뷰가 있는가”를 묻고, 그런 행이 없으므로 TRUE다. NULL인 리뷰 행은 r.member_id = 9가 UNKNOWN이라 그냥 짝이 아닐 뿐이다.</figcaption>
+    </figure>
+    <p>NOT EXISTS는 이 함정이 없다. 서브쿼리의 WHERE가 UNKNOWN인 행을 버리는 것은 같지만, NOT EXISTS가 묻는 것은 “TRUE인 행이 하나라도 있는가”이고 그 답은 언제나 참 아니면 거짓이다. 그래서 “B에 없는 A”를 찾을 때는 <b>NOT EXISTS</b>나 <b>LEFT JOIN … IS NULL</b>을 기본으로 쓰고, NOT IN은 서브쿼리 열이 NOT NULL로 선언되어 있을 때만 쓴다. 서브쿼리에 <code>WHERE member_id IS NOT NULL</code>을 더해도 고칠 수 있지만 잊기 쉽다. 같은 이유로 <code>IN</code>에는 이런 함정이 없다. <code>x IN (…, NULL)</code>은 같은 값이 있으면 TRUE이고, NOT으로 뒤집을 때만 문제가 된다.</p>
+
+    <div class="whatif quiz-q"><div class="wi-head">예측해 보기</div><p class="wi-q">탈퇴 회원의 리뷰(member_id NULL)가 들어간 뒤, “리뷰를 쓰지 않은 회원”을 NOT EXISTS로 찾으면 몇 명일까?</p><p class="wi-hint">아래 시뮬레이터에서 ‘NULL 리뷰 넣기’를 켜고 세 방법을 비교하자.</p><div class="opts">
+      <button class="opt">0명. NOT IN과 같다</button><button class="opt" data-correct>4명. NULL 리뷰는 어떤 회원과도 짝이 되지 않을 뿐이다</button><button class="opt">5명. 탈퇴한 회원도 센다</button><button class="opt">12명. NULL 때문에 모두 통과한다</button>
+    </div><div class="quiz-exp">NOT EXISTS는 회원마다 r.member_id = m.member_id인 리뷰가 있는지 본다. NULL 리뷰에서는 이 조건이 UNKNOWN이라 짝으로 치지 않는다. 그래서 결과는 NULL 리뷰가 없을 때와 같은 4명(8, 9, 10, 11)이다. 탈퇴한 회원은 members에 없으니 결과에 나올 수 없다.</div></div>
+
+    <div class="sim" id="sim-notin">
+      <div class="sim-head"><span class="sim-tag">SIMULATOR</span><h3>NOT IN vs NOT EXISTS vs LEFT JOIN … IS NULL</h3></div>
+      <div class="sim-controls">
+        <label class="check"><input type="checkbox" id="ni-null"> 탈퇴 회원의 리뷰(member_id NULL) 한 건 넣기</label>
+        <div class="ctrl"><span>펼쳐 볼 회원</span><div class="seg" id="ni-m"><button data-value="1">1</button><button data-value="8">8</button><button data-value="9" class="on">9</button><button data-value="12">12</button></div></div>
+      </div>
+      <div class="sim-panel"><div class="cap">회원의 NOT IN 판정을 펼치면</div><div class="evalline" id="ni-eval"></div></div>
+      <div class="sim-panel"><div class="two" id="ni-out"></div></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">NOT IN</span><span class="v" id="ni-o1">—</span></div>
+        <div class="stat"><span class="k">NOT EXISTS</span><span class="v" id="ni-o2">—</span></div>
+        <div class="stat"><span class="k">LEFT JOIN … IS NULL</span><span class="v" id="ni-o3">—</span></div>
+      </div>
+      <div class="sim-note"><b>해볼 것:</b> ① 체크를 끈 채로 세 방법이 모두 4명인지 보자. ② 체크를 켜면 NOT IN만 0명이 된다. ③ 회원 1을 펼치면 목록에 1이 있어 FALSE가 먼저 나오므로 NULL이 있든 없든 FALSE다. 회원 9는 같은 값이 없어 NULL이 없으면 TRUE, 있으면 UNKNOWN이다. 펼친 식은 장 안의 함수로 계산하고, 세 질의는 엔진이 실제로 실행한 결과다.</div>
+    </div>
+  </section>
+
+  <section id="setops">
+    <h2>집합 연산, 파생 테이블, 뷰</h2>
+    <p>조인이 표를 옆으로 잇는다면 <span class="term">집합 연산</span><span class="en">(set operation)</span>은 위아래로 잇는다. 두 질의의 열 수가 같고 대응하는 열의 자료형이 맞아야 한다. 회원이 사는 도시와 출판사가 있는 도시로 예를 들자.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>연산</th><th>뜻</th><th>회원 도시 ○ 출판사 도시</th></tr></thead>
+      <tbody>
+        <tr><td><code>UNION</code></td><td>어느 한쪽에라도 있는 행(중복 제거)</td><td class="num">7행</td></tr>
+        <tr><td><code>UNION ALL</code></td><td>양쪽 행을 그대로 이어 붙임(중복 유지)</td><td class="num">17행</td></tr>
+        <tr><td><code>INTERSECT</code></td><td>양쪽 모두에 있는 행</td><td class="num">3행</td></tr>
+        <tr><td><code>EXCEPT</code></td><td>왼쪽에만 있는 행</td><td class="num">3행</td></tr>
+      </tbody>
+    </table></div>
+<pre class="codebox" data-sql><span class="k">SELECT</span> city <span class="k">FROM</span> members
+<span class="k">EXCEPT</span>
+<span class="k">SELECT</span> city <span class="k">FROM</span> publishers
+<span class="k">ORDER</span> <span class="k">BY</span> city</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th>city</th></tr></thead><tbody><tr><td>광주</td></tr><tr><td>대구</td></tr><tr><td>인천</td></tr></tbody></table></div><div class="result-foot">3행</div>
+    <p>UNION은 중복을 없애려고 정렬이나 해시를 하므로 UNION ALL보다 비싸다. 두 질의의 결과가 겹칠 수 없다는 것을 안다면(예: 2024년 주문과 2025년 주문) UNION ALL을 쓴다. ORDER BY는 집합 연산 전체의 결과에 한 번만 쓴다. Oracle은 EXCEPT 대신 MINUS라고 쓴다.</p>
+    <p>질의가 길어지면 조각에 이름을 붙이고 싶어진다. 앞에서 본 파생 테이블이 한 가지 방법이고, 자주 쓰는 질의라면 <span class="term">뷰</span><span class="en">(view)</span>로 저장할 수 있다. 뷰는 질의에 붙인 이름이다. 일반 뷰는 데이터를 따로 저장하지 않고, 뷰를 읽을 때마다 정의한 질의가 실행된다(결과를 저장하는 구체화 뷰는 <a href="olap.html">21장</a>).</p>
+<pre class="codebox" data-sql><span class="k">CREATE</span> <span class="k">VIEW</span> member_order_stats <span class="k">AS</span>
+<span class="k">SELECT</span> m.member_id, m.name, COUNT(o.order_id) <span class="k">AS</span> n_orders
+<span class="k">FROM</span> members <span class="k">AS</span> m
+<span class="k">LEFT</span> <span class="k">JOIN</span> orders <span class="k">AS</span> o <span class="k">ON</span> o.member_id = m.member_id <span class="k">AND</span> o.status &lt;&gt; <span class="s">'cancelled'</span>
+<span class="k">GROUP</span> <span class="k">BY</span> m.member_id, m.name;
+<span class="k">SELECT</span> * <span class="k">FROM</span> member_order_stats <span class="k">WHERE</span> n_orders = <span class="n">0</span> <span class="k">ORDER</span> <span class="k">BY</span> member_id</pre>
+<div class="table-wrap result-wrap"><table class="result"><thead><tr><th class="num">member_id</th><th>name</th><th class="num">n_orders</th></tr></thead><tbody><tr><td class="num">10</td><td>임재원</td><td class="num">0</td></tr><tr><td class="num">11</td><td>한소율</td><td class="num">0</td></tr></tbody></table></div><div class="result-foot">2행</div>
+    <p>뷰는 복잡한 조인을 한 곳에 모아 실수를 줄이고, 사용자에게 테이블의 일부 열만 보여 주는 권한 관리에도 쓴다. 다만 뷰 위에 뷰를 겹겹이 쌓으면 실제로 실행되는 질의가 무엇인지 보이지 않아 팬아웃 같은 문제를 찾기 어려워진다. 한 질의 안에서만 쓰는 이름이라면 <a href="window.html">6장</a>의 WITH(CTE)가 더 가볍다.</p>
+    <ol class="steps-box">
+      <li><b>결과 한 행의 단위를 정한다.</b> 회원 한 명인가, 주문 한 건인가, 주문 상품 한 줄인가. 조인을 더할 때마다 이 단위가 바뀌는지 본다.</li>
+      <li><b>잇는 열이 상대 쪽의 키인지 확인한다.</b> 키로 이으면 행이 늘지 않는다. 키가 아니면 짝이 여럿일 수 있고, 다(多) 쪽이 둘이면 팬아웃이 생긴다.</li>
+      <li><b>짝이 없는 행이 필요한지 정한다.</b> 필요하면 LEFT JOIN을 쓰고, 오른쪽 테이블의 조건은 ON에 둔다. WHERE에 두면 내부 조인이 된다.</li>
+      <li><b>존재 확인만 하는 테이블은 조인하지 않는다.</b> 있는지는 EXISTS, 없는지는 NOT EXISTS로 쓴다. NOT IN은 서브쿼리 열이 NOT NULL일 때만 쓴다.</li>
+      <li><b>집계는 팬아웃 전에 한다.</b> 다른 다(多) 쪽과 이어야 한다면 먼저 파생 테이블에서 키당 한 행으로 줄인다.</li>
+      <li><b>행 수로 검산한다.</b> 조인 전후의 COUNT(*)와 합계를 비교한다. 결과가 두 테이블 행 수의 곱이면 조건이 빠졌다.</li>
+    </ol>
+  </section>
+
+  <section id="practice">
+    <h2>직접 해보기: 행 수 맞히기와 조인 질의 쓰기</h2>
+    <p>조인을 손에 익히는 가장 좋은 방법은 실행하기 전에 결과 행 수를 예측하는 것이다. 예측이 틀린 곳이 곧 조인의 의미를 잘못 이해한 곳이다. 아래 첫째 시뮬레이터는 질의를 보여 주고 결과 행 수를 고르게 한다. 보기는 흔히 하는 착각(내부 조인과 외부 조인의 혼동, 카티션 곱, 팬아웃)으로 나오는 수를 엔진으로 실제로 계산해 만든다.</p>
+    <div class="sim" id="sim-guess">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>이 조인은 몇 행을 돌려줄까</h3></div>
+      <div class="sim-panel">
+        <p class="prob" id="gu-ctx"></p>
+        <pre class="codebox gen-sql" id="gu-sql"></pre>
+        <div class="opts-row" id="gu-opts"></div>
+      </div>
+      <div class="practice-msg" id="gu-msg">질의를 읽고 결과 행 수를 골라 보자.</div>
+      <div class="sim-controls"><div class="btn-row"><button class="btn" id="gu-hint">힌트</button><button class="btn primary" id="gu-new">새 문제</button></div></div>
+      <div class="sim-panel" id="gu-out"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="gu-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="gu-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 테이블 크기는 members 12, orders 32, books 16, reviews 22, book_authors 23, authors 10, order_items 55, employees 12, warehouses 3, categories 10행이다. 고른 수가 틀리면 그 수가 어떤 착각에서 나오는지 알려 준다. 맞히면 실제 결과의 앞부분을 보여 준다. 힌트는 짝이 없는 행과 짝이 여럿인 행을 알려 준다.</div>
+    </div>
+    <p>둘째 시뮬레이터는 결과표를 보여 주고 그것을 만드는 질의를 직접 쓰게 한다. 조인, 외부 조인, 셀프 조인, 서브쿼리 중 어느 것으로 풀어도 결과가 같으면 정답이다.</p>
+    <div class="sim" id="sim-jwrite">
+      <div class="sim-head"><span class="sim-tag practice">직접 해보기</span><h3>여러 테이블을 이어 이 결과표를 만들어라</h3></div>
+      <div class="sim-panel">
+        <p class="prob" id="jw-prob"></p>
+        <div class="cap">만들어야 할 결과</div>
+        <div id="jw-target"></div>
+      </div>
+      <div class="sim-panel">
+        <textarea class="sql-input" id="jw-sql" spellcheck="false" rows="5" aria-label="내 SQL">SELECT </textarea>
+        <div class="sql-row"><button class="btn primary" id="jw-check">채점 (Ctrl+Enter)</button><button class="btn" id="jw-hint">힌트</button><button class="btn" id="jw-new">새 문제</button></div>
+      </div>
+      <div class="practice-msg" id="jw-msg">결과표를 보고 SQL을 써 보자.</div>
+      <div class="sim-panel" id="jw-mine"></div>
+      <div class="sim-readout">
+        <div class="stat"><span class="k">맞힌 수 / 시도 수</span><span class="v" id="jw-o1">0 / 0</span></div>
+        <div class="stat"><span class="k">문제</span><span class="v" id="jw-o2">—</span></div>
+      </div>
+      <div class="sim-note"><b>규칙:</b> 내 질의와 정답 질의를 각각 새 예제 데이터에서 실행해 결과를 비교한다(<code>DB.sameResult</code>). 열 이름은 보지 않고, 열 수와 행(중복 포함)이 같으면 정답이다. “순서대로”라고 적힌 문제만 행 순서까지 본다. 힌트는 정답 질의 하나를 보여 준다.</div>
+    </div>
+  </section>
+
+  <section class="keypoints" id="summary"><h2>핵심 정리</h2><ol>
+    <li>내부 조인은 두 테이블의 모든 쌍 중 조건이 TRUE인 쌍만 남긴다. 조건을 빠뜨리면 카티션 곱(12 × 32 = 384행)이 된다.</li>
+    <li>LEFT·RIGHT·FULL 외부 조인은 짝 없는 행을 상대 쪽 열을 NULL로 채워 남긴다. 외부 조인 뒤에는 COUNT(*) 대신 COUNT(오른쪽 열)로 센다.</li>
+    <li>외부 조인에서 ON의 조건은 짝을 찾는 기준, WHERE의 조건은 결과를 거르는 기준이다. 오른쪽 테이블의 조건을 WHERE에 두면 내부 조인이 된다.</li>
+    <li>셀프 조인은 한 테이블을 두 별칭으로 읽는다. 같은 테이블 안의 쌍을 찾을 때는 a.id &lt; b.id 같은 비대칭 조건으로 중복 쌍을 없앤다.</li>
+    <li>키가 아닌 열로 서로 관계없는 두 다(多) 쪽을 이으면 팬아웃으로 행이 곱해져 SUM이 부푼다. 먼저 집계하고 잇거나 EXISTS로 거른다.</li>
+    <li>상관 서브쿼리는 의미상 바깥 행마다 실행된다. 이 책의 엔진에서는 15번 실행에 256행을 읽은 질의가 파생 테이블로 바꾸면 32행이다. 실제 DBMS는 옵티마이저가 조인으로 바꾸기도 하므로 실행 계획으로 확인한다.</li>
+    <li>NOT IN의 목록에 NULL이 하나라도 있으면 결과가 비어 버린다. “없는 것 찾기”는 NOT EXISTS나 LEFT JOIN … IS NULL로 쓴다.</li>
+    <li>UNION은 중복을 없애고 UNION ALL은 그대로 붙인다. 파생 테이블과 뷰는 질의 조각에 이름을 붙이는 방법이고, 일반 뷰는 읽을 때마다 실행된다.</li>
+  </ol></section>
+
+  <section class="quiz-sec" id="quiz"><h2>확인 퀴즈</h2><div class="quiz">
+    <div class="quiz-q"><p>books는 16행, reviews는 22행이고 리뷰가 없는 책이 2권이다. <code>SELECT * FROM books b LEFT JOIN reviews r ON b.book_id = r.book_id</code>는 몇 행인가? (모든 리뷰는 books에 있는 책의 리뷰다.)</p><div class="opts">
+      <button class="opt">16</button><button class="opt">22</button><button class="opt" data-correct>24</button><button class="opt">352</button>
+    </div><div class="quiz-exp">리뷰 22건은 각각 책 하나와 짝이 되어 22행, 리뷰가 없는 책 2권은 NULL로 채워 한 행씩 더해 24행이다. 16은 책 수, 22는 내부 조인의 행 수, 352는 조건 없는 곱 16 × 22다.</div></div>
+    <div class="quiz-q"><p>다음 질의는 “주문이 없는 회원도 0으로” 보여 주려던 것인데 주문이 없는 회원이 결과에 없다. 원인은? <code>SELECT m.name, COUNT(o.order_id) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id WHERE o.status &lt;&gt; 'cancelled' GROUP BY m.name</code></p><div class="opts">
+      <button class="opt">COUNT(o.order_id) 대신 COUNT(*)를 써야 한다</button><button class="opt" data-correct>o.status 조건이 WHERE에 있어 NULL로 채운 행이 UNKNOWN으로 버려진다</button><button class="opt">LEFT JOIN 대신 RIGHT JOIN을 써야 한다</button><button class="opt">GROUP BY에 m.member_id가 없어서다</button>
+    </div><div class="quiz-exp">주문이 없는 회원의 행은 o.status가 NULL이고, NULL &lt;&gt; 'cancelled'는 UNKNOWN이라 WHERE에서 버려진다. 조건을 ON으로 옮기면(ON … AND o.status &lt;&gt; 'cancelled') 그 회원이 NULL로 채운 행으로 남아 COUNT(o.order_id) = 0이 된다. COUNT(*)로 바꾸면 그 회원을 1로 세게 된다.</div></div>
+    <div class="quiz-q"><p>주문 상품(order_items)에 책 하나당 평균 3행, 그 책의 태그 테이블(book_tags)에 책 하나당 평균 4행이 있다. 두 테이블을 book_id로 이어 SUM(qty)을 구하면 대략 어떻게 되는가?</p><div class="opts">
+      <button class="opt">참값과 같다</button><button class="opt">참값의 3배쯤</button><button class="opt" data-correct>참값의 4배쯤</button><button class="opt">참값의 12배쯤</button>
+    </div><div class="quiz-exp">책 하나에서 주문 상품 3행 × 태그 4행 = 12행이 생기고, 각 주문 상품 행은 태그 수(4)만큼 반복된다. qty는 주문 상품 쪽 값이므로 합은 대략 4배가 된다. 12배는 행 수의 배수와 헷갈린 답이다.</div></div>
+    <div class="quiz-q"><p>reviews.member_id에 NULL이 하나 있다. 다음 중 결과가 <b>비어 버리는</b> 질의는?</p><div class="opts">
+      <button class="opt">SELECT * FROM members WHERE member_id IN (SELECT member_id FROM reviews)</button><button class="opt">SELECT * FROM members m WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.member_id = m.member_id)</button><button class="opt">SELECT m.* FROM members m LEFT JOIN reviews r ON r.member_id = m.member_id WHERE r.review_id IS NULL</button><button class="opt" data-correct>SELECT * FROM members WHERE member_id NOT IN (SELECT member_id FROM reviews)</button>
+    </div><div class="quiz-exp">NOT IN은 x &lt;&gt; 각 값의 AND이고, x &lt;&gt; NULL이 UNKNOWN이라 어떤 회원도 TRUE가 되지 않는다. IN은 같은 값이 있으면 TRUE라 영향을 받지 않고, NOT EXISTS와 LEFT JOIN … IS NULL은 NULL 행을 짝이 아닌 것으로 처리한다.</div></div>
+    <div class="quiz-q"><p>바깥 테이블이 100,000행이고, 각 행마다 실행되는 상관 스칼라 서브쿼리가 인덱스 없이 50,000행 테이블을 훑는다. 옵티마이저가 질의를 바꾸지 않는다면 서브쿼리가 읽는 행은 모두 몇 행인가?</p><div class="opts">
+      <button class="opt" data-correct>5 × 10⁹행</button><button class="opt">150,000행</button><button class="opt">50,000행</button><button class="opt">100,000행</button>
+    </div><div class="quiz-exp">상관 서브쿼리는 바깥 행마다 다시 실행되므로 100,000 × 50,000 = 5 × 10⁹행을 읽는다. 50,000행은 상관 없는 서브쿼리를 한 번 실행할 때, 150,000행은 두 테이블을 한 번씩 읽는 조인(예: 해시 조인)일 때의 어림이다.</div></div>
+    <div class="quiz-q"><p>employees를 셀프 조인해 “같은 부서의 두 직원 쌍”을 구한다. 개발 부서 직원이 5명일 때, 조건을 <code>e1.dept = e2.dept AND e1.employee_id &lt; e2.employee_id</code>로 쓰면 개발 부서에서 나오는 쌍은?</p><div class="opts">
+      <button class="opt">25쌍</button><button class="opt">20쌍</button><button class="opt">5쌍</button><button class="opt" data-correct>10쌍</button>
+    </div><div class="quiz-exp">5명에서 순서 없는 두 명을 고르는 경우의 수는 5 × 4 / 2 = 10이다. &lt;&gt;로 쓰면 순서가 바뀐 쌍까지 20쌍, 조건이 dept만이면 자기 자신과의 쌍까지 25쌍이다.</div></div>
+    <div class="quiz-q"><p><code>SELECT city FROM members UNION ALL SELECT city FROM publishers</code>가 17행일 때, UNION으로 바꾸면 행 수는?</p><div class="opts">
+      <button class="opt">17행 그대로다</button><button class="opt" data-correct>서로 다른 도시의 수로 줄어든다</button><button class="opt">두 질의에 공통인 도시 수가 된다</button><button class="opt">왼쪽 질의의 행 수가 된다</button>
+    </div><div class="quiz-exp">UNION은 두 결과를 합친 뒤 중복을 없애므로 서로 다른 도시의 수(책다락 미니에서는 7)가 된다. 공통인 도시만 남기는 것은 INTERSECT이고, UNION ALL만 중복을 그대로 둔다.</div></div>
+  </div></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const onCtrlEnter = (el, f) => el.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); f(); } });
+
+  /* ---------- 장 안의 계산 함수(DOM을 건드리지 않는다) ---------- */
+  // 조인 시각화의 두 예: 왼쪽·오른쪽 질의와 잇는 열
+  function joinScenario(name) {
+    if (name === "B") return { L: "SELECT book_id, title FROM books WHERE book_id >= 13", R: "SELECT review_id, book_id, rating FROM reviews WHERE book_id >= 12", key: "book_id" };
+    return { L: "SELECT member_id, name FROM members WHERE member_id IN (1, 2, 10, 11)", R: "SELECT order_id, member_id FROM orders WHERE ordered_at < '2025-02-01'", key: "member_id" };
+  }
+  function joinSQL(sc, type) {
+    const on = type === "CROSS" ? "" : ` ON l.${sc.key} = r.${sc.key}`;
+    return `SELECT l.*, r.*\nFROM (${sc.L}) AS l\n${type} JOIN (${sc.R}) AS r${on}`;
+  }
+  // 키 배열 둘로 조인의 짝을 정의대로 찾는다: [왼쪽 번호 | null, 오른쪽 번호 | null]
+  function joinMatch(lk, rk, type) {
+    const out = [], usedR = new Array(rk.length).fill(false);
+    lk.forEach((a, i) => {
+      let hit = false;
+      rk.forEach((b, j) => { if (type === "CROSS" || (a !== null && b !== null && a === b)) { out.push([i, j]); hit = true; usedR[j] = true; } });
+      if (!hit && (type === "LEFT" || type === "FULL")) out.push([i, null]);
+    });
+    if (type === "RIGHT" || type === "FULL") rk.forEach((b, j) => { if (!usedR[j]) out.push([null, j]); });
+    return out;
+  }
+  function onWhereSQL(cond, place) {
+    return `SELECT m.member_id, m.name, o.order_id, o.status, o.ordered_at\nFROM members AS m\nLEFT JOIN orders AS o ON m.member_id = o.member_id` + (place === "ON" ? ` AND ${cond}` : `\nWHERE ${cond}`) + `\nORDER BY m.member_id, o.order_id`;
+  }
+  // 팬아웃 시뮬레이터의 네 질의
+  function fanoutSQL(v) {
+    if (v === "pre") return "SELECT p.name, r.revenue, a.authors\nFROM publishers AS p\nJOIN (SELECT b.publisher_id, SUM(oi.qty * oi.unit_price) AS revenue\n      FROM books AS b JOIN order_items AS oi ON oi.book_id = b.book_id\n      GROUP BY b.publisher_id) AS r ON r.publisher_id = p.publisher_id\nJOIN (SELECT b.publisher_id, COUNT(DISTINCT ba.author_id) AS authors\n      FROM books AS b JOIN book_authors AS ba ON ba.book_id = b.book_id\n      GROUP BY b.publisher_id) AS a ON a.publisher_id = p.publisher_id\nORDER BY p.publisher_id";
+    if (v === "exists") return "SELECT p.name, SUM(oi.qty * oi.unit_price) AS revenue\nFROM publishers AS p\nJOIN books AS b ON b.publisher_id = p.publisher_id\nJOIN order_items AS oi ON oi.book_id = b.book_id\nWHERE EXISTS (SELECT 1 FROM book_authors AS ba WHERE ba.book_id = b.book_id)\nGROUP BY p.publisher_id, p.name\nORDER BY p.publisher_id";
+    if (v === "scalar") return "SELECT p.name, SUM(oi.qty * oi.unit_price) AS revenue,\n       (SELECT COUNT(DISTINCT ba.author_id) FROM books AS b2\n        JOIN book_authors AS ba ON ba.book_id = b2.book_id\n        WHERE b2.publisher_id = p.publisher_id) AS authors\nFROM publishers AS p\nJOIN books AS b ON b.publisher_id = p.publisher_id\nJOIN order_items AS oi ON oi.book_id = b.book_id\nGROUP BY p.publisher_id, p.name\nORDER BY p.publisher_id";
+    return "SELECT p.name, SUM(oi.qty * oi.unit_price) AS revenue,\n       COUNT(DISTINCT ba.author_id) AS authors\nFROM publishers AS p\nJOIN books AS b ON b.publisher_id = p.publisher_id\nJOIN order_items AS oi ON oi.book_id = b.book_id\nJOIN book_authors AS ba ON ba.book_id = b.book_id\nGROUP BY p.publisher_id, p.name\nORDER BY p.publisher_id";
+  }
+  // 집계 전 행 수를 세는 질의: 바깥 SELECT 목록과 GROUP BY 이하를 COUNT(*)로 바꾼다(파생 테이블 질의는 출판사 수)
+  function fanoutRowsSQL(v) {
+    const s = fanoutSQL(v);
+    if (v === "pre") return "SELECT COUNT(*) FROM (" + s.replace(/\nORDER BY[^\n]*$/, "") + ") AS t";
+    const from = s.indexOf("\nFROM publishers"), grp = s.indexOf("\nGROUP BY p.publisher_id");
+    return "SELECT COUNT(*)" + s.slice(from, grp);
+  }
+  // x NOT IN (목록)을 3값 논리로 펼친다: 각 비교 결과와 AND 전체
+  function notInEval(x, list) {
+    const parts = list.map((v) => (x === null || v === null ? "UNKNOWN" : x !== v ? "TRUE" : "FALSE"));
+    const all = parts.includes("FALSE") ? "FALSE" : parts.includes("UNKNOWN") ? "UNKNOWN" : "TRUE";
+    return { parts, result: all };
+  }
+  // 행 수 맞히기 문제: [설명, 질의, [[함정 질의, 함정 설명]…], 힌트]
+  function guessProblems() {
+    const MO = "members m JOIN orders o ON m.member_id = o.member_id";
+    return [
+      ["회원과 주문을 회원 번호로 잇는다.", `SELECT * FROM ${MO}`, [["SELECT COUNT(*) FROM members, orders", "조건 없는 카티션 곱"], ["SELECT COUNT(*) FROM members", "회원 수(짝이 하나씩이라는 착각)"], ["SELECT COUNT(*) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id", "LEFT JOIN"]], "모든 주문에는 회원이 있다. 주문 하나가 짝 하나다."],
+      ["주문이 없는 회원도 남기도록 LEFT JOIN한다.", "SELECT * FROM members m LEFT JOIN orders o ON m.member_id = o.member_id", [[`SELECT COUNT(*) FROM ${MO}`, "내부 조인"], ["SELECT COUNT(*) FROM members", "왼쪽 테이블 행 수"], ["SELECT COUNT(*) FROM members, orders", "카티션 곱"]], "주문이 없는 회원은 10과 11, 두 명이다."],
+      ["조인 조건 없이 FROM에 두 테이블을 쓴다.", "SELECT * FROM members, orders", [[`SELECT COUNT(*) FROM ${MO}`, "조건이 있는 내부 조인"], ["SELECT COUNT(*) FROM (SELECT member_id FROM members UNION ALL SELECT member_id FROM orders) t", "두 행 수의 합"], ["SELECT COUNT(*) FROM orders", "주문 수"]], "조건이 없으면 모든 쌍이다."],
+      ["모든 책과 그 리뷰를 LEFT JOIN한다.", "SELECT * FROM books b LEFT JOIN reviews r ON b.book_id = r.book_id", [["SELECT COUNT(*) FROM books b JOIN reviews r ON b.book_id = r.book_id", "내부 조인"], ["SELECT COUNT(*) FROM books", "책 수"], ["SELECT COUNT(*) FROM books, reviews", "카티션 곱"]], "리뷰가 없는 책은 13과 16이다."],
+      ["저자와 도서-저자 연결을 LEFT JOIN한다.", "SELECT * FROM authors a LEFT JOIN book_authors ba ON a.author_id = ba.author_id", [["SELECT COUNT(*) FROM authors a JOIN book_authors ba ON a.author_id = ba.author_id", "내부 조인"], ["SELECT COUNT(*) FROM authors", "저자 수"], ["SELECT COUNT(*) FROM books", "책 수"]], "책이 없는 저자는 10 마루 한 명이다. 저자 한 명이 여러 책을 쓸 수 있다."],
+      ["직원과 그 상사를 셀프 조인한다(내부 조인).", "SELECT * FROM employees e JOIN employees m ON e.manager_id = m.employee_id", [["SELECT COUNT(*) FROM employees e LEFT JOIN employees m ON e.manager_id = m.employee_id", "LEFT JOIN"], ["SELECT COUNT(*) FROM employees e, employees m", "카티션 곱"], ["SELECT COUNT(DISTINCT manager_id) FROM employees", "상사 수"]], "대표는 manager_id가 NULL이라 짝이 없다."],
+      ["취소 조건을 ON에 넣은 LEFT JOIN이다.", "SELECT * FROM members m LEFT JOIN orders o ON m.member_id = o.member_id AND o.status = 'cancelled'", [["SELECT COUNT(*) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id WHERE o.status = 'cancelled'", "조건을 WHERE에 둔 경우"], ["SELECT COUNT(*) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id", "조건 없는 LEFT JOIN"], ["SELECT COUNT(*) FROM orders WHERE status = 'cancelled'", "취소 주문 수"]], "취소 주문은 회원 1, 6, 9에 한 건씩이다. 나머지 회원은 NULL로 채운다."],
+      ["취소 조건을 WHERE에 둔 LEFT JOIN이다.", "SELECT * FROM members m LEFT JOIN orders o ON m.member_id = o.member_id WHERE o.status = 'cancelled'", [["SELECT COUNT(*) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id AND o.status = 'cancelled'", "조건을 ON에 둔 경우"], ["SELECT COUNT(*) FROM members", "회원 수"], ["SELECT COUNT(*) FROM members m LEFT JOIN orders o ON m.member_id = o.member_id", "조건 없는 LEFT JOIN"]], "NULL로 채운 행의 status는 NULL이라 WHERE에서 버려진다."],
+      ["주문 상품과 도서-저자 연결을 책 번호로 잇는다.", "SELECT * FROM order_items oi JOIN book_authors ba ON oi.book_id = ba.book_id", [["SELECT COUNT(*) FROM order_items", "주문 상품 수(팬아웃을 잊은 경우)"], ["SELECT COUNT(*) FROM book_authors", "연결 행 수"], ["SELECT COUNT(*) FROM order_items, book_authors", "카티션 곱"]], "공저 책(2, 3, 5, 11, 14, 16)의 주문 상품 행은 저자 수만큼 늘어난다."],
+      ["창고와 분류를 CROSS JOIN한다.", "SELECT * FROM warehouses CROSS JOIN categories", [["SELECT COUNT(*) FROM (SELECT warehouse_id FROM warehouses UNION ALL SELECT category_id FROM categories) t", "두 행 수의 합"], ["SELECT COUNT(*) FROM categories", "분류 수"], ["SELECT COUNT(*) FROM warehouses", "창고 수"]], "창고 3곳, 분류 10개다."],
+      ["주문이 없는 회원을 NOT IN으로 찾는다.", "SELECT * FROM members WHERE member_id NOT IN (SELECT member_id FROM orders)", [["SELECT COUNT(DISTINCT member_id) FROM orders", "주문한 회원 수"], ["SELECT COUNT(*) FROM members", "회원 수"], ["SELECT COUNT(*) FROM members WHERE 1 = 0", "목록에 NULL이 있다고 착각한 경우"]], "orders.member_id는 NOT NULL이라 NOT IN의 함정이 없다."],
+    ];
+  }
+  // 정답과 함정 수로 보기 네 개를 만든다(겹치면 정답 근처 수로 채운다). 작은 수부터.
+  function guessOptions(answer, traps) {
+    const set = [answer];
+    traps.forEach((t) => { if (!set.includes(t) && set.length < 4) set.push(t); });
+    for (let d = 1; set.length < 4; d++) [answer + d, answer - d].forEach((v) => { if (v >= 0 && !set.includes(v) && set.length < 4) set.push(v); });
+    return set.sort((a, b) => a - b);
+  }
+  // 조인 질의 쓰기 문제: [설명, 정답 SQL, 순서 비교]
+  function joinProblems() {
+    return [
+      ["주문을 한 번도 하지 않은 회원의 <b>이름</b>을 구하라.", "SELECT m.name FROM members m WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.member_id = m.member_id)", false],
+      ["회원마다 <b>이름과 주문 수</b>를 구하라. 주문이 없는 회원은 0으로 보인다.", "SELECT m.name, COUNT(o.order_id) FROM members m LEFT JOIN orders o ON o.member_id = m.member_id GROUP BY m.member_id, m.name", false],
+      ["책의 <b>제목과 출판사 이름</b>을 출판사 이름 <b>순서대로</b>, 같으면 제목 순서대로 보여라.", "SELECT b.title, p.name FROM books b JOIN publishers p ON p.publisher_id = b.publisher_id ORDER BY p.name, b.title", true],
+      ["모든 직원의 <b>이름과 상사의 이름</b>을 구하라. 상사가 없으면 상사 이름은 NULL이다.", "SELECT e.name, m.name FROM employees e LEFT JOIN employees m ON m.employee_id = e.manager_id", false],
+      ["리뷰가 하나도 없는 책의 <b>제목</b>을 구하라.", "SELECT b.title FROM books b LEFT JOIN reviews r ON r.book_id = b.book_id WHERE r.review_id IS NULL", false],
+      ["출판사별 <b>이름과 매출 합계</b>(qty × unit_price)를 구하라. 팔린 책이 없는 출판사는 빼도 된다.", "SELECT p.name, SUM(oi.qty * oi.unit_price) FROM publishers p JOIN books b ON b.publisher_id = p.publisher_id JOIN order_items oi ON oi.book_id = b.book_id GROUP BY p.publisher_id, p.name", false],
+      ["저자 ‘노을빛’이 쓴 책의 <b>제목</b>을 구하라.", "SELECT b.title FROM books b JOIN book_authors ba ON ba.book_id = b.book_id JOIN authors a ON a.author_id = ba.author_id WHERE a.name = '노을빛'", false],
+      ["자기 분류(category_id)의 평균 가격보다 비싼 책의 <b>제목과 가격</b>을 구하라.", "SELECT b.title, b.price FROM books b WHERE b.price > (SELECT AVG(price) FROM books x WHERE x.category_id = b.category_id)", false],
+      ["책을 한 권이라도 <b>2권 이상</b>(qty ≥ 2) 주문한 적이 있는 회원의 <b>이름</b>을 한 번씩만 구하라.", "SELECT DISTINCT m.name FROM members m JOIN orders o ON o.member_id = m.member_id JOIN order_items oi ON oi.order_id = o.order_id WHERE oi.qty >= 2", false],
+    ];
+  }
+  function judgeSQL(mine, answer, ordered) {
+    if (!String(mine || "").trim()) return { ok: false, reason: "SQL을 먼저 써야 한다" };
+    const a = DB.sql(mine, DB.sample()), b = DB.sql(answer, DB.sample());
+    if (a.ok && (!a.columns || !a.columns.length)) return { ok: false, reason: "결과표를 돌려주는 SELECT 문을 써야 한다" };
+    return DB.sameResult(a, b, { ordered: !!ordered });
+  }
+
+  /* ---------- 조인 시각화 ---------- */
+  {
+    let sc, type, data = null, cv = null;
+    const build = () => {
+      const S = joinScenario(sc()), db = DB.sample(), L = DB.sql(S.L, db), R = DB.sql(S.R, db), sql = joinSQL(S, type()), res = DB.sql(sql, DB.sample());
+      const li = L.columns.indexOf(S.key), ri = R.columns.indexOf(S.key);
+      data = { S, L, R, res, pairs: joinMatch(L.rows.map((r) => r[li]), R.rows.map((r) => r[ri]), type()), type: type() };
+      $("jv-sql").textContent = sql;
+      const nl = L.columns.length, padded = new Set();
+      res.rows.forEach((row, i) => { if (row.slice(0, nl).every((v) => v === null) || row.slice(nl).every((v) => v === null)) padded.add(i); });
+      $("jv-out").innerHTML = DB.renderResult(res, { maxRows: 25, highlight: padded });
+      const match = data.pairs.filter(([a, b]) => a !== null && b !== null).length;
+      ST.stat("jv-o1", `${res.rowCount}행`); ST.stat("jv-o2", type() === "CROSS" ? `${match}쌍(모든 쌍)` : `${match}쌍`); ST.stat("jv-o3", `${padded.size}행`);
+      if (cv) cv.redraw();
+    };
+    sc = ST.seg("jv-s", build); type = ST.seg("jv-t", build);
+    build();
+    cv = ST.canvas("#cv-jv", (ctx, w, h) => {
+      if (!data) return;
+      const P = ST.palette(), L = data.L.rows, R = data.R.rows, n = Math.max(L.length, R.length), rh = Math.min(34, (h - 32) / n), bw = Math.min(230, w * 0.36), small = w < 480;
+      const lx = 8, rx = w - bw - 8, y0 = 26;
+      const lab = (row) => row.map((v) => (v === null ? "NULL" : String(v))).join(" · ");
+      const usedL = new Set(), usedR = new Set();
+      data.pairs.forEach(([a, b]) => { if (a !== null && b !== null) { usedL.add(a); usedR.add(b); } });
+      const keptL = new Set(data.pairs.filter(([, b]) => b === null).map(([a]) => a)), keptR = new Set(data.pairs.filter(([a]) => a === null).map(([, b]) => b));
+      ST.text(ctx, w < 640 ? "왼쪽" : "왼쪽: " + data.S.L.replace(/^SELECT .*? FROM /, ""), lx, 12, { size: 11, color: P.dim });
+      ST.text(ctx, w < 640 ? "오른쪽" : "오른쪽: " + data.S.R.replace(/^SELECT .*? FROM /, ""), w < 640 ? rx : w - 8, 12, { size: 11, color: P.dim, align: w < 640 ? "left" : "right" });
+      data.pairs.forEach(([a, b]) => {
+        if (a === null || b === null) return;
+        ctx.strokeStyle = P.accent; ctx.globalAlpha = data.type === "CROSS" ? 0.35 : 0.9; ctx.lineWidth = data.type === "CROSS" ? 1 : 2;
+        ctx.beginPath(); ctx.moveTo(lx + bw, y0 + a * rh + rh / 2); ctx.lineTo(rx, y0 + b * rh + rh / 2); ctx.stroke(); ctx.globalAlpha = 1;
+      });
+      const box = (x, y, row, st) => {
+        ST.box(ctx, x, y + 3, bw, rh - 6, { fill: P.surface, stroke: st === "match" ? P.accent : st === "keep" ? P.warn : P.faint, lw: st === "drop" ? 1 : 2, r: 5 });
+        if (st === "keep") { ctx.globalAlpha = 0.16; ST.box(ctx, x, y + 3, bw, rh - 6, { fill: P.warn, stroke: false, r: 5 }); ctx.globalAlpha = 1; }
+        ST.text(ctx, lab(row), x + 8, y + rh / 2 + 0.5, { size: small ? 10.5 : 12, mono: true, color: st === "drop" ? P.faint : P.text, base: "middle" });
+        if (st !== "match" && !small) ST.text(ctx, st === "keep" ? "NULL로 채움" : "버림", x + bw - 6, y + rh / 2 + 0.5, { size: 10.5, align: "right", color: st === "keep" ? P.warn : P.faint, base: "middle" });
+      };
+      L.forEach((row, i) => box(lx, y0 + i * rh, row, usedL.has(i) ? "match" : keptL.has(i) ? "keep" : "drop"));
+      R.forEach((row, j) => box(rx, y0 + j * rh, row, usedR.has(j) ? "match" : keptR.has(j) ? "keep" : "drop"));
+    }, { height: 206 });
+  }
+
+  /* ---------- ON vs WHERE ---------- */
+  {
+    let cond, place;
+    const run = () => {
+      if (!place) return;
+      const sql = onWhereSQL(cond(), place()), r = DB.sql(sql, DB.sample());
+      $("ow-sql").textContent = sql;
+      const pad = new Set(); if (r.ok) r.rows.forEach((row, i) => { if (row[2] === null) pad.add(i); });
+      $("ow-out").innerHTML = DB.renderResult(r, { maxRows: 14, highlight: pad });
+      if (!r.ok) return;
+      ST.stat("ow-o1", `${r.rowCount}행`); ST.stat("ow-o2", `${new Set(r.rows.map((x) => x[0])).size}명 / 12명`); ST.stat("ow-o3", `${pad.size}행`);
+    };
+    cond = ST.seg("ow-c", run); place = ST.seg("ow-p", run);
+    run();
+  }
+
+  /* ---------- 팬아웃 ---------- */
+  {
+    const truth = DB.sql("SELECT p.name, SUM(oi.qty * oi.unit_price) FROM publishers p JOIN books b ON b.publisher_id = p.publisher_id JOIN order_items oi ON oi.book_id = b.book_id GROUP BY p.publisher_id, p.name ORDER BY p.publisher_id", DB.sample());
+    const run = (v) => {
+      const sql = fanoutSQL(v), r = DB.sql(sql, DB.sample()), cnt = DB.sql(fanoutRowsSQL(v), DB.sample());
+      $("fo-sql").textContent = sql;
+      $("fo-out").innerHTML = DB.renderResult(r);
+      if (!r.ok || !truth.ok) return;
+      const max = Math.max(...truth.rows.map((x) => x[1]), ...r.rows.map((x) => x[1]));
+      $("fo-bars").innerHTML = truth.rows.map(([name, t], i) => {
+        const got = r.rows[i] ? r.rows[i][1] : 0;
+        return `<span class="lbl">${esc(name)}</span><div><div class="bar" style="width:${(100 * t) / max}%;background:var(--c1)"></div><div class="bar" style="width:${(100 * got) / max}%;background:var(--c2);margin-top:2px"></div><span class="lbl">${ST.num(t)} / ${ST.num(got)}${got !== t ? " ✗" : " ✓"}</span></div>`;
+      }).join("");
+      const tot = r.rows.reduce((a, x) => a + x[1], 0), ttot = truth.rows.reduce((a, x) => a + x[1], 0);
+      ST.stat("fo-o1", cnt.ok ? `${cnt.rows[0][0]}행` : "—");
+      ST.stat("fo-o2", `${ST.num(tot)}원 / ${ST.num(ttot)}원`);
+      ST.stat("fo-o3", ttot ? `${ST.fmt(tot / ttot, 4)}배` : "—");
+    };
+    ST.seg("fo-v", run);
+    run("naive");
+  }
+
+  /* ---------- 서브쿼리 실행 횟수 ---------- */
+  {
+    const Q = [
+      "SELECT b.title, b.price FROM books AS b\nWHERE b.price > (SELECT AVG(price) FROM books\n                 WHERE category_id = b.category_id)\nORDER BY b.book_id",
+      "SELECT b.title, b.price\nFROM books AS b\nJOIN (SELECT category_id, AVG(price) AS avg_price\n      FROM books GROUP BY category_id) AS c ON c.category_id = b.category_id\nWHERE b.price > c.avg_price\nORDER BY b.book_id",
+      "SELECT title, price FROM books\nWHERE price > (SELECT AVG(price) FROM books)\nORDER BY book_id",
+      "SELECT m.member_id, m.name FROM members AS m\nWHERE EXISTS (SELECT 1 FROM orders AS o\n              WHERE o.member_id = m.member_id AND o.status = 'cancelled')",
+      "SELECT member_id, name FROM members\nWHERE member_id IN (SELECT member_id FROM orders WHERE status = 'cancelled')",
+      "SELECT b.title,\n       (SELECT COUNT(*) FROM reviews AS r WHERE r.book_id = b.book_id) AS n_reviews\nFROM books AS b\nORDER BY n_reviews DESC, b.book_id",
+    ];
+    const ta = $("co-sql");
+    const run = () => {
+      const r = DB.sql(ta.value, DB.sample());
+      $("co-out").innerHTML = DB.renderResult(r, { maxRows: 10 });
+      ST.stat("co-o1", r.ok ? `${r.stats.subqueryEvals}번` : "—"); ST.stat("co-o2", r.ok ? `${r.stats.rowsScanned}행` : "—"); ST.stat("co-o3", r.ok && r.columns.length ? `${r.rowCount}행` : "—");
+    };
+    ST.seg("co-v", (v) => { ta.value = Q[+v]; run(); });
+    $("co-run").onclick = run; onCtrlEnter(ta, run);
+    ta.value = Q[0]; run();
+  }
+
+  /* ---------- NOT IN의 함정 ---------- */
+  {
+    const NULLREV = "INSERT INTO reviews VALUES (23, 3, NULL, 4, '2025-06-01')";
+    const QS = [
+      ["NOT IN", "SELECT member_id, name FROM members\nWHERE member_id NOT IN (SELECT member_id FROM reviews)\nORDER BY member_id"],
+      ["NOT EXISTS", "SELECT m.member_id, m.name FROM members m\nWHERE NOT EXISTS (SELECT 1 FROM reviews r\n                  WHERE r.member_id = m.member_id)\nORDER BY m.member_id"],
+      ["LEFT JOIN … IS NULL", "SELECT m.member_id, m.name FROM members m\nLEFT JOIN reviews r ON r.member_id = m.member_id\nWHERE r.review_id IS NULL\nORDER BY m.member_id"],
+    ];
+    let who;
+    const run = () => {
+      if (!who) return;
+      const withNull = $("ni-null").checked, db = DB.sample();
+      if (withNull) DB.sql(NULLREV, db);
+      const list = DB.sql("SELECT DISTINCT member_id FROM reviews ORDER BY member_id", db).rows.map((r) => r[0]);
+      const x = +who(), ev = notInEval(x, list);
+      $("ni-eval").innerHTML = `${x} NOT IN (${list.map((v) => (v === null ? "NULL" : v)).join(", ")})<br>= ` + list.map((v, i) => `${x} &lt;&gt; ${v === null ? "NULL" : v} <span class="v${ev.parts[i][0]}">${ev.parts[i]}</span>`).join(" AND ") + `<br>= <span class="v${ev.result[0]}">${ev.result}</span> → ${ev.result === "TRUE" ? "결과에 남는다" : "버린다"}`;
+      const outs = QS.map(([name, q]) => { const r = DB.sql(q, DB.cloneDB(db)); return [name, q, r]; });
+      $("ni-out").innerHTML = outs.map(([name, q, r]) => `<div><div class="cap">${name}</div><pre class="codebox gen-sql">${esc(q)}</pre>${DB.renderResult(r, { maxRows: 12 })}</div>`).join("");
+      ["ni-o1", "ni-o2", "ni-o3"].forEach((id, i) => ST.stat(id, outs[i][2].ok ? `${outs[i][2].rowCount}명` : "오류"));
+    };
+    who = ST.seg("ni-m", run);
+    $("ni-null").addEventListener("change", run);
+    run();
+  }
+
+  /* ---------- 직접 해보기: 행 수 맞히기 ---------- */
+  {
+    const P = guessProblems(), msg = $("gu-msg");
+    let cur = 0, right = 0, tries = 0, done = false, info = null;
+    const load = (i) => {
+      cur = (i + P.length) % P.length; done = false;
+      const [ctxText, sql, traps] = P[cur], ans = DB.sql(sql, DB.sample(), { maxRows: 8 });
+      const tv = traps.map(([q, label]) => { const r = DB.sql(q, DB.sample()); return [r.ok ? r.rows[0][0] : -1, label]; });
+      info = { ans: ans.rowCount, res: ans, tv, opts: guessOptions(ans.rowCount, tv.map((t) => t[0])) };
+      $("gu-ctx").textContent = `${cur + 1}. ${ctxText}`;
+      $("gu-sql").textContent = sql;
+      $("gu-opts").innerHTML = info.opts.map((v) => `<button class="btn" data-v="${v}">${v}행</button>`).join("");
+      $("gu-out").innerHTML = ""; msg.className = "practice-msg"; msg.textContent = "결과 행 수를 골라 보자.";
+      ST.stat("gu-o2", `${cur + 1} / ${P.length}`);
+    };
+    $("gu-opts").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b || done) return;
+      const v = +b.dataset.v; tries++;
+      if (v === info.ans) { right++; done = true; msg.className = "practice-msg ok"; msg.textContent = `정답이다. ${info.ans}행이다. ${P[cur][3]}`; $("gu-out").innerHTML = DB.renderResult(info.res, { maxRows: 8 }); }
+      else { const t = info.tv.find((x) => x[0] === v); msg.className = "practice-msg bad"; msg.textContent = t ? `${v}행은 ${t[1]}의 행 수다. 다시 골라 보자.` : `${v}행이 아니다. 짝이 없는 행과 짝이 여럿인 행을 다시 세어 보자.`; }
+      ST.stat("gu-o1", `${right} / ${tries}`);
+    });
+    $("gu-hint").onclick = () => { msg.className = "practice-msg"; msg.textContent = "힌트: " + P[cur][3]; };
+    $("gu-new").onclick = () => load(cur + 1);
+    load(0);
+  }
+
+  /* ---------- 직접 해보기: 조인 질의 쓰기 ---------- */
+  {
+    const P = joinProblems(), ta = $("jw-sql"), msg = $("jw-msg");
+    let cur = 0, right = 0, tries = 0, solved = false;
+    const load = (i) => {
+      cur = (i + P.length) % P.length; solved = false;
+      $("jw-prob").innerHTML = `${cur + 1}. ${P[cur][0]}`;
+      $("jw-target").innerHTML = DB.renderResult(DB.sql(P[cur][1], DB.sample()), { maxRows: 20 });
+      ta.value = "SELECT "; $("jw-mine").innerHTML = "";
+      msg.className = "practice-msg"; msg.textContent = "결과표를 보고 SQL을 써 보자. 열 이름은 달라도 된다.";
+      ST.stat("jw-o2", `${cur + 1} / ${P.length}`);
+    };
+    const check = () => {
+      const j = judgeSQL(ta.value, P[cur][1], P[cur][2]); tries++;
+      $("jw-mine").innerHTML = `<div class="cap">내 결과</div>` + DB.renderResult(DB.sql(ta.value, DB.sample(), { maxRows: 50 }), { maxRows: 20 });
+      if (j.ok) { if (!solved) right++; solved = true; msg.className = "practice-msg ok"; msg.textContent = "정답이다. " + j.reason + "."; }
+      else { msg.className = "practice-msg bad"; msg.textContent = "아직 다르다. " + j.reason + "."; }
+      ST.stat("jw-o1", `${right} / ${tries}`);
+    };
+    $("jw-check").onclick = check; onCtrlEnter(ta, check);
+    $("jw-hint").onclick = () => { msg.className = "practice-msg"; msg.innerHTML = "정답 질의 하나: <code>" + esc(P[cur][1]) + "</code>"; };
+    $("jw-new").onclick = () => load(cur + 1);
+    load(0);
+  }
+})();
+</script>
+</body>
+</html>
