@@ -24,7 +24,7 @@ CH.forEach((c) => {
   if (only.length && !only.includes(s)) return;
   if (!h.includes(`<body data-chapter="${s}">`)) err(s, "body data-chapter가 다르다");
   if (!h.includes(`<div class="eyebrow">Chapter ${c.num}</div>`)) err(s, `eyebrow는 "Chapter ${c.num}"이어야 한다`);
-  if (!h.includes(`<title>${c.title.replace(/&/g, "&amp;")} · OSBook</title>`)) err(s, `title은 "${c.title} · OSBook"이어야 한다`);
+  if (!/<title>[^<]+ · OSBook<\/title>/.test(h)) err(s, `title은 "검색어형 제목 · OSBook" 형식이어야 한다`);
   if (!/\n<meta name="description" content="[^"<>]{30,180}">\n/.test(h)) err(s, "description은 한 줄, 30~180자여야 한다");
   for (const need of ["../../shared/css/book-shell.css", "../../shared/js/book-shell.js", "../js/common.js", "../css/style.css", "../favicon.svg"]) if (!h.includes(need)) err(s, `${need} 연결이 없다`);
   const all = [...st.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
