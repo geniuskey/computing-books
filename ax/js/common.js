@@ -327,7 +327,7 @@
     const body = document.body;
     const root = body.dataset.root != null ? body.dataset.root : body.dataset.chapter ? "../" : "";
     const curSlug = body.dataset.chapter || "";
-    const href = (slug) => (slug ? `${root}chapters/${slug}.html` : `${root}index.html`);
+    const href = (slug) => (slug ? `${root}chapters/${slug}.html` : root || "./");
     const feedbackUrl = "https://books.euiyun.com/feedback.html?book=axbook&page=" + encodeURIComponent(location.href);
 
     // top bar
